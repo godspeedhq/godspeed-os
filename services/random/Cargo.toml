@@ -1,0 +1,15 @@
+[package]
+name = "random"
+license = "Apache-2.0"
+version = "0.1.0"
+description = "Random numbers for keys, mixed from every source the machine has"
+edition = "2021"
+
+[[bin]]
+name = "random"
+path = "src/main.rs"
+
+[dependencies]
+godspeed = { path = "../../stdlib/rust" }
+# Portable code only, as in lib/tls: the x86 kernel saves no vector state across a context switch.
+sha2 = { version = "0.10", default-features = false, features = ["force-soft"] }

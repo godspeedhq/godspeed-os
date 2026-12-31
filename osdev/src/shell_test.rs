@@ -14824,7 +14824,7 @@ pub fn run_serve(image_path: &Path, persist_path: &str, big: &[u8], smp: u32) {
         "-device",  "ich9-ahci,id=ahci",
         "-drive",   &format!("id=data,format=raw,file={disk_str},if=none"),
         "-device",  "ide-hd,drive=data,bus=ahci.0",
-        "-cpu",     "qemu64,+rdrand",
+        "-cpu",     "qemu64",  // no generator in the processor (backlog/224): every key here is made by the `random` service from timing
         "-smp",     &smp.to_string(), "-m", "512M",
         "-serial",  &format!("tcp::{port},server"),
         "-serial",  "null",
@@ -14998,6 +14998,19 @@ pub fn run_serve(image_path: &Path, persist_path: &str, big: &[u8], smp: u32) {
             .output().map(|o| (o.status.code().unwrap_or(-1), o.stdout)).unwrap_or((-1, Vec::new()))
     };
     // After the link: the log has a line of its own about the code.
+    // WITH NO GENERATOR IN THE PROCESSOR (backlog/224) there are numbers all the same, and they are not the same ones after the service that makes
+    // them is ended and started again.
+    let from = run!(b"random status\r", 20);
+    check!(from.contains("has no generator") && from.lines().any(|l| l.contains("timing") && l.trim_end().ends_with("yes"))
+        && from.lines().any(|l| l.contains("a key can be made") && l.contains("yes")), "`random status`: none from the processor, enough from timing");
+    let words = |t: &str| t.lines().filter_map(|l| l.trim().strip_prefix("0x").and_then(|l| l.get(..8)).map(str::to_string)).collect::<std::collections::HashSet<_>>();
+    let mut seen = words(&run!(b"random 20\r", 20));
+    let first = seen.len();
+    let killed = run!(b"kill random\r", 20);
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    seen.extend(words(&run!(b"random 20\r", 20)));
+    check!(first == 20 && seen.len() == 40 && !killed.contains("could not"), "`random` gives numbers, and others after it was killed and restarted");
+    check!(run!(b"random status | where source=timing | select counted\r", 20).contains("yes"), "`random status` is records in a pipe");
     let code_in = |t: &str| t.split(".bin code ").nth(1).map(|c| c.chars().take(9).collect::<String>()).unwrap_or_default();
     send(&mut write_half, b"serve secure /film.bin\r");
     let head = until!(b"[q] quit   [b] background", 30);

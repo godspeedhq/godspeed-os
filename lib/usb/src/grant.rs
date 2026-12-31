@@ -42,12 +42,6 @@ impl Grant {
         note[0] = wire::NOTE_DEVICE;
         note[1..1 + name.len()].copy_from_slice(name);
         let note = Message::from_bytes(&note[..1 + name.len()]);
-        // Sending a capability waits for room in the receiver's queue, and a driver that never receives must not hold
-        // this host. So the note goes once without waiting first, and carries nothing.
-        if gs::ipc::try_send_to(ctx, driver, &note).is_err() {
-            ctx.log_fmt(format_args!("{}: the driver of {:04x}:{:04x} could not be given its device - its queue is full, or it is gone", host, vid, pid));
-            return false;
-        }
         let (id, device) = match gs::resource::mint(ctx, cap::WRITE | cap::GRANT) {
             Ok(x) => x,
             Err(e) => {
@@ -56,7 +50,8 @@ impl Grant {
             }
         };
         self.res = Some(id);
-        if let Err(e) = gs::ipc::send_granting(ctx, driver, device, &note) {
+        // Never waiting: a driver that does not receive must not hold this host.
+        if let Err(e) = gs::ipc::try_send_granting(ctx, driver, device, &note) {
             cap::remove(ctx, device);
             self.end(ctx, host);
             ctx.log_fmt(format_args!("{}: the driver of {:04x}:{:04x} could not be given its device ({:?})", host, vid, pid, e));

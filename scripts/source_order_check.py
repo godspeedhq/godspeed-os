@@ -191,7 +191,7 @@ def rule_call_ends(src):
     return f"the reply path: {why}" if why else None
 
 
-def rule_cap_moves(fn, slot):
+def rule_cap_moves(fn, slot, full="Err(IpcError::QueueFull) =>"):
     remove = f"scheduler::current_task_remove_cap({slot})"
 
     def check(src):
@@ -203,7 +203,7 @@ def rule_cap_moves(fn, slot):
         if at < 0:
             return f"fn {fn} no longer calls enqueue"
         why = in_order(code[at:], ["Ok(Some(receiver_slot)) =>", remove, "Ok(None) =>", remove,
-                                   "Err(IpcError::QueueFull) =>", remove])
+                                   full, remove])
         if why:
             return f"fn {fn}: an accepted send does not move the cap: {why}"
         if code.count(remove) != 3:
@@ -237,7 +237,7 @@ DISPATCH_RULES = [
         "mint_cap(id, rights)",
         "scheduler::current_task_insert_cap(cap)",
         "delegated::release(id); return -1;"])),
-    ("capMoves (send)", rule_cap_moves("handle_send_with_cap", "grant_slot")),
+    ("capMoves (send)", rule_cap_moves("handle_send_with_cap", "grant_slot", "Err(IpcError::QueueFull) if !no_wait =>")),
     ("capMoves (call)", rule_cap_moves("do_call", "reply_slot")),
 ]
 
@@ -392,6 +392,8 @@ DISPATCH_MUTANTS = [
     ("mintExact", "let allowed = Rights::READ | Rights::WRITE | Rights::GRANT;",
      "let allowed = Rights::READ | Rights::WRITE | Rights::GRANT | Rights::REVOKE;"),
     ("mintExact", "Err(_) => { delegated::release(id); return -1; }", "Err(_) => { return -1; }"),
+    # Asked not to wait, a full queue is a refusal: taking the cap on that arm would lose it.
+    ("capMoves (send)", "Err(IpcError::QueueFull) if !no_wait =>", "Err(IpcError::QueueFull) =>"),
     ("capMoves (send)", "        Ok(None) => {\n            scheduler::current_task_remove_cap(grant_slot);\n",
      "        Ok(None) => {\n"),
     ("capMoves (send)", "        Err(e) => ipc_err_to_i64(e), // failure before delivery - cap stays",

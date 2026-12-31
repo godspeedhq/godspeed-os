@@ -112,3 +112,33 @@
 + util sub remote off
 + util sub remote on
 + util sub remote status
+
+## 2026-12-31: gs::task::hw_random32 is gone: a key is made from gs::random, which also works where the processor has no generator (backlog/224)
+- gs task fn hw_random32(_:&ServiceContext)->Option<[u8;32]>
++ contract value $.capabilities.hw_device "security_chip"
++ gs crate mod random
++ gs ipc fn try_send_granting(_:&ServiceContext,_:Cap,_:Cap,_:&Message)->Result<(),Error>
++ gs random field Status.answered:u32
++ gs random field Status.offers:u32
++ gs random field Status.processor:bool
++ gs random field Status.ready:bool
++ gs random field Status.timing:bool
++ gs random field Status.timing_hundredths:u32
++ gs random fn bytes<const N:usize>(_:&ServiceContext)->Result<[u8;N],Error>
++ gs random fn fill(_:&ServiceContext,_:&mut[u8])->Result<(),Error>
++ gs random fn offer(_:&ServiceContext,_:&[u8])->Result<(),Error>
++ gs random fn status(_:&ServiceContext)->Result<Status,Error>
++ gs random mod wire
++ gs random struct Status derive(Clone,Copy,Debug)
++ gs random::wire const GIVE: u8
++ gs random::wire const GIVE_MAX: usize
++ gs random::wire const NOT_ENOUGH: u8
++ gs random::wire const OFFER: u8
++ gs random::wire const OK: u8
++ gs random::wire const REFUSED: u8
++ gs random::wire const STATUS: u8
++ gs random::wire const STATUS_LEN: usize
++ record services/shell/src/main.rs:build_random_table counted
++ record services/shell/src/main.rs:build_random_table source
++ record services/shell/src/main.rs:build_random_table state
++ util sub random status

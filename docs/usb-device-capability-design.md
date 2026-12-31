@@ -107,8 +107,9 @@ shown to fail on the code of today first.
   therefore reads what the kernel says of a message before it looks inside it.
 - **What the kernel says of a message is said once.** Reading the badge and then the sender's authority found the second one empty, and `ehci` refused the
   supervisor itself: the suite caught it. `gs::ipc::Request` now carries both from one read.
-- **Neither side waits on a full queue.** Sending a capability waits for room, so the supervisor and the host each send the same note without one first, and
-  go on only when it was taken. Another sender could fill the last place in between, and the send would then wait for the receiver to take a message.
+- **Neither side waits on a full queue.** Sending a capability used to wait for room, whatever the sender wanted. The supervisor and the host each sent the
+  same note without one first, which was no guard: that note could take the last place, and the send after it then waited for a driver that need never
+  receive. Since 2026-12-31 a sender may ask the kernel not to wait (`gs::ipc::try_send_granting`): a full queue refuses, and the capability stays.
 - **Recorded limit:** a supervisor that was itself restarted does not know which binding a running driver was given, and takes it to be the present one. If the
   host bound the device afresh in that same moment, the driver is left with a dead capability until it is restarted; it is told it has no device.
 

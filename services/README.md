@@ -26,6 +26,7 @@ they held (CLAUDE.md 14.2, 14.3).
 | `time` | re-reads `/system/services/time/floor` and asks the network again |
 | `control` | re-opens the operator channel the test harness drives |
 | `power` | knows no lease, clock to minimum; re-reads a pending deadline from the kernel |
+| `random` | gathers afresh, in some milliseconds; keeps nothing (`docs/random-numbers.md`) |
 | `hw-enumerator` | re-walks the PCI bus |
 | `xhci` `ehci` `ehci2` `dwc2` | the USB hosts (`ehci2` is `ehci`'s program on a PC's second USB 2.0 controller): re-init the controller and re-enumerate |
 | `nic-driver` `net-stack` | re-init the link; re-configure from it |
@@ -51,7 +52,7 @@ recovery.
 
 1. `events`, then `console`.
 2. Non-bare-metal builds: `pong` before `ping`, the build's probes, `observe`.
-3. `time`, `control`, `power` (before anything that leases the clock), `hw-enumerator`.
+3. `time`, `control`, `power` (before anything that leases the clock), `random` (before every installed package), `hw-enumerator`.
 4. Storage: `dwc2` where present, `block-driver`, `fs`.
 5. `shell`, so the first prompt can reach the disk.
 6. `xhci`, `ehci`, `wifi-driver`, the audio driver, `nic-driver`, `net-stack`, each where present.

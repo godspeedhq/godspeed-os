@@ -727,6 +727,12 @@ rule in the same change, with its date added to that section's History line.
 > often and add two exchanges. The kernel never learns what the bytes are, the queue and its depth do not change, and no right is added: the
 > authority is the one-shot, numbered reply capability of 2026-11-01 and 2026-12-08. The bound is loud: with no place free nothing is sent.
 
+> **Amendment 2026-12-31 (backlog/191): a capability can be given without waiting.** `SendWithCap` blocked on a full queue, and `TrySend` could not carry a capability, so a
+> service giving one to a program it does not trust could be held for ever by one that never receives. `lib/usb` sent a note first to see whether there was room, which was
+> no guard: the note could take the last place. One bit of the call's first argument now asks for `TrySend`'s answer, `QueueFull`, with nothing sent and the capability still
+> the sender's (`gs::ipc::try_send_granting`). No system call and no right is added, and the order MISCIS-Lean assumes, that only an accepted send takes the capability, holds.
+> Pinned by A16.
+
 ## 8.6 Failure Semantics
 
 > **Amendment 2026-06-30 (reply-side death-wake): a caller blocked awaiting a reply wakes with
@@ -1150,6 +1156,11 @@ rule in the same change, with its date added to that section's History line.
 >
 > Whether the chip is there is the hardware's word alone, because the firmware's is in ACPI bytecode, which the kernel does not interpret. What cannot be
 > done without writing (the exact charge of the battery, the keyboard's light) is given up, and recorded in `docs/embedded-controller.md`.
+
+> **Amendment 2026-12-31 (backlog/224): the `security_chip` device kind.** A machine whose processor makes no random numbers can take some from its security chip, a TPM, which is on no
+> bus: a PC has it at an address its specification fixes. The kernel holds that address and the two ACPI tables that say the chip is there, and maps one page for the driver whose
+> contract names the kind, uncached, with no arena and no interrupt. It is the first fixed device on x86. Facts only: what a command is, and which one is harmless, is the driver's
+> and the operator's who installs it. No system call and no privilege.
 
 ## 13.2 Placement Field (Strict)
 

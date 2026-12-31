@@ -163,19 +163,10 @@ pub fn wall_clock(ctx: &ServiceContext) -> Option<(i64, ClockSource)> {
 /// A random 32-bit word from the hardware (InspectKernel query 19), or `None` on a machine whose port
 /// exposes no hardware random source. Ungated: entropy confers no authority.
 ///
-/// **There is deliberately no fallback.** A program that needs secrets - a TLS key share - must refuse
-/// to run without this rather than reach for a timer or a counter, which would make a key an attacker
-/// can predict while everything appears to work.
+/// **For a key use [`crate::random`]**, which mixes this with the machine's other sources and works where the processor has no generator.
+/// **There is deliberately no fallback here.**
 pub fn hw_random(ctx: &ServiceContext) -> Option<u32> {
     ctx.hw_random()
-}
-
-/// 32 bytes from the hardware random source ([`hw_random`]), for a key. `None` when the machine has none: a key somebody
-/// can guess looks like one that works, so there is no weaker substitute.
-pub fn hw_random32(ctx: &ServiceContext) -> Option<[u8; 32]> {
-    let mut r = [0u8; 32];
-    for four in r.chunks_mut(4) { four.copy_from_slice(&hw_random(ctx)?.to_le_bytes()); }
-    Some(r)
 }
 
 /// [`hw_random`] for a library's hook that is given no context. Ungated, for the same reason.

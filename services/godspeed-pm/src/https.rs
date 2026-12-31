@@ -158,8 +158,8 @@ pub struct Session<'c, 'b, 'n, 's> {
 #[inline(never)]
 pub fn session<T>(ctx: &ServiceContext, host: &str, port: u16, known: Known<'_>, timeout_secs: u32,
                   f: impl FnOnce(&mut Session<'_, '_, '_, '_>) -> T) -> Result<T, Fail> {
-    let (random, session_id, private) = match (gs::task::hw_random32(ctx), gs::task::hw_random32(ctx), gs::task::hw_random32(ctx)) {
-        (Some(a), Some(b), Some(c)) => (a, b, c),
+    let (random, session_id, private) = match (gs::random::bytes(ctx), gs::random::bytes(ctx), gs::random::bytes(ctx)) {
+        (Ok(a), Ok(b), Ok(c)) => (a, b, c),
         _ => return Err(Fail::NoRandom),
     };
     let mut handshake = [0u8; 16 * 1024];

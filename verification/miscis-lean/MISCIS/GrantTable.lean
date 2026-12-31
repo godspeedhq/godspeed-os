@@ -46,6 +46,7 @@ inductive Row where
   | power
   | probe_table
   | pwm_audio
+  | random
   | recorder
   | remote
   | remote_shell
@@ -90,6 +91,7 @@ def pinned : Row → List ResId
   | .power => [CPU_CLOCK, INTROSPECT]
   | .probe_table => [ACQUIRE_ANY, INTROSPECT, PACKAGE_CONTROL, RESOURCE_MINT, SERVICE_CONTROL, SPAWN]
   | .pwm_audio => []
+  | .random => []
   | .recorder => []
   | .remote => []
   | .remote_shell => [ACQUIRE_ANY, GPIO, INTROSPECT, POWER_OFF, REBOOT, SERVICE_CONTROL, SPAWN]
@@ -136,18 +138,19 @@ abbrev Nm.pong : Name := 29
 abbrev Nm.power : Name := 30
 abbrev Nm.probe_table : Name := 31
 abbrev Nm.pwm_audio : Name := 32
-abbrev Nm.recorder : Name := 33
-abbrev Nm.remote : Name := 34
-abbrev Nm.remote_shell : Name := 35
-abbrev Nm.reply_server : Name := 36
-abbrev Nm.resource_server : Name := 37
-abbrev Nm.server : Name := 38
-abbrev Nm.shell : Name := 39
-abbrev Nm.stdlib_hello : Name := 40
-abbrev Nm.time : Name := 41
-abbrev Nm.wifi_driver : Name := 42
-abbrev Nm.wifi_usb : Name := 43
-abbrev Nm.xhci : Name := 44
+abbrev Nm.random : Name := 33
+abbrev Nm.recorder : Name := 34
+abbrev Nm.remote : Name := 35
+abbrev Nm.remote_shell : Name := 36
+abbrev Nm.reply_server : Name := 37
+abbrev Nm.resource_server : Name := 38
+abbrev Nm.server : Name := 39
+abbrev Nm.shell : Name := 40
+abbrev Nm.stdlib_hello : Name := 41
+abbrev Nm.time : Name := 42
+abbrev Nm.wifi_driver : Name := 43
+abbrev Nm.wifi_usb : Name := 44
+abbrev Nm.xhci : Name := 45
 
 /-- The send peers a row pins. -/
 def peerNames : Row → List Name
@@ -167,7 +170,7 @@ def peerNames : Row → List Name
   | .ehci => [Nm.events, Nm.supervisor]
   | .ehci2 => [Nm.events, Nm.supervisor]
   | .fs => [Nm.block_driver, Nm.events]
-  | .godspeed_pm => [Nm.fs, Nm.net_stack, Nm.shell, Nm.supervisor, Nm.time]
+  | .godspeed_pm => [Nm.fs, Nm.net_stack, Nm.random, Nm.shell, Nm.supervisor, Nm.time]
   | .greet => [Nm.pong]
   | .hw_enumerator => [Nm.events]
   | .installed => []
@@ -180,16 +183,17 @@ def peerNames : Row → List Name
   | .power => [Nm.copier, Nm.fs]
   | .probe_table => []
   | .pwm_audio => [Nm.fs]
+  | .random => []
   | .recorder => [Nm.events, Nm.fs]
   | .remote => [Nm.fs, Nm.net_stack]
   | .remote_shell => [Nm.block_driver, Nm.events, Nm.fs, Nm.remote, Nm.supervisor, Nm.time]
   | .resource_server => [Nm.holder]
-  | .server => [Nm.fs, Nm.net_stack]
+  | .server => [Nm.fs, Nm.net_stack, Nm.random]
   | .shell => [Nm.block_driver, Nm.console, Nm.events, Nm.fs, Nm.supervisor, Nm.time]
   | .stdlib_hello => [Nm.fs]
   | .time => [Nm.events, Nm.fs, Nm.net_stack]
   | .wifi_driver => [Nm.fs, Nm.power]
-  | .wifi_usb => [Nm.dwc2, Nm.fs]
+  | .wifi_usb => [Nm.dwc2, Nm.fs, Nm.random]
   | .xhci => [Nm.events, Nm.supervisor]
 
 /-- A row whose peer capabilities carry GRANT (`SPAWN_FLAG_PEERS_GRANT`). -/

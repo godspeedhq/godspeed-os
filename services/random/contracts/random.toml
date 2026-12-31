@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# `random` - random numbers for keys (docs/random-numbers.md).
+#
+# Every key this machine makes comes from here, so it is given nothing else: no file, no network, no device and no
+# privilege. It sends to nobody and only answers. Who may ask is who holds a send capability to it.
+name    = "random"
+version = "0.1.0"
+
+[resources.memory]
+request = "4MiB"
+limit   = "8MiB"
+
+[capabilities]
+ipc_receive = ["random"]
+log_write   = true

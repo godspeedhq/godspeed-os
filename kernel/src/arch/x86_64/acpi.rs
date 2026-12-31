@@ -113,6 +113,14 @@ pub fn has_8042() -> bool {
         .is_some_and(|f| f.get(8).is_some_and(|&rev| rev < 3) || le(f, 109, 2).is_some_and(|flags| flags & 2 != 0))
 }
 
+/// Has this machine a security chip (a TPM) that answers at the fixed registers? The firmware's word: a `TCPA` table is how it says there
+/// is a version 1.2 chip, whose registers are there by specification. A `TPM2` table names how a version 2 chip is spoken to
+/// (offset 52), and 6 is by those registers; the other ways are not these.
+pub fn has_security_chip() -> bool {
+    find_table(b"TCPA", "there is no TCPA").is_ok()
+        || find_table(b"TPM2", "there is no TPM2").ok().is_some_and(|t| le(t, 52, 4) == Some(6))
+}
+
 /// How an ISA interrupt reaches the IOAPIC.
 pub struct IsaLine { pub gsi: u8, pub level: bool, pub active_low: bool }
 

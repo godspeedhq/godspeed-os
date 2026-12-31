@@ -219,9 +219,9 @@ pub fn device_grant(c: &check::Contract) -> Result<DeviceGrant, Text> {
             return Err(text(format_args!("its contract asks for a PCI interrupt (hw_pci_irq) for the device kind {}, which is not on PCI", name)));
         }
         // A device at I/O ports moves no memory: an arena would be granted to nothing. The keyboard controller has its interrupt;
-        // the embedded controller has none.
+        // the embedded controller has none. The security chip has registers, and moves no memory either.
         let keyboard = kind == hwclass::KEYBOARD_CONTROLLER;
-        if (keyboard || kind == hwclass::EMBEDDED_CONTROLLER) && c.dma_bytes > 0 {
+        if (keyboard || matches!(kind, hwclass::EMBEDDED_CONTROLLER | hwclass::SECURITY_CHIP)) && c.dma_bytes > 0 {
             return Err(text(format_args!("its contract asks for DMA memory for the {}, which cannot reach memory", name)));
         }
         return Ok(DeviceGrant { hw_flags: kind, needs_endpoint: keyboard, dma_pages, holds, kind: None });
@@ -1145,11 +1145,11 @@ impl Installed {
         req.core = crate::place(ctx, &self.next_core, pkg, wanted, strict);
         // A handover-capable start carries a fresh KEY in its spawn mode, which only this supervisor can set: an offer
         // must carry it, so no client of the service can make it hand its state away (`gs::handover`).
-        // No hardware random source, no key, and so no handover for this start: it is recorded as unable, and an upgrade
+        // No random numbers, no key, and so no handover for this start: it is recorded as unable, and an upgrade
         // stops and starts it instead. A clock-derived key would be guessable (the commit's security review).
         let key = if checked.contract.handover { handover_key(ctx) } else { None };
         if checked.contract.handover && key.is_none() {
-            ctx.log_fmt(format_args!("supervisor: installed {} {}: no hardware random source for a handover key - it will be stopped and started on an upgrade, not handed over", pkg, version));
+            ctx.log_fmt(format_args!("supervisor: installed {} {}: no random numbers for a handover key - it will be stopped and started on an upgrade, not handed over", pkg, version));
         }
         let can_hand_over = key.is_some();
         let key = key.unwrap_or(0);
@@ -1159,7 +1159,7 @@ impl Installed {
             // started here: the caller stops the running one and starts this one instead, and says so.
             if !can_hand_over {
                 ctx.log_fmt(format_args!("supervisor: installed {} {} cannot take over live ({}) - stopped and started instead", pkg, version,
-                    if checked.contract.handover { "no hardware random source for a key" } else { "its contract does not declare `handover`" }));
+                    if checked.contract.handover { "no random numbers for a key" } else { "its contract does not declare `handover`" }));
                 return Ok(((utility, app), None, (false, 0)));
             }
             req.flags |= SPAWN_FLAG_HANDOVER | SPAWN_FLAG_REQ_RECV;
@@ -1392,9 +1392,9 @@ impl Installed {
 
 fn gs_ok() -> u8 { godspeed_sdk::service_context::supcmd::OK }
 
-/// A fresh handover key, 30 bits from the hardware's random source - or `None` where there is none, which fails closed:
+/// A fresh handover key, 30 bits from the `random` service - or `None` where it has none to give, which fails closed:
 /// that start cannot hand over. Never derived from the clock, which an attacker can guess.
 fn handover_key(ctx: &ServiceContext) -> Option<u32> {
-    let r = gs::task::hw_random(ctx)?;
+    let r = u32::from_le_bytes(gs::random::bytes(ctx).ok()?);
     Some((r & godspeed::handover::KEY_MASK).max(1))
 }

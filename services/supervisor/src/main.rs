@@ -470,6 +470,7 @@ static BLOCK_DRIVER_ELF: &[u8] = include_bytes!(env!("SVC_BLOCK_DRIVER_ELF"));
 static NET_STACK_ELF: &[u8] = include_bytes!(env!("SVC_NET_STACK_ELF"));
 static TIME_ELF: &[u8] = include_bytes!(env!("SVC_TIME_ELF"));
 static POWER_ELF: &[u8] = include_bytes!(env!("SVC_POWER_ELF"));
+static RANDOM_ELF: &[u8] = include_bytes!(env!("SVC_RANDOM_ELF"));
 /// Hardware discovery in userspace (step D2), on a board where configuration space is REACHABLE:
 /// x86 through the CF8/CFC ports, aarch64 through the Pi 4's memory-mapped INDEX/DATA window,
 /// riscv64 through a flat ECAM window. Not the Pi 2, which has no PCI bus at all, so the service
@@ -661,6 +662,9 @@ const IMAGES: &[(&str, &[u8], u32, u64, u32, &[&str], u32, u32, u32)] = &[
      // INTROSPECT (2026-10-21): the per-core busy ticks the governor reads (docs/power.md 15.7); the
      // counters `observe` shows, and nothing it can act on.
      godspeed_sdk::service_context::privbits::CPU_CLOCK | godspeed_sdk::service_context::privbits::INTROSPECT, 0, 0),
+    // Random numbers for keys (docs/random-numbers.md). It holds nothing and sends to nobody: every key this machine makes is made from
+    // what it gives out.
+    ("random", RANDOM_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 8 * 1024 * 1024, u32::MAX, &[], 0, 0, 0),
     // `hw-enumerator` is not here: it comes in through the contributor's door, `BUILTIN` below, with the one
     // system-only privilege `SYSTEM_ONLY` records.
     ("events", EVENTS_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 8 * 1024 * 1024, 2, &[], 0, 0, 0),
@@ -678,7 +682,7 @@ const IMAGES: &[(&str, &[u8], u32, u64, u32, &[&str], u32, u32, u32)] = &[
     // Nor is this: the shell starts it for one `serve` and ends it after. Not restarted, as `copier` is not: a new one
     // would not know what it was serving.
     ("server", SERVER_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 16 * 1024 * 1024,
-     u32::MAX, &["fs", "net-stack"], 0, 0, 0),
+     u32::MAX, &["fs", "net-stack", "random"], 0, 0, 0),
     // NOT in the boot set and not in `MANAGED`: the shell starts it for ONE question and ends it once
     // the answer is in (`docs/ask-design.md`). It reads only - INTROSPECT for the task table, and the
     // board's `ASK_PEERS`. The shell passes no peers of its own, so every grant is this row's, pinned.
@@ -696,7 +700,7 @@ const IMAGES: &[(&str, &[u8], u32, u64, u32, &[&str], u32, u32, u32)] = &[
     // because those commands change what runs and this supervisor does them only for a holder; not SERVICE_CONTROL,
     // which would also let it `Kill` any task (backlog/fixed/118, narrowed 2026-12-13).
     ("godspeed-pm", GODSPEED_PM_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 16 * 1024 * 1024, u32::MAX,
-     &["shell", "fs", "net-stack", "time", "supervisor"],
+     &["shell", "fs", "net-stack", "time", "supervisor", "random"],
      godspeed_sdk::service_context::privbits::PACKAGE_CONTROL, 0, 0),
     ("asker", ASKER_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 64 * 1024 * 1024, u32::MAX, &["reply-server"], 0, 0, 0),
     // FIRST service to move carrying a PRIVILEGE. RESOURCE_MINT arrives in the spawn request and the
@@ -2144,7 +2148,7 @@ fn ensure_wired(ctx: &ServiceContext, map: &mut NameCapMap, name: &str, peers: &
 /// The restartable services the supervisor is responsible for (§6.1). Hoisted so the scan, `reconcile`,
 /// and `converge` share ONE roster. Order matters: block-driver before fs before shell (each wires to
 /// the previous); nic-driver before net-stack.
-const MANAGED_N: usize = 19;
+const MANAGED_N: usize = 20;
 const MANAGED: [&str; MANAGED_N] =
     ["block-driver", "fs", "shell", "xhci", "ehci", "ehci2", "events", "console", "nic-driver", "net-stack",
      // C1-6: both moved OUT of the kernel and so must be started BY someone. `time` owns the wall
@@ -2170,6 +2174,8 @@ const MANAGED: [&str; MANAGED_N] =
      // The power policy (docs/power.md). A respawn knows of no lease and puts the clock at its minimum,
      // which is why its absence from this list would matter: dead, nothing would answer a lease at all.
      "power",
+     // Random numbers for keys: a respawn gathers afresh, which takes some milliseconds.
+     "random",
      // The audio drivers (docs/audio.md): HD Audio on x86, the PWM jack on the Pis. Listed
      // unconditionally for the reason above.
      "audio-driver", "pwm-audio"];
@@ -3148,6 +3154,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // power: the clock policy (docs/power.md). Early, and before every service that leases the clock -
     // `wifi-driver` wires to it at spawn, and a peer not yet in the name-cap map costs a failed lease.
     ensure_mapped(&ctx, &mut name_map, "power", 0xFFFF);
+    // Before every installed package: one that can hand over its state is started with a key.
+    ensure_mapped(&ctx, &mut name_map, "random", 0xFFFF);
     // hw-enumerator: hardware discovery in userspace (step D2). Started here because it holds no
     // device and blocks nothing - it reads PCI config space once, reports, then answers questions.
     //

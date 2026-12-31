@@ -2267,6 +2267,18 @@ fn mode_adv_a16(ctx: &ServiceContext) -> ! {
         Ok(r) => r,
         Err(_) => { ctx.log("adv: A16 FAIL - could not derive a reply cap"); idle(ctx); }
     };
+    // Giving a capability to the same full queue without waiting: refused, and the capability is still here to give. One that waits would
+    // hold this task for ever, which is what a program that never receives could do to a service (`gs::ipc::try_send_granting`).
+    match gs::cap::duplicate(ctx, sg) {
+        Ok(gift) if gs::ipc::try_send_granting(ctx, sg, gift, &fill) == Err(gs::Error::Busy) => {
+            if !matches!(gs::cap::duplicate(ctx, gift), Ok(copy) if { gs::cap::remove(ctx, copy); true }) {
+                ctx.log("adv: A16 FAIL - a capability refused by a full queue was taken all the same");
+                idle(ctx);
+            }
+            gs::cap::remove(ctx, gift);
+        }
+        _ => { ctx.log("adv: A16 FAIL - giving a capability to a full queue without waiting did not say it is full"); idle(ctx); }
+    }
     let t0 = gs::task::epoch_secs_monotonic(ctx);
     let mut buf = [0u8; 64];
     let out = godspeed_sdk::ipc::call_deadline_into(sg.handle(), reply.handle(), recv, b"a16-request", &mut buf, 1);

@@ -4,7 +4,7 @@
 # Not started at boot: the shell starts it for one `serve` and ends it after. Not restarted on death: a new one
 # would not know what it was serving.
 #
-# `fs` to read what was named, `net-stack` to answer, its log, and nothing else. It never writes a file. The bound on
+# `fs` to read what was named, `net-stack` to answer, `random` for a secure one's key, its log, and nothing else. It never writes a file. The bound on
 # WHAT it reads is its own (`refused` and `ask` in lib/servecmd): `fs` as a peer reaches every file.
 name    = "server"
 version = "0.1.0"
@@ -15,5 +15,5 @@ limit   = "16MiB"
 
 [capabilities]
 ipc_receive = ["server"]
-ipc_send    = ["fs", "net-stack"]
+ipc_send    = ["fs", "net-stack", "random"]
 log_write   = true

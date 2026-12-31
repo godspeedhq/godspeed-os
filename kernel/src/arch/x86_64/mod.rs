@@ -326,10 +326,22 @@ pub use interrupts::{disable_interrupts, enable_interrupts, wait_for_interrupt, 
 pub use page_tables::{read_page_table_base, write_page_table_base, invalidate_tlb_page};
 pub use syscall_entry::{read_cycle_counter, read_user_bytes, validate_user_ptr, write_user_bytes, copy_user_to_kernel};
 
-/// Non-PCI fixed-physical peripheral MMIO grant (the ARM Pi path). x86 discovers driver MMIO from the
-/// PCI scan (handled in the spawn path via `HwClass::mmio_bar`), so there is never a fixed-physical
-/// window to grant here - always `None`.
-pub fn map_fixed_device(_pt: &mut page_tables::PageTable, _kind: u32, _param: u32) -> Option<(u64, u64)> { None }
+/// Where a PC's security chip (a TPM) has its registers: the address the PC Client platform specification fixes, the same on every machine that
+/// has one of this kind. Five pages, one for each level a caller may speak at (a locality), and a driver is given the first alone:
+/// the others are for software that starts the machine in a measured way.
+const SECURITY_CHIP_REGISTERS: u64 = 0xFED4_0000;
+
+/// Map a device at a fixed address for its driver, uncached, and say where. Nearly every x86 device is found on the PCI bus and mapped
+/// from there (`HwClass::mmio_bar`); the security chip is on no bus.
+pub fn map_fixed_device(pt: &mut page_tables::PageTable, kind: u32, _param: u32) -> Option<(u64, u64)> {
+    use crate::memory::frame::PhysAddr;
+    use page_tables::{PageFlags, VirtAddr};
+    if kind != crate::task::kind::SECURITY_CHIP || !fixed_device_present(kind) { return None; }
+    let flags = PageFlags::PRESENT | PageFlags::USER | PageFlags::WRITABLE | PageFlags::NO_EXEC | PageFlags::PCD | PageFlags::PWT;
+    let va = crate::task::XHCI_MMIO_VA;
+    pt.map(VirtAddr(va), PhysAddr(SECURITY_CHIP_REGISTERS), flags).ok()?;
+    Some((va, crate::memory::frame::FRAME_SIZE))
+}
 
 /// One 32-bit word from the CPU's RDRAND, or `None` where there is none (CPUID.01H:ECX[30] clear) or it
 /// did not deliver in ten tries, the bound Intel documents for a transient underflow (Digital Random
@@ -1339,7 +1351,9 @@ pub fn soc_nic() -> u32 { crate::task::soc_nic::NONE }
 pub fn soc() -> u32 { crate::task::soc::NONE }
 /// Is a device of this fixed kind (`task::kind`) on this board? None here: the arch answers by KIND,
 /// never by the name of a service (`docs/audio.md`, "No service names in the kernel").
-pub fn fixed_device_present(kind: u32) -> bool { device_port::present(kind) }
+pub fn fixed_device_present(kind: u32) -> bool {
+    if kind == crate::task::kind::SECURITY_CHIP { acpi::has_security_chip() } else { device_port::present(kind) }
+}
 
 /// Who made this CPU, and which one - written into a caller-supplied buffer, returning its length.
 ///

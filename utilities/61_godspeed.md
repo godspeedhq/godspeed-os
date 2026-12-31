@@ -23,7 +23,8 @@ command against a real disk and the real registry over verified TLS through QEMU
 offline). Packages are QEMU-verified only, x86; no hardware card yet. On hardware: `godspeed check` verified the registry and got `HTTP/1.1 200 OK` on all five
 boards - the HP T630 and the Dell Wyse 5070 on 2026-10-16, and the Raspberry Pi 2, the Raspberry Pi 4 and
 the VisionFive 2 Lite on 2026-10-17, each with its own hardware random source (RDRAND on the PCs, the Pis'
-RNG and RNG200, the JH7110's TRNG).
+RNG and RNG200, the JH7110's TRNG). Since 2026-12-31 the numbers come from the `random` service, which also works where the processor makes none
+(`docs/random-numbers.md`).
 
 ## 1. The command
 
@@ -208,7 +209,7 @@ next registry, so one that cannot be reached does not hide the others:
 
 A failure names the step and the reason in words a person can act on: an expired certificate (or a clock
 that is ahead), one not valid yet (or a clock behind), a chain that reaches no trusted root, a certificate
-for another name, no hardware random source, no network. TLS is never skipped: there is no `insecure` mode.
+for another name, no random numbers to make a key from (`random status`), no network. TLS is never skipped: there is no `insecure` mode.
 
 **`godspeed check <https-url>`** reads that one page instead of the registry, through every step above, to its
 end, and throws it away: `page` replaces `registry`, `says` is left out, and a `speed` row says how fast it came,

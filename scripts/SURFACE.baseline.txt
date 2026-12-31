@@ -122,6 +122,7 @@ contract value $.capabilities.hw_device "embedded_controller"
 contract value $.capabilities.hw_device "framebuffer"
 contract value $.capabilities.hw_device "keyboard_controller"
 contract value $.capabilities.hw_device "nic"
+contract value $.capabilities.hw_device "security_chip"
 contract value $.capabilities.hw_device "test-irq"
 contract value $.capabilities.hw_device "wifi_sdio"
 contract value $.capabilities.hw_device "xhci"
@@ -212,6 +213,7 @@ gs crate mod memory
 gs crate mod net
 gs crate mod prelude
 gs crate mod program
+gs crate mod random
 gs crate mod record
 gs crate mod resource
 gs crate mod task
@@ -601,6 +603,7 @@ gs ipc fn send_to(_:&ServiceContext,_:Cap,_:&Message)->Result<(),Error>
 gs ipc fn take_sent_cap(_:&ServiceContext)->Option<Cap>
 gs ipc fn try_recv(_:&ServiceContext)->Option<Message>
 gs ipc fn try_send(_:&ServiceContext,_:&str,_:&Message)->Result<(),Error>
+gs ipc fn try_send_granting(_:&ServiceContext,_:Cap,_:Cap,_:&Message)->Result<(),Error>
 gs ipc fn try_send_to(_:&ServiceContext,_:Cap,_:&Message)->Result<(),Error>
 gs ipc method Message::fn from_bytes(_:&[u8])->Self
 gs ipc method Message::fn payload_bytes(&self)->&[u8]
@@ -742,6 +745,26 @@ gs program method Output::fn flush(&mut self)
 gs program method Output::fn new(_:&'c ServiceContext)->Output<'c>
 gs program struct Output<'c>
 gs program use godspeed_sdk::service_context::LAYOUT_RELEASE
+gs random field Status.answered:u32
+gs random field Status.offers:u32
+gs random field Status.processor:bool
+gs random field Status.ready:bool
+gs random field Status.timing:bool
+gs random field Status.timing_hundredths:u32
+gs random fn bytes<const N:usize>(_:&ServiceContext)->Result<[u8;N],Error>
+gs random fn fill(_:&ServiceContext,_:&mut[u8])->Result<(),Error>
+gs random fn offer(_:&ServiceContext,_:&[u8])->Result<(),Error>
+gs random fn status(_:&ServiceContext)->Result<Status,Error>
+gs random mod wire
+gs random struct Status derive(Clone,Copy,Debug)
+gs random::wire const GIVE: u8
+gs random::wire const GIVE_MAX: usize
+gs random::wire const NOT_ENOUGH: u8
+gs random::wire const OFFER: u8
+gs random::wire const OK: u8
+gs random::wire const REFUSED: u8
+gs random::wire const STATUS: u8
+gs random::wire const STATUS_LEN: usize
 gs record const REC_ARENA: usize
 gs record const REC_COL_NAME: usize
 gs record const REC_MAX_COLS: usize
@@ -821,7 +844,6 @@ gs task fn core_id(_:&ServiceContext)->u32
 gs task fn datetime(_:&ServiceContext)->Datetime
 gs task fn epoch_secs_monotonic(_:&ServiceContext)->i64
 gs task fn hw_random(_:&ServiceContext)->Option<u32>
-gs task fn hw_random32(_:&ServiceContext)->Option<[u8;32]>
 gs task fn kill(_:&ServiceContext,_:&str)->Result<(),crate::Error>
 gs task fn random_word()->Option<u32>
 gs task fn sleep_ms(_:&ServiceContext,_:u64)
@@ -1098,6 +1120,9 @@ record services/shell/src/main.rs:build_persist_status_table lost
 record services/shell/src/main.rs:build_persist_status_table path
 record services/shell/src/main.rs:build_persist_status_table rotations
 record services/shell/src/main.rs:build_persist_status_table state
+record services/shell/src/main.rs:build_random_table counted
+record services/shell/src/main.rs:build_random_table source
+record services/shell/src/main.rs:build_random_table state
 record services/shell/src/main.rs:build_remote_keys_table fingerprint
 record services/shell/src/main.rs:build_remote_keys_table name
 record services/shell/src/main.rs:build_sbom_table kind
@@ -1335,6 +1360,7 @@ util sub net speed
 util sub net stats
 util sub net use
 util sub observe now
+util sub random status
 util sub reboot cancel
 util sub reboot now
 util sub reboot status

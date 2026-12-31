@@ -67,6 +67,9 @@ pub mod hwclass {
     /// A laptop's embedded controller, the small chip that runs the lid, the battery, the fan and the special keys. At I/O ports too,
     /// with no interrupt, and the kernel lets its driver only read it (`docs/embedded-controller.md`).
     pub const EMBEDDED_CONTROLLER: u32 = 11;
+    /// A PC's security chip (a TPM), at registers its specification fixes. Its driver is given that window and nothing else
+    /// (`docs/random-numbers.md`).
+    pub const SECURITY_CHIP: u32 = 12;
 
     /// Bit 31: the value is a PCI CLASS CODE, not one of the named kinds above.
     pub const PCI:         u32 = 1 << 31;

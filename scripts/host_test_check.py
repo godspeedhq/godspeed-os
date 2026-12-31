@@ -52,6 +52,8 @@ FILES = [
     # Every device on a USB host's sockets, as `hardware usb` shows them (backlog/fixed/168).
     "lib/usb/src/devlist.rs",
     "services/ehci/src/hubs.rs",
+    # Whether the timing of a machine counts towards a key (docs/random-numbers.md).
+    "services/random/src/health.rs",
     # What TCP has to send again: what the peer holds past a hole, what is lost, what is on its way (backlog/212).
     "services/net-stack/src/resend.rs",
     # The disk's checksum, eight bytes at a time, against its definition a bit at a time (backlog/221).

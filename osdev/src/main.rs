@@ -898,7 +898,7 @@ const SERVICE_CRATES: &[&str] = &[
     "events", "recorder", "copier", "server", "ask", "godspeed-pm", "console", "control", "time", "hw-enumerator", "mem-pressure", "chaos-work", "chaos",
     "ping", "pong", "greet", "upper", "roster", "probe", "observe", "shell", "xhci", "ehci",
     "block-driver", "nic-driver", "net-stack", "fs", "counter", "reply-server", "asker",
-    "resource-server", "holder", "power", "audio-driver", "wifi-usb",
+    "resource-server", "holder", "power", "random", "audio-driver", "wifi-usb",
 ];
 
 /// Build these services, each with its default features, in ONE run of cargo. One run each took 46 s for the 34 of them when

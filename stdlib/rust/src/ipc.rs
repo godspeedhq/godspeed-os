@@ -180,6 +180,20 @@ pub fn send_granting(
         .map_err(from_ipc)
 }
 
+/// [`send_granting`], refusing with [`Error::Busy`](crate::Error) rather than waiting if the receiver's queue is full.
+///
+/// Refused, nothing was sent and the capability is still yours. This is the one to use towards a program that is not trusted:
+/// one that never receives would hold [`send_granting`] for ever.
+pub fn try_send_granting(
+    ctx: &ServiceContext,
+    to: Cap,
+    granting: Cap,
+    msg: &Message,
+) -> Result<(), Error> {
+    ctx.try_send_with_cap_by_handle(to.handle(), granting.handle(), msg)
+        .map_err(from_ipc)
+}
+
 /// Block until a message arrives on this service's endpoint.
 ///
 /// This takes whatever is next. If this service also awaits REPLIES on the same endpoint - which it

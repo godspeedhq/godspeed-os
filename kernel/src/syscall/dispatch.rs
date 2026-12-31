@@ -1463,6 +1463,9 @@ fn handle_derive_cap(held_slot: u64, flags: u64, _a2: u64) -> i64 {
 // Syscall: SendWithCap (11) - send a message with an embedded capability.
 // ---------------------------------------------------------------------------
 
+/// `SendWithCap`'s arg0, bit 15: refuse with `QueueFull` rather than wait.
+const SEND_CAP_NO_WAIT: u64 = 1 << 15;
+
 /// arg0 = (grant_slot << 16) | endpoint_slot
 /// arg1 = msg_ptr (user VA)
 /// arg2 = msg_len
@@ -1473,8 +1476,13 @@ fn handle_derive_cap(held_slot: u64, flags: u64, _a2: u64) -> i64 {
 ///
 /// Returns `CapNotGrantable` (-4) if the grant cap lacks the GRANT right, so
 /// the sender knows the cap was NOT transferred (it remains in their table).
+///
+/// Bit 15 of arg0 (`SEND_CAP_NO_WAIT`; a slot is below 64) asks for `TrySend`'s answer to a full queue: `QueueFull`, with nothing
+/// sent and the cap still the sender's. Without it a service that gives a capability to a program it does not trust
+/// could be held for ever by one that never receives.
 fn handle_send_with_cap(packed: u64, msg_ptr: u64, msg_len: u64) -> i64 {
-    let endpoint_slot = (packed & 0xFFFF) as usize;
+    let no_wait       = packed & SEND_CAP_NO_WAIT != 0;
+    let endpoint_slot = (packed & 0xFFFF & !SEND_CAP_NO_WAIT) as usize;
     let grant_slot    = ((packed >> 16) & 0xFFFF) as usize;
 
     // 1. Validate endpoint cap (SEND right required).
@@ -1507,7 +1515,9 @@ fn handle_send_with_cap(packed: u64, msg_ptr: u64, msg_len: u64) -> i64 {
     //    On QueueFull the message (with cap) is stored in the routing table as
     //    a blocked-sender record; remove the cap from the sender's table so it
     //    is not duplicated.
-    match crate::ipc::routing::enqueue(endpoint_id, &msg, endpoint_cap.generation, Some(my_slot)) {
+    //    Asked not to wait, no sender is recorded, and QueueFull is an error like any other: the cap stays.
+    let waiter = if no_wait { None } else { Some(my_slot) };
+    match crate::ipc::routing::enqueue(endpoint_id, &msg, endpoint_cap.generation, waiter) {
         Ok(Some(receiver_slot)) => {
             scheduler::current_task_remove_cap(grant_slot);
             scheduler::current_task_spend_once(endpoint_slot);
@@ -1519,7 +1529,7 @@ fn handle_send_with_cap(packed: u64, msg_ptr: u64, msg_len: u64) -> i64 {
             scheduler::current_task_spend_once(endpoint_slot);
             0
         }
-        Err(IpcError::QueueFull) => {
+        Err(IpcError::QueueFull) if !no_wait => {
             // Cap is now embedded in the message held by the routing table.
             scheduler::current_task_remove_cap(grant_slot);
             scheduler::current_task_spend_once(endpoint_slot);

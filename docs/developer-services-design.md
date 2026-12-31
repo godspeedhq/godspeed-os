@@ -701,7 +701,8 @@ and the operator ruled that out. So the native package manager carries a TLS cli
 **What it takes.** None of it is a kernel change; the TLS client lives in the `godspeed` service (10.2):
 
 - **TCP** from `net-stack`, which exists;
-- **randomness** for the key exchange: InspectKernel query 19, the hardware random word, which exists;
+- **randomness** for the key exchange: InspectKernel query 19, the hardware random word, which exists (since 2026-12-31 the `random` service,
+  `docs/random-numbers.md`);
 - **a trustworthy date** for certificate validity, which is 10.4;
 - **root certificates**, a handful, built into the service (the registry's custom domain is served by
   Cloudflare, whose certificates chain to one of a few public roots), and a way to update them with the
@@ -1393,7 +1394,7 @@ lacks `handover`, the supervisor answers `[OK, 'R']` after an ordinary stop and 
 ### 14.2 When it falls back
 
 A restart, said in the answer (`replaced: stopped and started`), when the running version's contract or the new one's
-does not declare `handover`, when there is no hardware random source for a key, or when nothing is running. The
+does not declare `handover`, when there are no random numbers for a key, or when nothing is running. The
 direction does not decide it: a downgrade between two versions that both declare `handover` is live, and an upgrade to a
 version that drops it is a restart. A successor that will not start leaves the running version running. A state that
 never arrives (the old version does not answer the offer) is said by the successor, which starts fresh.

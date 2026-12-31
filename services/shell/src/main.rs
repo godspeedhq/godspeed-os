@@ -1488,6 +1488,7 @@ const SUBCMD_FIRST: &[(&str, &[&str])] = &[
     ("trace",   &["blocked", "chain", "deps", "endpoint", "endpoints"]),
     ("busiest", &["mem", "restarts", "queue"]),
     ("date",    &["epoch", "sync"]),
+    ("random",  &["status"]),
     ("net",     &["list", "listen", "use", "dns", "stats", "arp", "scan", "renew", "lease", "speed"]),
     ("drives",  &["flash", "label", "reset", "check", "scrub"]),
     ("wifi",    &["scan", "list", "join", "leave", "status", "info", "debug", "forget", "stored", "radio", "hardware"]),
@@ -1551,6 +1552,7 @@ const PRODUCER_COLS: &[(&str, &[&str])] = &[
     // columns `examples/roster` and `build_uptime_table` build.
     ("roster",  &["name", "role", "seat"]),
     ("uptime",  &["uptime", "seconds"]),
+    ("random",  &["source", "state", "counted"]),
     // `about sbom`, then `about machine`.
     ("about",   &["name", "version", "licence", "kind", "part", "value", "from"]),
 ];
@@ -6440,9 +6442,10 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
         "tcp" => help_block(ctx, "tcp", "one TCP transaction: connect, send, print the reply, close", &[
             ("tcp <ip> <port> [text]", "connect to an IPv4 address (not a name - `net dns` first), send the text, print what comes back; q quits the wait", "tcp 10.0.2.2 8080 hello"),
         ], true),
-        "random" => help_block(ctx, "random", "words from the hardware random number generator", &[
+        "random" => help_block(ctx, "random", "random numbers nobody can guess, from every source this machine has", &[
             ("random", "one 32-bit word, as hex and decimal", "random"),
             ("random <n>", "n words, 1 to 64", "random 4"),
+            ("random status", "where the numbers come from, and whether there are enough to make a key (records when piped)", "random status"),
         ], true),
         "gpio" => help_block(ctx, "gpio", "drive a SoC GPIO pin (Raspberry Pi 2 only) - the pins also carry the console and the SD card", &[
             ("gpio input|output <pin>", "set a pin's direction, 0 to 53", "gpio output 18"),
@@ -6978,6 +6981,10 @@ fn sub_help(ctx: &ShellCtx, util: &str, sub: &str) -> bool {
         ], false),
         ("background", "churn") => help_block(ctx, "background churn", "write traffic, detached", &[
             ("background churn <seconds>", "sustained write traffic, detached - the prompt stays yours", "background churn 300"),
+        ], false),
+        ("random", "status") => help_block(ctx, "random status", "where the random numbers come from, and whether a key can be made", &[
+            ("random status", "every source, how much it gave, and whether it counts", "random status"),
+            ("random status | where ...", "the same as records", "random status | where counted=yes"),
         ], false),
         ("generate", "check") => help_block(ctx, "generate check", "does a file still hold what `generate` wrote?", &[
             ("generate check <file>", "the pattern, or zeros: it sees which", "generate check /big.bin"),
@@ -7542,7 +7549,7 @@ static HELP: &[HelpRow] = &[
     Row("serve <file or folder> [for <time>]", "give it to the machines on this network, read-only, over plain http"),
     Row("date [epoch]", "date + time; 'epoch' = secs since 1970"),
     Row("uptime", "how long the system has been up (records when piped)"),
-    Row("random [n]", "words from the hardware random number generator"),
+    Row("random [n|status]", "random numbers nobody can guess; where they come from"),
     Row("gpio <verb> <pin>", "drive a SoC GPIO pin (Pi 2 only)"),
     Row("wait <seconds>", "pause N seconds, q aborts (paces scripts - repeat is built on it)"),
     Row("repeat [count N] [wait S] <command>", "run a command again and again, q stops it (repeat count 4 wait 20 kill xhci)"),
@@ -9547,6 +9554,7 @@ fn hw_kind(kind: u32) -> Option<(&'static str, &'static str, &'static str)> {
         hwclass::WIFI_SDIO   => ("soc", "wifi-sdio", "WiFi (SDIO)"),
         hwclass::KEYBOARD_CONTROLLER => ("soc", "keyboard-controller", "keyboard controller"),
         hwclass::EMBEDDED_CONTROLLER => ("soc", "embedded-controller", "embedded controller"),
+        hwclass::SECURITY_CHIP => ("soc", "security-chip", "security chip (TPM)"),
         _ => return None,
     })
 }
@@ -16288,22 +16296,52 @@ fn cmd_uptime(ctx: &ShellCtx) -> Result<(), ShellError> {
     Ok(())
 }
 
-/// `random [n]` - one (or n, bounded 1..64) hardware-random u32 from the SoC RNG (the BCM2835 RNG on the
-/// Pi 2), printed as hex + decimal. Reports loudly if the machine exposes no hardware RNG.
+/// `random status`: where the numbers come from, and which of them are counted towards a key.
+#[inline(never)] // as its siblings: a `Table` in `pipe_run`'s frame overflows the stack
+fn build_random_table(ctx: &ShellCtx) -> Option<Table> {
+    let s = match gs::random::status(ctx) {
+        Ok(s) => s,
+        Err(e) => { term::println_fmt(ctx, format_args!("random: the service that makes them did not answer ({:?})", e)); return None; }
+    };
+    let mut t = Table::new(&["source", "state", "counted"]);
+    let yes = |b| if b { "yes" } else { "no" };
+    let mut row = |source: &str, state: core::fmt::Arguments<'_>, counted: &str| {
+        let mut b = [0u8; 64];
+        let mut w = BarW { b: &mut b, n: 0 };
+        let _ = core::fmt::write(&mut w, state);
+        let n = w.n;
+        let r = [t.intern(source.as_bytes()), t.intern(&b[..n]), t.intern(counted.as_bytes())];
+        t.add_row(&r);
+    };
+    row("the processor", format_args!("{}", if s.processor { "has a generator" } else { "has no generator" }), yes(s.processor));
+    row("timing", format_args!("{}.{:02} bits a sample", s.timing_hundredths / 100, s.timing_hundredths % 100), yes(s.timing));
+    row("drivers", format_args!("offered {} time(s)", s.offers), "no");
+    row("a key can be made", format_args!("{}", yes(s.ready)), "");
+    Some(t)
+}
+
+/// `random [n]` - one (or n, bounded 1..64) random u32 from the `random` service, printed as hex + decimal. Says so when there are none.
+/// `random status` - where they come from (`docs/random-numbers.md`).
 fn cmd_random(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError> {
     // Bare `random` = 1; a given count must be a number - reject junk LOUDLY, not silently as 1
     // (userspace-audit Audit 5, A5-U3; matches cmd_gpio's loud rejection).
     let a = arg.trim();
+    if a == "status" {
+        let Some(t) = build_random_table(ctx) else { return Err(ShellError::Unknown) };
+        t.to_grid(&mut OutSink { ctx, out });
+        return Ok(());
+    }
     let n = if a.is_empty() { 1 } else {
         match a.parse::<u32>() {
             Ok(v) => v.clamp(1, 64),
-            Err(_) => { out.line(ctx, "random: count must be a number 1..64"); return Err(ShellError::Unknown); }
+            Err(_) => { out.line(ctx, "random: a count from 1 to 64, or `status`"); return Err(ShellError::Unknown); }
         }
     };
     for _ in 0..n {
-        match gs::task::hw_random(ctx) {
-            Some(v) => out.line_fmt(ctx, format_args!("{:#010x}  {}", v, v)),
-            None => { out.line(ctx, "random: no hardware RNG on this machine"); return Err(ShellError::Unknown); }
+        match gs::random::bytes(ctx).map(u32::from_le_bytes) {
+            Ok(v) => out.line_fmt(ctx, format_args!("{:#010x}  {}", v, v)),
+            Err(gs::Error::Failed) => { out.line(ctx, "random: this machine has not gathered enough to make any from - `random status`"); return Err(ShellError::Unknown); }
+            Err(e) => { out.line_fmt(ctx, format_args!("random: the service that makes them did not answer ({:?})", e)); return Err(ShellError::Unknown); }
         }
     }
     Ok(())
@@ -16655,6 +16693,7 @@ fn pipe_table(ctx: &ShellCtx, cwd: &Cwd, c0: &str, arg: &str, net_list_records: 
         // One that did not answer is said on the console; the rows that are known flow on.
         "about" if arg.trim() == "machine" => build_machine_table(ctx, &mut false),
         "about"   => table_of(|| build_sbom_table()),
+        "random"  => build_random_table(ctx),
         "jobs"    => table_of(|| build_jobs_table(ctx)),
         "generate" => generate::table(ctx, cwd, arg),
         // `ask "<q>" | where label=verdict`: the answer's lines as records; `evidence` is a way of
@@ -16750,7 +16789,8 @@ fn pipe_produce(ctx: &ShellCtx, cwd: &Cwd, stage: &str, s: &mut Stream) -> Resul
     let net_speed_records = c0 == "net" && split_first(split_first(stage).1.trim()).0 == "speed";
     // `audio outputs` and `audio hardware` are the `audio` verbs that are tables; `status`, `info` and one
     // device in full are labelled lines.
-    let sbom_records = c0 == "about" && matches!(split_first(stage).1.trim(), "sbom" | "machine");
+    let sbom_records = c0 == "about" && matches!(split_first(stage).1.trim(), "sbom" | "machine")
+        || c0 == "random" && split_first(stage).1.trim() == "status";
     let remote_records = c0 == "remote" && split_first(stage).1.trim() == "keys";
     let audio_records = c0 == "audio" && matches!(split_first(stage).1.trim(), "outputs" | "hardware");
     // `hardware` and `hardware <sections>` are a table; one device is labelled lines.
@@ -21258,7 +21298,7 @@ fn report(ctx: &ShellCtx, prefix: &str, name: &str) {
 
 /// The most items one comma list takes (`spawn a,b,c`, `delete /a,/b`, ...).
 const LIST_MAX: usize = 16;
-/// The most names `kill all-services` holds: room for the supervisor's `MANAGED` set (18 today) with
+/// The most names `kill all-services` holds: room for the supervisor's `MANAGED` set (20 today) with
 /// headroom, plus the supervisor and the shell. A set that outgrows it is REFUSED before anything is killed,
 /// rather than reset in part (`backlog/fixed/84` S4).
 const ALL_SERVICES_MAX: usize = 34;

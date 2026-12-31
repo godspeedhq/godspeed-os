@@ -1052,7 +1052,7 @@ fn first_line(b: &[u8]) -> &str {
 pub(crate) fn failure(f: &https::Fail, folder: &str, clock: &str) -> (&'static str, Cell) {
     use https::Fail::*;
     match *f {
-        NoRandom => ("tls", cell(format_args!("this machine has no hardware random source, and a key share must not be guessable"))),
+        NoRandom => ("tls", cell(format_args!("this machine has no random numbers to make a key from, and a key share must not be guessable - `random status` says why"))),
         // Which of the ways a name fails, because they are acted on differently: a name nobody has is not
         // fixed by checking the cable, and a channel that answered out of step is not fixed by either.
         Resolve(gs::Error::NotFound) => ("address", cell(format_args!("no such name - the DNS server answered, with no address for it"))),

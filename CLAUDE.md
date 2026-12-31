@@ -880,7 +880,7 @@ On every send, the kernel:
 - **Queue depth:** **16 messages per endpoint, fixed in v1**, plus one **reply place** that holds only the reply its owner's `call` awaits (§8.2). A task has one call in flight, so one place is enough. So the worst case is a full queue plus one reply.
 - **A reply never queues and never blocks its sender**, so a full queue cannot lose it.
 - **Copy semantics:** kernel copies sender → receiver. Zero-copy is permanently rejected (§2.5).
-- **Embedded capabilities:** caps inside a message are transferred (with `GRANT`) and removed from sender's table.
+- **Embedded capabilities:** caps inside a message are transferred (with `GRANT`) and removed from sender's table. A sender may ask not to wait for room, as with `try_send`: refused, the capability stays with it. A service that gives one to a program it does not trust must ask that, or a program that never receives holds it for ever.
 
 Queue depth is not configurable per endpoint in v1; per-endpoint depth is a v2 concern. The reply place costs about 400 KiB of kernel memory on every port (`docs/reply-design.md`).
 
@@ -921,7 +921,7 @@ It is IPC (§4.3): the kernel does not know what the bytes are. Pinned by A20 an
 >    lets its holder transfer it again. Rights only narrow on transfer; widening is impossible, so the
 >    floor you set is the floor forever.
 
-History: docs/constitution-history.md (8.5: 2026-12-08, 2026-12-30).
+History: docs/constitution-history.md (8.5: 2026-12-08, 2026-12-30, 2026-12-31).
 
 ### 8.6 Failure Semantics
 
@@ -1222,7 +1222,8 @@ A non-PCI device (an SoC block) is named by kind instead, `hw_device = "wifi_sdi
 names its device as a class does: the supervisor names the BDF, the kernel refuses one that is not an EHCI, and
 boot sets up every EHCI alike rather than the first. The `nic` and `xhci` kinds name their device the same way; a
 BDF of 0 names the controller soldered to the SoC, on a board that has one (the VisionFive's DWMAC, the Pi 4's
-GENET and its xHCI), and the kernel never takes the first of a class for a kind. `hw_mmio` and `hw_interrupt` remain in the schema as statements for review only; nothing grants from them. The kernel grants exactly what the spawn request names (§13.6).
+GENET and its xHCI), and the kernel never takes the first of a class for a kind. The `security_chip` kind is a PC's TPM, on no bus: its registers are at the address its
+specification fixes, it exists where the firmware's ACPI tables say so, and its driver is given one page, with no arena and no interrupt (`docs/random-numbers.md`). `hw_mmio` and `hw_interrupt` remain in the schema as statements for review only; nothing grants from them. The kernel grants exactly what the spawn request names (§13.6).
 
 **What a device grant includes, and what the kernel learns.** Every grant is keyed on the device KIND the request names (`map_fixed_device`, `fixed_device_present` for the Pis' SoC blocks; the PCI class otherwise), never on a service's name. The one service name the kernel knows is `supervisor`, because it spawns and respawns it (§6.2). Death notification and the restart count follow `SPAWN_FLAG_WATCHED`, set by the supervisor from its `MANAGED` roster (checked by `V-managed-watched` in `scripts/commandments.py`). The display is reclaimed from, and console output delivered to, the task granted the `FRAMEBUFFER` kind. A grant is made usable at spawn where the device needs it: the kernel powers the Pi 4's SD domain before granting the radio's window, and for the Pis' audio jack (`HwClass::AudioPwm`) routes the two pins to the PWM and starts the PWM clock at the rate the contract names (`hw_clock_hz`, the one
 setting a grant carries), refusing the grant when no integer divider of the board's PLLD makes it exactly. Rates, volume, timing and all other policy are the driver's (§26.10).
@@ -1239,7 +1240,7 @@ setting a grant carries), refusing the grant when no integer divider of the boar
 
 **What `PowerOff` cannot do (recorded, §26.7).** The kernel does not interpret ACPI bytecode, so a machine that gates S5 on the firmware's `\_PTS` method (the HP T630) halts instead of powering off, and says so. The Pi 2 cannot cut its own 5 V and halts. The Pi 4's firmware cuts its rails only where its EEPROM sets `POWER_OFF_ON_HALT=1`. The VisionFive's firmware cannot reach its power chip and stops inside the call, so the kernel says what to do before making it. Of the five boards, the Wyse powers off and the rest halt, each saying which (`docs/shutdown.md`).
 
-History: docs/constitution-history.md (12.3: 2026-10-01, 2026-10-03, 2026-10-08, 2026-10-14, 2026-10-15, 2026-12-14, three times; 2026-12-27, 2026-12-29, twice).
+History: docs/constitution-history.md (12.3: 2026-10-01, 2026-10-03, 2026-10-08, 2026-10-14, 2026-10-15, 2026-12-14, three times; 2026-12-27, 2026-12-29, twice; 2026-12-31).
 
 ---
 

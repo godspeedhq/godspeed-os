@@ -27,6 +27,7 @@ ping|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bank
 pong|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
 power|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
 pwm-audio|0.1.0|Apache-2.0|service|arm,aarch64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+random|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
 recorder|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
 remote|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64+remote|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
 reply-server|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors

@@ -23,6 +23,7 @@ members = [
     "services/wifi-driver",
     "services/wifi-usb",
     "services/power",
+    "services/random",
     "services/audio-driver",
     "services/pwm-audio",
     "services/net-stack",

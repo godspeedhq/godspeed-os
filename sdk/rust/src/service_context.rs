@@ -3503,7 +3503,21 @@ impl ServiceContext {
         grant:    CapHandle,
         msg:      &crate::ipc::Message,
     ) -> Result<(), crate::ipc::IpcError> {
-        let packed  = ((grant.0 as u64) << 16) | (endpoint.0 as u64);
+        self.send_with_cap_packed(((grant.0 as u64) << 16) | (endpoint.0 as u64), msg)
+    }
+
+    /// [`send_with_cap_by_handle`](Self::send_with_cap_by_handle), refusing with `QueueFull` rather than waiting for room. Refused, the
+    /// grant cap is still the caller's.
+    pub fn try_send_with_cap_by_handle(
+        &self,
+        endpoint: CapHandle,
+        grant:    CapHandle,
+        msg:      &crate::ipc::Message,
+    ) -> Result<(), crate::ipc::IpcError> {
+        self.send_with_cap_packed(((grant.0 as u64) << 16) | (1 << 15) | (endpoint.0 as u64), msg)
+    }
+
+    fn send_with_cap_packed(&self, packed: u64, msg: &crate::ipc::Message) -> Result<(), crate::ipc::IpcError> {
         let payload = msg.payload_bytes();
         // SAFETY: syscall(11) = SendWithCap; packed and payload are from user space.
         let ret = unsafe {

@@ -15,26 +15,18 @@ upgrade that hands over its state.
 
 `selfcheck` now asks `random`, which fails where there is no generator, and says which of the two it is.
 
-## The proposed design
+## What was built
 
-Decided 2026-12-30: not the TPM alone, because a simple machine may have neither a generator in its processor nor such a chip. The answer is a service that gathers and mixes.
+Not the security chip alone, because a simple machine may have neither a generator in its processor nor such a chip. The answer is a service, `random`, that gathers from whatever
+there is, hashes it together, and refuses until it has enough. `docs/random-numbers.md` has the design, the measurements and what it does not promise.
 
-**Never the clock by itself.** A day has 86,400 seconds, and everybody knows roughly what time it is, so a key made from the date can be found by trying them all.
+- **Timing of its own work** is the source every machine has. Measured on the X201 and the T630 before it was relied on, checked at every start, and counted for a thirty-second of
+  a bit a sample.
+- **The processor's generator** is mixed in where there is one.
+- **A driver's offers** are mixed in and counted for nothing, since the service cannot tell a generator from a program that says it has one. The laptop's security chip comes in here.
+- **Never the clock.** A day has 86,400 seconds, and everybody knows roughly what time it is.
 
-**What it mixes,** hashed together, so that a weak source cannot spoil a good one:
-
-1. **Timing.** The same small piece of work takes a slightly different number of processor ticks each time, because of memory, interrupts and the disk.
-2. **Events from outside:** when a key was pressed, a frame came in or the disk answered. Somebody on the same network can see some of these, so they are counted for little.
-3. **A saved seed:** a secret file, mixed in at every start and replaced before anything is made from it. The first can come from the PC that writes the image. Each machine
-   needs its own: two machines started from one copied image would share it, so it is never the only source.
-4. **A hardware generator, where there is one:** the processor's, or the TPM's.
-
-**Until there is enough, a secure connection is refused,** as it is today, and the reason says so.
-
-**The kernel gathers nothing and decides nothing.** The service is trusted with every key made from its numbers, and which program may ask it is a capability like any other.
-
-**The hard part is saying how much is enough.** How unpredictable the timing of a given machine is cannot be proved, only estimated from samples, and a simple processor may vary
-very little. So the estimate must be a low one, checked on each board and by a health test at every start, and a machine that fails it goes on refusing.
+`gs::random` is how a program asks. `random status` shows the sources. The package manager, `serve secure`, the USB WiFi driver and an upgrade's handover now take their keys from it.
 
 ## The laptop's security chip
 

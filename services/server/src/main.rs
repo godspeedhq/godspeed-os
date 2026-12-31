@@ -643,8 +643,8 @@ fn head(sv: &mut Serving, ip: Ipv4, st: &gs::fs::Stat, inside: Option<(u32, u32,
 fn identity(ctx: &ServiceContext, ip: Ipv4) -> Result<Identity, &'static str> {
     // Not every number is a key, though nearly every one is.
     for _ in 0..4 {
-        let (Some(key), Some(number)) = (gs::task::hw_random32(ctx), gs::task::hw_random32(ctx)) else {
-            return Err("this machine has no hardware random numbers, and a key must not be guessable - `serve` without `secure` works");
+        let (Ok(key), Ok(number)) = (gs::random::bytes(ctx), gs::random::bytes::<32>(ctx)) else {
+            return Err("this machine has no random numbers to make a key from, and a key must not be guessable - `random status` says why, and `serve` without `secure` works");
         };
         let mut serial = [0; 16];
         serial.copy_from_slice(&number[..16]);
@@ -733,12 +733,12 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
 #[inline(never)]
 fn talk<'n, 'a: 'n>(ctx: &'a ServiceContext, fs: &mut gs::fs::Fs, sv: &mut Serving, conn: Conn<'_, 'n, 'a>, id: Option<&Identity>) -> bool {
     let mut hello = [0u8; HELLO_MAX];
-    let secure = match id.map(|id| (id, gs::task::hw_random32(ctx), gs::task::hw_random32(ctx))) {
+    let secure = match id.map(|id| (id, gs::random::bytes(ctx), gs::random::bytes(ctx))) {
         None => None,
-        Some((id, Some(private), Some(random))) =>
+        Some((id, Ok(private), Ok(random))) =>
             Some(Secure { tls: tls::Server::new(id, private, random, &mut hello), open: false, out: [0; RECORD_DATA + RECORD_MORE] }),
         Some(_) => {
-            ctx.log("server: the hardware gave no random numbers, so nothing more can be encrypted");
+            ctx.log("server: no random numbers were given, so nothing more can be encrypted");
             let _ = conn.close_held(|req| sv.answer(ctx, req));
             return false;
         }

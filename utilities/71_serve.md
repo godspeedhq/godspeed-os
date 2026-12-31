@@ -49,7 +49,7 @@ every machine until it ends. They are never on the disk, and they go when `serve
 - **A browser and `curl -k` check nothing.** What they fetch is encrypted, which keeps out somebody listening, and not somebody pretending to be this
   machine.
 - **It says who is sending, not who is asking.** Anybody on the network can still fetch the file.
-- **It needs the hardware's random numbers**, and is refused without them.
+- **It needs random numbers**, and is refused where the machine has not gathered enough: `random status`.
 - **It is slower:** every byte is encrypted, and each connection begins with some arithmetic. The measurements are in `backlog/219`.
 - A client that asks with `http://` is told to use `https://`. One that cannot do TLS 1.3 is refused, and the line says so.
 

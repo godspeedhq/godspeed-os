@@ -82,8 +82,8 @@ pub fn forget(keys: &mut Option<Keys>) {
 }
 
 /// The station's nonce for one handshake. The hardware RNG where the kernel exposes one (`hw_random`: the
-/// Pi 4's RNG200, the VisionFive's JH7110 TRNG, the Pi 2's BCM2835 RNG; x86 has none); where it does not,
-/// or it fails, the cycle counter, the monotonic clock, the access point's own nonce and our address hashed
+/// Pi 4's RNG200, the VisionFive's JH7110 TRNG, the Pi 2's BCM2835 RNG, a newer x86 processor's); where it does not,
+/// the `random` service, for a driver that may send to it (`gs::random`); where neither gives any, the cycle counter, the monotonic clock, the access point's own nonce and our address hashed
 /// together, and the log SAYS SO, because a nonce from a
 /// counter is a real weakening that must not pass unremarked.
 fn snonce(ctx: &ServiceContext, who: &str, anonce: &[u8; 32], mac: &[u8; 6]) -> [u8; 32] {
@@ -101,7 +101,8 @@ fn snonce(ctx: &ServiceContext, who: &str, anonce: &[u8; 32], mac: &[u8; 6]) -> 
     if from_hw {
         return out;
     }
-    ctx.log_fmt(format_args!("{}: NO HARDWARE RNG on this board - the SNonce is hashed from the cycle counter, the AP's nonce and our address (weaker than the standard intends; recorded, not hidden)", who));
+    if let Ok(r) = gs::random::bytes(ctx) { return r; }
+    ctx.log_fmt(format_args!("{}: NO RANDOM NUMBERS, from the hardware or the `random` service - the SNonce is hashed from the cycle counter, the AP's nonce and our address (weaker than the standard intends; recorded, not hidden)", who));
     let mut seed = [0u8; 8 + 8 + 32 + 6 + 1];
     seed[0..8].copy_from_slice(&gs::driver::wait::ticks(ctx).to_le_bytes());
     seed[8..16].copy_from_slice(&gs::task::epoch_secs_monotonic(ctx).to_le_bytes());

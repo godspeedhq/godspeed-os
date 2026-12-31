@@ -420,6 +420,9 @@ enum HwClass {
     // kind, so the kernel grants the window and the power control to what the spawn request ASKED FOR,
     // never to whatever is called `wifi-driver`.
     WifiSdio,
+    /// A PC's security chip (a TPM), whose registers are at an address its specification fixes. Its driver is given one window, and
+    /// no arena and no interrupt.
+    SecurityChip,
     /// A device at two I/O ports, with no window to map, so its grant is DEVICE_PORT (`DevicePort`): a PC's keyboard
     /// controller, or a laptop's embedded controller. `kind` says which.
     Ports { kind: u32 },
@@ -472,6 +475,7 @@ impl HwClass {
             HwClass::Nic { bdf: 0 } => Some(kind::NIC),
             HwClass::AudioPwm { .. } => Some(kind::AUDIO_PWM),
             HwClass::WifiSdio => Some(kind::WIFI_SDIO),
+            HwClass::SecurityChip => Some(kind::SECURITY_CHIP),
             _ => None,
         }
     }
@@ -486,6 +490,7 @@ impl HwClass {
             HwClass::TestIrq => kind::TEST_IRQ,
             HwClass::AudioPwm { .. } => kind::AUDIO_PWM,
             HwClass::WifiSdio => kind::WIFI_SDIO,
+            HwClass::SecurityChip => kind::SECURITY_CHIP,
             HwClass::Ports { kind } => kind,
             HwClass::Pci { .. } | HwClass::None => 0,
         }
@@ -509,6 +514,7 @@ impl HwClass {
             // Soldered to the SoC like the DWC2, so the ARCH answers, by kind.
             HwClass::AudioPwm { .. } => crate::arch::imp::fixed_device_present(kind::AUDIO_PWM),
             HwClass::WifiSdio => crate::arch::imp::fixed_device_present(kind::WIFI_SDIO),
+            HwClass::SecurityChip => crate::arch::imp::fixed_device_present(kind::SECURITY_CHIP),
             HwClass::Ports { kind } => crate::arch::imp::fixed_device_present(kind),
             // Not a bus device at all: the display is found at boot (a Limine descriptor on x86, a GPU
             // mailbox call on the Pi) and the floor that brought it up is the one that knows.
@@ -645,7 +651,7 @@ impl HwClass {
         }
         // The radio has no arena: every command it issues rides the SDIO command line (`docs/wifi.md`).
         self != HwClass::None && self != HwClass::Framebuffer && self != HwClass::TestIrq
-            && self != HwClass::WifiSdio && !matches!(self, HwClass::Ports { .. }) && self.found()
+            && self != HwClass::WifiSdio && self != HwClass::SecurityChip && !matches!(self, HwClass::Ports { .. }) && self.found()
     }
     /// The permanent per-class DMA phys reservation, reused across respawns (§12 DMA permanent-reserve).
     ///
@@ -673,7 +679,7 @@ impl HwClass {
                     // absent. Returns a real slot rather than panicking, as the arms below do.
                     _ => &PCI_DMA_PHYS[0],
                 },
-            HwClass::None | HwClass::Framebuffer | HwClass::TestIrq | HwClass::WifiSdio
+            HwClass::None | HwClass::Framebuffer | HwClass::TestIrq | HwClass::WifiSdio | HwClass::SecurityChip
                 | HwClass::Ports { .. } => &XHCI_DMA_PHYS,
         }
     }
@@ -684,7 +690,7 @@ impl HwClass {
         match self {
             HwClass::Dwc2 => 0xFFFF, // no PCI on this board, so no bus-master enable to perform
             HwClass::AudioPwm { .. } => 0xFFFF, // the same: an SoC block, not a PCI device
-            HwClass::WifiSdio | HwClass::Ports { .. } => 0xFFFF,
+            HwClass::WifiSdio | HwClass::SecurityChip | HwClass::Ports { .. } => 0xFFFF,
             HwClass::Framebuffer => 0xFFFF, // not a PCI device
             HwClass::TestIrq     => 0xFFFF, // not a device at all - a software-raised vector
             // THE SUPPLIED BDF, because it is the caller saying WHICH device. `find_by_class` returns the
@@ -930,6 +936,7 @@ pub mod kind {
     pub const WIFI_SDIO: u32 = 9;
     pub const KEYBOARD_CONTROLLER: u32 = 10;
     pub const EMBEDDED_CONTROLLER: u32 = 11;
+    pub const SECURITY_CHIP: u32 = 12;
 }
 
 /// What the arch layer answers to one access to a device reached through I/O ports (`DevicePort`, syscall 59).
@@ -985,6 +992,7 @@ fn hw_class_of(class: u32) -> HwClass {
         kind::TEST_IRQ => HwClass::TestIrq,
         kind::AUDIO_PWM => HwClass::AudioPwm { clock_hz: 0 },
         kind::WIFI_SDIO => HwClass::WifiSdio,
+        kind::SECURITY_CHIP => HwClass::SecurityChip,
         kind @ (kind::KEYBOARD_CONTROLLER | kind::EMBEDDED_CONTROLLER) => HwClass::Ports { kind },
         _ => HwClass::None,
     }
@@ -1035,6 +1043,8 @@ fn hw_irqs_for(class: HwClass) -> &'static [u8] {
         // No vector: the DMA engine's interrupt lines are shared between channels, and routing one
         // would hand over the others'. The driver polls its ring, which `gs::driver::irq` supports.
         HwClass::AudioPwm { .. } | HwClass::WifiSdio => &[],
+        // It answers within moments of being asked, and its line is the firmware's to route.
+        HwClass::SecurityChip => &[],
         // NO VECTOR YET, and this is the honest edge of step D1 rather than an oversight.
         //
         // The named classes above return a vector the KERNEL assigned and programmed into the
@@ -1476,6 +1486,10 @@ pub fn spawn_from_image(
     }
     // The same, for a device reached through ports: its lines are the board's, not on a bus. Asked for on a machine without
     // one, the spawn is refused: there is nothing to grant, and a driver of nothing would only wait.
+    if hw == HwClass::SecurityChip && !hw.found() {
+        crate::kprintln!("task: spawn '{}' refused - this machine has no security chip at the fixed registers", name);
+        return Err(SpawnError::NotFound);
+    }
     if let HwClass::Ports { kind } = hw {
         if !hw.found() {
             crate::kprintln!("task: spawn '{}' refused - this machine has no {}", name,

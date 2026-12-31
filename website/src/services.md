@@ -272,6 +272,19 @@ machine down itself - only the shell can.
 
 **Peers:** `fs` and `copier`, for a shutdown's or a reboot's tidy-up only; the leases still only answer.
 
+### `random` - random numbers for keys
+
+```
+   the processor's generator ──┐
+   the timing of its own work ─┼──▶ random ──▶ whoever makes a key: the package manager, `serve secure`, ...
+   a driver's offers ──────────┘
+```
+
+Every key this machine makes is made from what it gives out, so it holds no authority, no file and no device, and sends to nobody. What it
+gathers is hashed together, so a poor source cannot spoil a good one, and until it has gathered enough it refuses. A machine whose
+processor makes no random numbers can therefore still make a key: the timing of the service's own work is checked, and counted for little
+(`docs/random-numbers.md`). `random status` shows where the numbers come from.
+
 ### `audio-driver` - sound
 
 ```
@@ -374,14 +387,14 @@ for one job and ends, or is ended, when the job is done.
   `net-stack` and the radio drivers, because no one row may hold more than six.
 - **`godspeed-pm`** is the machine's package manager, started by the shell for one `godspeed` command.
   It sends to the shell for the answer, `fs` for its settings and trust roots, `net-stack` for the
-  registry's connection, `time` for the date a certificate is checked against, and the supervisor, which
+  registry's connection, `random` for that connection's keys, `time` for the date a certificate is checked against, and the supervisor, which
   starts and stops an installed package for it. It holds no privilege.
 - **`copier`** runs one detached job without owning the prompt - `background copy`, a tree delete, a
   check, a scrub - so a long job cannot take the shell down with it. It is not restarted, because a
   copier that came back would not know what it was copying. It sends to `fs`, and to the board's audio
   driver for the "done" sound a finished job makes.
 - **`server`** gives one file or folder to the machines on the same network (`serve`). It only reads: `fs` for
-  what was named and `net-stack` to answer, and no privilege. The shell ends it when you quit or its time is up,
+  what was named, `net-stack` to answer and `random` for a secure one's key, and no privilege. The shell ends it when you quit or its time is up,
   and it is not restarted, because a new one would not know what it was serving.
 - **`chaos`** is `chaos max-carnage`'s loop. It cannot live in the shell, because the shell is one of
   its targets. It holds `SPAWN`, `INTROSPECT`, `SERVICE_CONTROL` and `ACQUIRE_ANY`, and the console's

@@ -30,7 +30,7 @@ fn main() {
     // The images this supervisor carries.
     const EMBEDDED: &[&str] = &["pong", "roster", "reply-server", "holder", "upper", "mem-pressure", "chaos-work",
         "ping", "time", "events", "recorder", "copier", "server", "ask", "godspeed-pm", "asker", "resource-server", "chaos", "control", "observe", "greet",
-        "counter", "shell", "fs", "net-stack", "block-driver", "console", "nic-driver", "power"];
+        "counter", "shell", "fs", "net-stack", "block-driver", "console", "nic-driver", "power", "random"];
 
     // The USB host drivers exist only where their controller does, so they are embedded PER ARCH -
     // the same split, for the same reasons, that `scripts/service_embed_check.py` spells out:

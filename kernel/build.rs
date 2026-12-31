@@ -215,6 +215,8 @@ fn main() {
         // The power policy (docs/power.md). Arch-neutral: on a board whose clock the OS cannot set it
         // says so once and answers every lease "no control", which costs a holder nothing.
         "power",
+        // Random numbers for keys (docs/random-numbers.md). Arch-neutral, on every board.
+        "random",
         // The USB WiFi dongle's driver (docs/wifi-usb.md), reached through dwc2; started by the supervisor when
         // dwc2 reports the dongle.
         "wifi-usb",
@@ -269,6 +271,7 @@ fn main() {
           "wifi-usb",
           // The power policy, which holds the Arm clock fast while the radio loads (docs/power.md).
           "power",
+          "random",
           // The audio jack, driven by PWM (docs/audio.md).
           "pwm-audio",
           "counter", "greet", "upper", "roster", "reply-server", "asker", "resource-server", "holder"]
@@ -280,7 +283,7 @@ fn main() {
           "block-driver", "fs", "nic-driver", "net-stack", "xhci", "hw-enumerator",
           // See the demo arm above. Present in BOTH arms because both can ship, which is the trap
           // `service_embed_check.embedded_arms` refuses to union away.
-          "wifi-driver", "wifi-usb", "power", "pwm-audio",
+          "wifi-driver", "wifi-usb", "power", "random", "pwm-audio",
           "counter", "greet", "upper", "roster", "reply-server", "asker", "resource-server", "holder"]
     };
     let aarch64_dir = workspace
