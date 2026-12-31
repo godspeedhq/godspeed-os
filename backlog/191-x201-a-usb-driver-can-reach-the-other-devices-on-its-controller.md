@@ -1,6 +1,6 @@
 # 191. X201: a USB driver can reach the device another driver was given, if both are on one controller
 
-**Status: OPEN - closed on `ehci` 2026-12-30, in QEMU; `xhci` and `dwc2` still have it.** Found by a security review of `backlog/fixed/190`. Part of `backlog/178`.
+**Status: OPEN - closed on `ehci` 2026-12-30 and on `xhci` 2026-12-31; `dwc2` still has it.** Found by a security review of `backlog/fixed/190`. Part of `backlog/178`.
 
 ## What is wrong
 
@@ -26,3 +26,11 @@ is for, and it cannot be made up. No kernel change is needed: `docs/usb-device-c
 
 Asking the network question of every USB driver was considered and not done: it would say of a driver for a serial adapter that it sees the network, which is
 the wrong thing to teach an operator to accept.
+
+## The test, and what it said before
+
+`usb-thief` (`osdev/fixtures/usb-thief`) may send to `ehci` and `xhci` and was given no device. It asks each for a device two ways. On the code before the change to
+`xhci`, `osdev test driver-packages` failed its two checks for `xhci` and passed the rest: the thief reached the serial adapter another package drives. With the change it is
+refused every time.
+
+A driver package made with 0.35.0 asks its controller's driver directly, and is refused as well. It is made again with the present library.

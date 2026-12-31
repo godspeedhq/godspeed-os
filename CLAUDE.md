@@ -1394,7 +1394,7 @@ restart, with nothing cached between. An installed package:
 - The trust record and each package's grant live on `/system`, which every `fs` holder can write. Something that can write there can replace the trust record or widen a grant, up to what the signed contract requests; the narrowing to the contract is what keeps a forged grant from reaching further. Since 2026-12-29 a grant can hold the right to type, so on a PC with a keyboard controller a writer of both files can reach the whole machine by way of a driver it signed itself. Granting a package `fs` is therefore trusting it with the machine. Closing it means that `/system/packages` is written by `godspeed-pm` alone, which `fs` does not enforce today.
 - An app holding the keyboard can read what is typed while it runs (SEC-2's residual, §6.4). That is what the operator approves.
 - A driver package granted a DMA arena on a machine whose IOMMU does not confine its device - every Pi, the VisionFive, and any x86 device the kernel leaves in passthrough - has kernel-equivalent reach and is trust-critical, exactly as an unconfined in-tree driver is (§6.4). The arena is therefore a second install question, asked on every machine, because nothing a service can ask says whether the kernel will confine the device (so a confined machine asks needlessly). A driver package with registers only, or a USB driver, carries no such reach.
-- A USB driver holds its own device alone only where its host gives it out as a capability (7.10), which `ehci` does. On `xhci` and `dwc2` it holds the host, and can reach the one other device that host has given a driver, the WiFi dongle among them (`backlog/191`).
+- A USB driver holds its own device alone only where its host gives it out as a capability (7.10), which `ehci` and `xhci` do. On `dwc2` it holds the host, and can reach the one other device that host has given a driver, the WiFi dongle among them (`backlog/191`).
 
 None of this adds a syscall, a privilege bit or a kernel responsibility: the supervisor already starts
 images and already decides with what.
@@ -1417,7 +1417,7 @@ without a new image.
 run any code with a built-in service's authority. A faulty `fs` or `block-driver` can also damage the disk, and a
 reboot does not undo that. `godspeed-pm` has no contract to match, so it cannot be replaced either.
 
-History: docs/constitution-history.md (14.1: 2026-09-26, 2026-10-17, 2026-10-23, 2026-12-06, 2026-12-13, twice; 2026-12-14, twice; 2026-12-24; 2026-12-27, 2026-12-29, twice; 2026-12-30, twice).
+History: docs/constitution-history.md (14.1: 2026-09-26, 2026-10-17, 2026-10-23, 2026-12-06, 2026-12-13, twice; 2026-12-14, twice; 2026-12-24; 2026-12-27, 2026-12-29, twice; 2026-12-30, twice; 2026-12-31).
 
 ### 14.2 Restart and Cap Rebinding (Possibly Cross-Core)
 

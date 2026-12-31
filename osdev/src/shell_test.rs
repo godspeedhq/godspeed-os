@@ -13015,7 +13015,7 @@ pub fn run_kinds(image_path: &Path, persist_path: &str, smp: u32) {
     check!(listed.contains("godspeed/kind-driver") && listed.contains("running"), "and it is listed as running");
     let hw = run!(b"hardware pci\r", 30);
     check!(hw.lines().any(|l| l.contains("godspeed/kind-driver") && l.contains("running") && l.contains("1234:11e8")),
-           "`hardware` names the package that drives a PCI device (backlog/229)");
+           "`hardware` names the package that drives a PCI device (backlog/fixed/229)");
 
     // RESTARTED WHERE ASKED (backlog/fixed/184): a package on the core named, and a word that is no core refused.
     for core in ["0", "1"] {
@@ -13375,10 +13375,10 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     check!(log.contains("nic-driver started again"), "and nic-driver starts again when that card is given back");
 
     // A DRIVER OF A USB DEVICE: no registers of its own. `xhci` bound the adapter at boot and reported it, so the
-    // package starts when it is installed, with `xhci` as its peer, and drives the device through it.
+    // package starts when it is installed, and `xhci` gives it a capability to the device.
     let usb = run!(b"godspeed install /kind-usb-0.1.0.gsp yes\r", 240);
-    check!(usb.contains("asks for: device") && usb.contains("its USB device through its host, checked from disk"),
-           "a driver of a USB device installs, and the supervisor starts it with its host as its peer");
+    check!(usb.contains("asks for: device") && usb.contains("its USB device by a capability from its host, checked from disk"),
+           "a driver of a USB device installs, and the supervisor has its host give it that device");
     // The line goes to the adapter's serial port once the package listens, so the adapter has it when it is asked.
     // The package can say so before the install's prompt returns, and the install's output has then been read past
     // it - waiting for it again sat out 30 s while the package's 10 s window closed (3 failures in 6 runs,
@@ -13537,18 +13537,20 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     }
     check!(uas(&buf, UAS_DROVE) > 1 && uas(&buf, "kind-uas: REACHED") == 0,
            "and so is the package beside it, which never reached the stick");
-    // NOBODY ELSE'S (`backlog/191`): a program that may send to `ehci`, and was given no device, asks for the stick - as a
+    // NOBODY ELSE'S (`backlog/191`): a program that may send to `ehci` and `xhci`, and was given no device, asks each for its device - as a
     // driver did when the host was its peer, and then as the supervisor asks for a driver to be given one.
     let _ = run!(b"godspeed install /users/usb-thief-0.1.0.gsp yes\r", 240);
     for _ in 0..30 {
-        if String::from_utf8_lossy(&buf.lock().unwrap()).contains("the supervisor does") { break; }
+        if String::from_utf8_lossy(&buf.lock().unwrap()).contains("usb-thief: done") { break; }
         thread::sleep(Duration::from_secs(1));
     }
     let log = String::from_utf8_lossy(&buf.lock().unwrap()).to_string();
-    check!(!log.contains("usb-thief: REACHED") && log.contains("usb-thief: asked for the device, and was given nothing"),
-           "a program given no device cannot reach the stick by sending to its host");
-    check!(log.contains("usb-thief: asked as the supervisor does, and was given nothing")
-           && log.contains("ehci: refused to give a device away"), "nor have the host give it the stick");
+    for (host, what) in [("ehci", "the stick"), ("xhci", "the serial adapter")] {
+        check!(!log.contains(&format!(" on {host}, which was never given")) && log.contains(&format!("usb-thief: asked {host} for the device, and was given nothing")),
+               format!("a program given no device cannot reach {what} by sending to its host, {host}"));
+        check!(log.contains(&format!("usb-thief: asked {host} as the supervisor does, and was given nothing"))
+               && log.contains(&format!("{host}: refused to give a device away")), format!("nor have {host} give it {what}"));
+    }
     // The host's notice drew a prompt of its own: what follows is read from here.
     thread::sleep(Duration::from_secs(1));
     cursor = buf.lock().unwrap().len();

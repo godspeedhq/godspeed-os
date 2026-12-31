@@ -30,7 +30,7 @@ pub const OP_BULK_OUT: u8 = 0x24;
 /// takes it; `xhci` and `dwc2` answer `ST_BAD_REQUEST`).
 pub const OP_INTERRUPT_IN: u8 = 0x2A;
 /// `[op]` -> `[op, status]`: from now on keep a bulk IN armed and send `NOTE_BULK_IN` when a transfer came, and answer `OP_BULK_IN` at
-/// once (`ehci`; `xhci` and `dwc2` always do, and answer `ST_BAD_REQUEST`). It lasts as long as the driver has the device.
+/// once (`ehci`; `xhci` and `dwc2` always do; `xhci` says so with `ST_OK`, and `dwc2` answers `ST_BAD_REQUEST`). It lasts as long as the driver has the device.
 pub const OP_BULK_NOTIFY: u8 = 0x2B;
 /// `[op, interface, setting, endpoint, packet size (2 LE)]` -> `[op, status]`: put the interface in the setting in which it sends on that
 /// isochronous IN endpoint, and collect what it sends. The packet size is the endpoint's `wMaxPacketSize` as its descriptor writes it, and

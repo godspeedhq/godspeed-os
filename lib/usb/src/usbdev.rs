@@ -56,9 +56,9 @@ pub fn decode_driver(p: &[u8]) -> Option<(u32, Option<&str>)> {
     }
 }
 
-/// Whether this host gives each driver a capability to its own device and answers nobody else. `xhci` and `dwc2` do not yet, and are
-/// their drivers' peers (`backlog/191`).
-pub fn by_capability(host: u8) -> bool { matches!(host, HOST_EHCI | HOST_EHCI2) }
+/// Whether this host gives each driver a capability to its own device and answers nobody else. `dwc2` does not yet, and is
+/// its driver's peer (`backlog/191`).
+pub fn by_capability(host: u8) -> bool { host != HOST_DWC2 }
 
 /// Which host a report is from: a PC has two that bind a device for a driver of its own, `xhci` and `ehci`, and
 /// each reports only what IT has bound - so "nothing attached" from one says nothing of the other's.

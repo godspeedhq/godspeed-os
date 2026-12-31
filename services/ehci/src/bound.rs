@@ -30,7 +30,7 @@ use core::cell::Cell;
 use godspeed as gs;
 use godspeed::driver::wait::{Budget, Since};
 use godspeed::driver::{delay, Registers};
-use godspeed_usb::{devlist, sockets::Sockets, usbdev};
+use godspeed_usb::{devlist, grant::{self, Grant}, sockets::Sockets, usbdev};
 use godspeed::driver::bus::wire as usbfn;
 use godspeed::{ipc::Message, ServiceContext};
 
@@ -138,12 +138,10 @@ pub struct Bound {
     out_mps: [u16; 4],
     n_out: u8,
     out_toggle: [u32; 4],
-    /// The resource its driver's capability is to, once a driver was given one. A new driver gets a new one, and the
-    /// last one's capability is revoked; so is the driver's when the device leaves.
-    res: Option<u64>,
-    /// That driver's endpoint, to tell it of a transfer that came (`usbfn::NOTE_BULK_IN`), and whether it asked to be told
-    /// (`usbfn::OP_BULK_NOTIFY`). Its bulk IN is then armed all the time, in the schedule beside the polled endpoints.
-    driver: Option<gs::cap::Cap>,
+    /// The capability its driver was given, and that driver, once there is one.
+    grant: Grant,
+    /// Whether that driver asked to be told of a transfer that came (`usbfn::NOTE_BULK_IN`, asked with
+    /// `usbfn::OP_BULK_NOTIFY`). Its bulk IN is then armed all the time, in the schedule beside the polled endpoints.
     notify: bool,
     /// The bytes that came and were not collected yet; whether the endpoint halted instead; and whether that is still to be told.
     came: Option<u16>,
@@ -276,12 +274,11 @@ impl Host {
     fn unbind(&mut self, ctx: &ServiceContext, gone: impl Fn(&Bound) -> bool) -> bool {
         let mut any = false;
         for d in self.dev.iter_mut() {
-            let Some(b) = d.filter(&gone) else { continue };
+            let Some(mut b) = d.filter(&gone) else { continue };
             *d = None;
             any = true;
             if let Some(s) = self.stream.as_mut().filter(|s| s.gen == b.gen) { s.abandoned = true; }
-            revoke(ctx, b.res);
-            if let Some(c) = b.driver { gs::cap::remove(ctx, c); }
+            b.grant.end(ctx, crate::name(ctx));
             say!(ctx, "the USB device {:04x}:{:04x} bound for a driver of its own is gone", b.vid, b.pid);
             // One switched off was said to be (`act`), and is still in its socket.
             if b.shown && !self.socks.is_off(b.root as u32, b.hub_port as u32) { crate::notify(ctx, format_args!("{} removed", b)); }
@@ -331,39 +328,11 @@ impl Host {
             say!(ctx, "a driver was started for a device that has left since - it is given nothing");
             return false;
         };
-        revoke(ctx, b.res.take());
         if let Some(s) = self.stream.as_mut().filter(|s| s.gen == gen) { s.abandoned = true; }
-        if let Some(c) = b.driver.take() { gs::cap::remove(ctx, c); }
         // What the last driver asked for and did not collect is not this one's.
         if b.came.take().is_some() || b.halted { b.bulk_in.armed = None; }
         (b.notify, b.halted, b.untold) = (false, false, false);
-        let me = crate::name(ctx).as_bytes();
-        let mut note = [0u8; 16];
-        note[0] = usbfn::NOTE_DEVICE;
-        note[1..1 + me.len()].copy_from_slice(me);
-        let note = Message::from_bytes(&note[..1 + me.len()]);
-        // Sending a capability waits for room in the receiver's queue, and a driver that never receives must not hold
-        // this host. So the note goes once without waiting first, and carries nothing.
-        if gs::ipc::try_send_to(ctx, driver, &note).is_err() {
-            say!(ctx, "the driver of {:04x}:{:04x} could not be given its device - its queue is full, or it is gone", b.vid, b.pid);
-            return false;
-        }
-        let (id, cap) = match gs::resource::mint(ctx, gs::cap::WRITE | gs::cap::GRANT) {
-            Ok(x) => x,
-            Err(e) => {
-                say!(ctx, "no capability could be made for {:04x}:{:04x} ({:?}) - its driver has no device", b.vid, b.pid, e);
-                return false;
-            }
-        };
-        if let Err(e) = gs::ipc::send_granting(ctx, driver, cap, &note) {
-            gs::cap::remove(ctx, cap);
-            revoke(ctx, Some(id));
-            say!(ctx, "the driver of {:04x}:{:04x} could not be given its device ({:?})", b.vid, b.pid, e);
-            return false;
-        }
-        b.res = Some(id);
-        b.driver = Some(driver);
-        say!(ctx, "{:04x}:{:04x} given to its driver, and to nobody else", b.vid, b.pid);
+        if !b.grant.give(ctx, crate::name(ctx), driver, (b.vid, b.pid)) { return false; }
         if !core::mem::replace(&mut b.shown, true) { crate::notify(ctx, format_args!("{} connected, driven by {}", b, name)); }
         true
     }
@@ -431,9 +400,7 @@ impl Host {
                     }
                 }
             }
-            if let (true, Some(c)) = (b.untold, b.driver) {
-                b.untold = gs::ipc::try_send_to(ctx, c, &Message::from_bytes(&[usbfn::NOTE_BULK_IN])).is_err();
-            }
+            if b.untold { b.untold = !b.grant.tell(ctx, usbfn::NOTE_BULK_IN); }
         }
     }
 
@@ -468,8 +435,8 @@ impl Host {
         // a request through a device's capability starts with a number of its driver's choosing.
         let from = gs::ipc::Request::of(ctx, Message::from_bytes(msg.payload_bytes()));
         let (p, sent, controls, badge) = (from.msg.payload_bytes(), from.reply, from.controls, from.badge);
-        if let Some((id, right)) = badge {
-            if let Some(reply) = sent { self.transfer(ctx, hw, ring, id, right, p, reply); }
+        if let Some(badge) = badge {
+            if let Some(reply) = sent { self.transfer(ctx, hw, ring, badge, p, reply); }
             return;
         }
         if self.socks.request(ctx, &from) { return; }
@@ -498,26 +465,20 @@ impl Host {
             self.socks.report(ctx);
             return;
         }
-        let Some(reply) = sent else { return };
         let op = p.first().copied().unwrap_or(0);
         // The function protocol's range, `OP_INFO` to `OP_REPLUG` less the supervisor's ask: what
         // `godspeed_wifi::usbfn::is_request` says, written out because this host does not link `lib/wifi`.
-        if !(usbfn::OP_INFO..=usbfn::OP_REPLUG).contains(&op) || op == usbdev::ASK || op == usbfn::OP_SYNC {
-            // `usbfn::OP_SYNC` is never answered, and this host sends no notice that one could name.
-            gs::cap::remove(ctx, reply);
+        if !(usbfn::OP_INFO..=usbfn::OP_REPLUG).contains(&op) || op == usbdev::ASK {
+            if let Some(c) = sent { gs::cap::remove(ctx, c); }
             return;
         }
-        if !self.refused_said {
-            self.refused_said = true;
-            say!(ctx, "refused a USB request from a program that was given no device (said once)");
-        }
-        let _ = gs::ipc::reply(ctx, reply, &Message::from_bytes(&[op, usbfn::ST_NO_DEVICE]));
+        grant::refuse(ctx, crate::name(ctx), op, sent, &mut self.refused_said);
     }
 
-    /// One request through a device's capability: `[tag, op, ...]`, answered `[tag, op, status, ...]`. `id` and `right`
-    /// are the kernel's word for which device it is for and what the sender may do.
+    /// One request through a device's capability: `[tag, op, ...]`, answered `[tag, op, status, ...]`. `badge`
+    /// is the kernel's word for which device it is for and what the sender may do.
     #[allow(clippy::too_many_arguments)]
-    fn transfer(&mut self, ctx: &ServiceContext, hw: Option<&Hw>, ring: Option<Ring>, id: u64, right: u8, p: &[u8], reply: gs::cap::Cap) {
+    fn transfer(&mut self, ctx: &ServiceContext, hw: Option<&Hw>, ring: Option<Ring>, badge: (u64, u8), p: &[u8], reply: gs::cap::Cap) {
         let (tag, op, p) = match p { [tag, op, ..] => (*tag, *op, &p[1..]), _ => { gs::cap::remove(ctx, reply); return; } };
         let mut all = [0u8; 3 + usbfn::BULK_IN_MAX];
         all[0] = tag;
@@ -525,7 +486,7 @@ impl Host {
         out[0] = op;
         let mut moved = false;
         // The stream is the host's, not one device's: asked for here, by the device the capability names.
-        let gen = self.dev.iter().flatten().find(|b| b.res == Some(id)).filter(|_| right & gs::cap::WRITE != 0).map(|b| b.gen);
+        let gen = self.dev.iter().flatten().find(|b| b.grant.is(badge)).map(|b| b.gen);
         if let (usbfn::OP_STREAM_START..=usbfn::OP_STREAM_STOP, Some(gen), Some(hw)) = (op, gen, hw) {
             let mut n = 2;
             out[1] = match (op, self.stream.as_mut().filter(|s| s.gen == gen)) {
@@ -548,8 +509,7 @@ impl Host {
             return;
         }
         // Which device, by the kernel's word for which capability this came through. One to a device that has left names none.
-        let dev = self.dev.iter_mut().enumerate().find_map(|(i, d)| d.as_mut().filter(|b| b.res == Some(id)).map(|b| (i, b)))
-            .filter(|_| right & gs::cap::WRITE != 0);
+        let dev = self.dev.iter_mut().enumerate().find_map(|(i, d)| d.as_mut().filter(|b| b.grant.is(badge)).map(|b| (i, b)));
         let n = match (op, dev, hw) {
             (_, None, _) | (_, _, None) => {
                 out[1] = usbfn::ST_NO_DEVICE;
@@ -566,7 +526,7 @@ impl Host {
                 2
             }
             (usbfn::OP_BULK_NOTIFY, Some((i, b)), Some(hw)) => {
-                out[1] = if b.bulk_in.addr == 0 || b.driver.is_none() { usbfn::ST_FAILED } else {
+                out[1] = if b.bulk_in.addr == 0 || !b.grant.driven() { usbfn::ST_FAILED } else {
                     if !b.notify {
                         moved = true;
                         stop_async(ctx, hw.mmio, hw.op);
@@ -602,13 +562,6 @@ fn setting(ctx: &ServiceContext, hw: &Hw, b: &mut Bound, interface: u8, setting:
     let ok = (0..CONTROL_TRIES).any(|_| control_data(ctx, hw.mmio, hw.dma, hw.op, hw.said, &b.ep0, &setup, 0, false, &[]).is_some());
     if ok { restarted(b, &setup); }
     ok
-}
-
-/// End every use of a device's capability, if one was given.
-fn revoke(ctx: &ServiceContext, res: Option<u64>) {
-    if let Some(id) = res {
-        if !gs::resource::revoke(ctx, id) { say!(ctx, "a device's capability could not be revoked"); }
-    }
 }
 
 /// Where the reports go: the supervisor decides which driver a device gets.
@@ -695,8 +648,8 @@ fn bind(ctx: &ServiceContext, hw: &Hw, ep0: Ep, root: u8, hub_port: u8, gen: u32
     let cfg = dma.ctl.read8(DATA_BUF + 5);
     let mut b = Bound {
         vid, pid, gen, class: 0, shown: false, ep0: Ep { addr, ..ep0 }, root, hub_port,
-        bulk_in: Pipe::NONE, int_in: Pipe::NONE, outs: [0; 4], out_mps: [0; 4], n_out: 0, out_toggle: [0; 4], res: None,
-        driver: None, notify: false, came: None, halted: false, untold: false, failed: 0, picked_up: 0,
+        bulk_in: Pipe::NONE, int_in: Pipe::NONE, outs: [0; 4], out_mps: [0; 4], n_out: 0, out_toggle: [0; 4], grant: Grant::NONE,
+        notify: false, came: None, halted: false, untold: false, failed: 0, picked_up: 0,
     };
     // The first interface (alternate setting 0), and the bulk and interrupt endpoints that follow it until the next interface.
     let (mut class, mut seen_iface, mut o) = (None, false, 0usize);

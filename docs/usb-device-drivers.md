@@ -158,7 +158,7 @@ was read as the keyboard, `0627:0001`, and now it is bound as itself.
 
 **Several, and of more kinds, since 2026-12-30 (`docs/usb-device-capability-design.md` 6).** `ehci` binds up to eight devices, at addresses
 110 to 117, every root port is served at once, and an interrupt IN endpoint is served beside the bulk ones. What this section says of
-one device, of address 100 and of vendor-specific devices alone was so until then, and is still so of `xhci` and `dwc2`.
+one device, of address 100 and of vendor-specific devices alone was so until then. `xhci` and `dwc2` still bind one, and of vendor-specific devices alone.
 
 **A hub behind the hub, since 2026-12-30 (`backlog/195`).** `ehci` brings up a hub plugged into its first one, up to three of them, and
 walks and watches their ports like the first one's (`services/ehci/src/hubs.rs`). A slow device there goes through the translator of the hub it is

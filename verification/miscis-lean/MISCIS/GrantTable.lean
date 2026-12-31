@@ -100,7 +100,7 @@ def pinned : Row → List ResId
   | .time => []
   | .wifi_driver => []
   | .wifi_usb => []
-  | .xhci => [CONSOLE_PUSH]
+  | .xhci => [CONSOLE_PUSH, RESOURCE_MINT]
 
 /-- Every name a row or a pin uses, numbered. -/
 abbrev Nm.supervisor : Name := SUPERVISOR_NAME
@@ -189,8 +189,8 @@ def peerNames : Row → List Name
   | .stdlib_hello => [Nm.fs]
   | .time => [Nm.events, Nm.fs, Nm.net_stack]
   | .wifi_driver => [Nm.fs, Nm.power]
-  | .wifi_usb => [Nm.dwc2, Nm.fs, Nm.xhci]
-  | .xhci => [Nm.events, Nm.supervisor, Nm.wifi_usb]
+  | .wifi_usb => [Nm.dwc2, Nm.fs]
+  | .xhci => [Nm.events, Nm.supervisor]
 
 /-- A row whose peer capabilities carry GRANT (`SPAWN_FLAG_PEERS_GRANT`). -/
 def peersGrant : Row → Bool

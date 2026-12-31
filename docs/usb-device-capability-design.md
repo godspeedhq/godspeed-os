@@ -1,9 +1,9 @@
 # A USB device is a capability
 
-**Status: BUILT for `ehci`, 2026-12-30, one device a host; `xhci` and `dwc2` are not done.** For `backlog/191`, part of `backlog/178`. How a driver is
-started for its device is `docs/usb-device-drivers.md`. Section 10 says what building it changed.
+**Status: BUILT for `ehci`, 2026-12-30, and for `xhci`, 2026-12-31; `dwc2` is not done.** For `backlog/191`, part of `backlog/178`. How a driver is
+started for its device is `docs/usb-device-drivers.md`. Sections 10 and 12 say what building it changed.
 
-## 1. What was wrong, and still is on `xhci` and `dwc2`
+## 1. What was wrong, and still is on `dwc2`
 
 A USB driver is wired to its host controller's service (`xhci`, `ehci`, `dwc2`) and asks it for transfers. The host binds one device and serves it to whoever may
 send to it. Two things follow:
@@ -38,7 +38,7 @@ Both were read in the kernel on 2026-12-30.
 
 ## 4. What it costs
 
-- **Authority.** A host gains `RESOURCE_MINT` as it is moved: `ehci` holds it today, and `xhci` and `dwc2` do not. `fs` and `net-stack` hold it too; it lets a service make capabilities for things it owns and reaches nothing else.
+- **Authority.** A host gains `RESOURCE_MINT` as it is moved: `ehci` and `xhci` hold it today, and `dwc2` does not. `fs` and `net-stack` hold it too; it lets a service make capabilities for things it owns and reaches nothing else.
   Commandment VII pins who holds it, so `COMMANDMENTS.baseline.toml` and the model's grant table change with it.
 - **Kernel.** None: no system call, no privilege, no new rule.
 - **Speed.** A request goes through `ResourceInvoke` and a wait, where today it is one `Call`. It is to be measured with the WiFi dongle, before and after.
@@ -81,17 +81,17 @@ A device with several interfaces (a webcam) stays one device with one driver.
 ## 7. What a driver's author sees
 
 Nothing new. `UsbDevice::granted` waits, for a bounded time, for the capability instead of looking for the host, and every call after it is as it was. The built-in
-`wifi-usb` moves too: a host that still answered plain requests for it would have the same hole. On `ehci` it has moved
-(2026-12-30): it holds the dongle's capability and may send to no USB host.
+`wifi-usb` moves too: a host that still answered plain requests for it would have the same hole. On `ehci` and `xhci` it has moved
+(2026-12-30 and 31): it holds the dongle's capability and may send to no USB host.
 
 ## 8. Order of work
 
 1. `ehci`, with one device, through a capability. The X201 has only this controller, and QEMU has a test for it (`osdev test driver-packages`).
 2. `ehci` with several devices (built 2026-12-30), and both controllers of the X201.
-3. `xhci` and `dwc2`, with `wifi-usb`, measured before and after. The boards are packed away, so this is checked in QEMU as far as QEMU goes and recorded as not
-   tested on hardware.
+3. `xhci` with `wifi-usb`, measured before and after on the T630 (built 2026-12-31).
+4. `dwc2` with `wifi-usb`, on the Raspberry Pi 2.
 
-Until step 3 the hole stays open on `xhci` and `dwc2`, and `backlog/191` stays open.
+Until step 4 the hole stays open on `dwc2`, and `backlog/191` stays open.
 
 ## 9. The test that closes it
 
@@ -129,3 +129,14 @@ answer", so a stream is started, collected from and stopped, by three more reque
 - **A loss is said, never hidden.** Which packet it was is not known, so the driver throws away the picture it was putting together.
 - The ring starts after the device has taken its setting. A camera can take longer over that than the ring lasts, and what passed was counted as lost.
 - No confinement was given up: the ring is inside the arena `ehci` already asks for, which grew from 64 to 640 KiB.
+
+## 12. `xhci` (2026-12-31)
+
+- **One place makes and ends what a host gives away:** `godspeed_usb::grant`, used by `ehci` and `xhci`.
+- **Still one device a host.** `xhci` binds the first dongle or vendor-specific device it finds. More than one is not built.
+- **A pass ends the grant.** `xhci` starts its controller afresh when a device comes or goes, and every device is bound again with it. What the last binding
+  gave away is revoked before the pass starts, and the supervisor starts the driver again for the new one. Before this the driver was told, and brought its
+  device up again by itself: the device had lost its set-up either way.
+- **`xhci` no longer names a driver.** It told `wifi-usb` of each received frame by name, whichever driver had the device. It now tells the endpoint the supervisor
+  sent it, so an installed driver is told as well, and `wifi-usb` is not among its peers any more.
+- **What a driver was sent and did not collect** is dropped when the device is given to the next one.

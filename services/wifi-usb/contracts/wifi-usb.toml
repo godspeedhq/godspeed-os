@@ -4,7 +4,7 @@
 # `godspeed_wifi::usbfn`.
 #
 # It holds no hardware grant at all: no MMIO, no DMA, no interrupt. Everything it does to the chip is a
-# request to the host, which serves only the one device it bound. Started by the supervisor when a host
+# request through a capability to that one device, which its host gives it. Started by the supervisor when a host
 # reports the dongle attached, and stopped when it leaves (`usbdev`). `fs` holds `/system/shared/wifi/keys`, which the serve loop every radio
 # shares (`godspeed_wifi::serve`) loads and writes - the same reason `wifi-driver` has it.
 name    = "wifi-usb"
@@ -19,10 +19,10 @@ ipc_receive = ["wifi-usb"]
 log_write   = true
 # Every host that can serve the dongle, and `fs`. This contract is the grant (`BUILTIN` in the supervisor,
 # docs/driver-library.md "The contributor's door"), and one contract serves every board: the supervisor grants
-# the peers this image holds a program for - `dwc2` on the Pi 2, `xhci` elsewhere - and no other. A dongle on `ehci` is given to
-# this service as a capability instead, and it then has no USB host as a peer.
-ipc_send    = ["dwc2", "xhci", "fs"]
+# the peers this image holds a program for - `dwc2` on the Pi 2 - and no other. A dongle on `xhci` or `ehci` is given to
+# this service as a capability instead, and it then has no USB host as a peer (docs/usb-device-capability-design.md).
+ipc_send    = ["dwc2", "fs"]
 # ITS DEVICE, as an installed package names one: the Realtek RTL8188CUS, by vendor and product. A host that binds it
-# reports it (`usbdev`), and the supervisor starts this driver then, with the host as its peer, and stops it when the
+# reports it (`usbdev`), and the supervisor starts this driver then, and stops it when the
 # dongle leaves. Until 2026-12-06 the supervisor had this pair written in its own table instead.
 hw_usb      = "0bda:8176"

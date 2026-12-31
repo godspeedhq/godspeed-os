@@ -136,8 +136,8 @@ Every row of every section is one device with the same columns:
 | `section` | `cpu`, `memory`, `pci`, `usb`, `soc`, ... |
 | `device` | the name `hardware <device>` takes |
 | `kind` | what it is, in words, with the vendor when known (section 8) |
-| `driver` | the service that drives it, `kernel`, or `-` |
-| `state` | `running`, `idle`, `joined`, `no driver`, `link down`, ... - the owner's word |
+| `driver` | the service or installed package that drives it, `kernel`, or `-` |
+| `state` | `running`, `idle`, `joined`, `no driver`, `not needed` (a bridge), `link down`, ... - the owner's word |
 | `detail` | one line of what matters most for this kind |
 | `parent` | what it hangs off (`hardware tree`), empty for the top level |
 

@@ -90,7 +90,9 @@ stays in CLAUDE.md and is not a backlog item.
 - [226](226-no-file-larger-than-116-mb-can-be-made.md) No file larger than about 116 MB can be made
 - [231](231-x201-more-from-the-webcam-and-bluetooth-commands.md) X201: more from the `webcam` and `bluetooth` commands
 - [230](230-x201-fn-keys-and-the-keyboard-light.md) X201: the blue Fn keys, and the light over the keyboard
-- [229](229-x201-hardware-says-no-driver-for-parts-a-package-drives.md) X201: `hardware` says "no driver" for parts an installed package drives
+- [236](236-t630-sound-over-the-monitors-cable.md) T630: sound over the monitor's cable
+- [235](235-a-command-for-whichever-driver-the-machine-has.md) A command for whichever driver a machine has
+- [234](234-t630-temperature-and-memory-sticks.md) T630: how hot it is, and what its memory sticks are
 - [228](228-x201-usb-memory-sticks.md) X201: USB memory sticks
 - [227](227-x201-three-beeps-over-and-over-from-the-speaker.md) X201: three beeps, over and over, from the speaker
 - [224](224-x201-no-random-numbers-so-no-secure-connections.md) X201: no random numbers, so no secure connections
@@ -100,6 +102,8 @@ stays in CLAUDE.md and is not a backlog item.
 - [196](196-x201-sending-a-capability-waits-and-an-answer-is-matched-by-a-byte.md) X201: a capability cannot be sent without waiting, and a request through one finds its answer by a byte
 - [197](197-x201-wifi.md) X201: WiFi
 - [199](fixed/199-x201-a-utility-that-takes-a-while.md) X201: a utility that takes a while was ended after 5 seconds: FIXED
+- [233](fixed/233-t630-graphics.md) T630: which monitor is connected: FIXED
+- [229](fixed/229-x201-hardware-says-no-driver-for-parts-a-package-drives.md) X201: `hardware` says "no driver" for parts an installed package drives: FIXED
 - [232](fixed/232-x201-the-management-engine-link.md) X201: the link to the management engine: FIXED
 - [200](fixed/200-x201-bluetooth.md) X201: Bluetooth: FIXED
 - [201](fixed/201-x201-fingerprint-reader.md) X201: the fingerprint reader: FIXED
@@ -205,4 +209,4 @@ Each file's name says what it was.
 [15](not_required/15-nic-rx-coverage.md) [27](not_required/27-silent-clock-fallback.md)
 [30](not_required/30-chaos-flood-storm-xhci-flakes-under-host-load.md) [39](not_required/39-a-reset-that-is-a-spin-loop-on-two-more-arch-paths.md)
 [74](not_required/74-on-every-board-image-the-last-services-spawned-get-no-reply-mailbox.md) [91](not_required/91-a-driver-is-replaced-cold-and-a-hot-handover-for-drivers-is-designed-not-built.md)
-[100](not_required/100-drivers-that-still-poll-where-the-hardware-has-an-interrupt.md) [92](not_required/92-an-app-cannot-be-backgrounded-and-so-cannot-be-told-of-a-newer-version.md)
+[237](not_required/237-t630-security-processor.md) [100](not_required/100-drivers-that-still-poll-where-the-hardware-has-an-interrupt.md) [92](not_required/92-an-app-cannot-be-backgrounded-and-so-cannot-be-told-of-a-newer-version.md)

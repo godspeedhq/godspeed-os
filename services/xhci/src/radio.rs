@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The USB WiFi dongle, behind `xhci` (U2, `docs/wifi-usb.md` 7 for the design, 25 and 27 for U2a, 28 for
-//! U2b, 29 for U2c). This host binds it by VID:PID and serves
-//! `godspeed_wifi::usbfn` for it to `wifi-usb` - the protocol `dwc2` serves on the Pi 2, answered the same
-//! way for everything the driver depends on; this host adds `OP_INFO`'s optional location part, which
-//! `dwc2` does not send.
+//! U2b, 29 for U2c). This host binds it by VID:PID, or a vendor-specific device in its place, and gives the driver the supervisor
+//! started for it a capability to it. `godspeed_wifi::usbfn` is served through that capability and to nobody without it
+//! (`docs/usb-device-capability-design.md`); `dwc2` serves the same protocol on the Pi 2 to its peer. This host adds
+//! `OP_INFO`'s optional location part, which `dwc2` does not send.
 //!
 //! **U2a (2026-10-06): who it is, and its control transfers, both directions.** That is everything
 //! `wifi-usb`'s bring-up asks of a host up to and including the firmware, the MAC, baseband and RF tables
@@ -30,7 +30,8 @@ use godspeed as gs;
 use godspeed::driver::{Part, Registers};
 use crate::Parts;
 use godspeed::{ipc::Message, ServiceContext};
-use godspeed_usb::usbdev;
+use godspeed_usb::{grant::{self, Grant}, usbdev};
+use gs::ipc::Request;
 use godspeed_wifi::usbfn;
 use gs::driver::wait::{self, Budget};
 
@@ -192,13 +193,9 @@ pub struct Radio {
     in_pcs: u32,
     rx: Rx,
     note_owed: bool,
-    /// `wifi-usb` IS NOT RUNNING, at the last notice that could not be sent: an installed package drives the
-    /// device instead (`hw_usb`), or the driver has not started. Until its name resolves again a notice LOOKS
-    /// THE NAME UP and sends nothing (`tell_bulk`). It sent before: the owed notice went out on the dead
-    /// instance's cap on every pass, refused each time and logged by the kernel - a gen mismatch line every few
-    /// milliseconds for as long as a package held the dongle (VisionFive, 2026-10-24), as `nic-driver`'s radio
-    /// bridge did before its `gone` (`backlog/fixed/88`).
-    driver_gone: bool,
+    /// The capability its driver was given, and that driver, once there is one (`docs/usb-device-capability-design.md`). Ended
+    /// with this binding ([`forget`]).
+    grant: Grant,
     in_repairs: Repairs,
     /// Transfers received and failed, for the log.
     rx_frames: u32,
@@ -212,23 +209,15 @@ pub struct Radio {
     out_repairs: Repairs,
     tx_frames: u32,
     tx_failed: u32,
-    /// Notices the driver took in place of an answer and named in an `OP_SYNC` (`usbfn::OP_SYNC`), sent
-    /// again once it has asked nothing for `DRIVER_QUIET_MS` - so they reach its serve loop, not its next
-    /// call. As `dwc2` keeps them (`services/dwc2/src/rtl.rs`).
-    sync_bulk: bool,
-    sync_radio: bool,
-    syncs: u32,
-    /// When the driver last asked anything, for that quiet.
-    last_req: Option<wait::Since>,
 }
 
 impl Radio {
     pub fn new(slot: u32, dev_idx: usize, port: u32, ids: u32) -> Self {
         Radio { slot, dev_idx, port, ids, gen: 0, hub_slot: 0, hub_port: 0, cur: EP0_RUNTIME_START, pcs: 1, repairs: 0, checked: false,
-                in_dci: 0, in_mps: 0, in_cur: 0, in_pcs: 1, rx: Rx::new(), note_owed: false, driver_gone: false, in_repairs: Repairs::new(),
+                in_dci: 0, in_mps: 0, in_cur: 0, in_pcs: 1, rx: Rx::new(), note_owed: false, grant: Grant::NONE, in_repairs: Repairs::new(),
                 rx_frames: 0, rx_failed: 0,
                 out_dci: [0; MAX_OUT], n_out: 0, out_cur: [0; MAX_OUT], out_pcs: [1; MAX_OUT], out_repairs: Repairs::new(),
-                tx_frames: 0, tx_failed: 0, sync_bulk: false, sync_radio: false, syncs: 0, last_req: None }
+                tx_frames: 0, tx_failed: 0 }
     }
 
     /// The bulk IN configured at bind (U2b), its ring zeroed there.
@@ -554,77 +543,87 @@ pub enum Served {
     Reenumerate,
 }
 
-/// Serve `msg` if it is a radio request (`usbfn::OP_INFO` to `OP_SYNC`), for the bound `radio` or none.
-/// `disk_bound` is only for the supervisor's `usbdev::ASK`, answered with both of this host's reports.
+/// The binding is over: what its driver was given ends with it, and whatever that driver still asks is refused by the kernel.
+pub fn forget(ctx: &ServiceContext, radio: Option<Radio>) {
+    if let Some(mut r) = radio { r.grant.end(ctx, HOST); }
+}
+
+/// Serve a message if it is for the bound `radio` or none: its driver's request through the device's capability, or what the
+/// supervisor says about the driver (`usbdev::DRIVER`) and asks (`usbdev::ASK`, answered with both of this host's reports).
+/// Without that capability a request is refused, whoever sends it.
 #[allow(clippy::too_many_arguments)]
 pub fn serve(
-    ctx: &ServiceContext, hc: &Hc, radio: Option<&mut Radio>, msg: &Message,
+    ctx: &ServiceContext, hc: &Hc, radio: Option<&mut Radio>, from: &Request, refused_said: &mut bool,
     ev_idx: &mut usize, ev_cycle: &mut u32, cmd_idx: &mut usize, eaten: &mut EvMail, disk_bound: bool,
 ) -> Served {
-    let p = msg.payload_bytes();
-    // The supervisor asking for this host's device reports again (`usbdev::ASK`): no reply capability, by
-    // design - the answer is the reports themselves.
+    let p = from.msg.payload_bytes();
+    // Before anything looks inside: such a request starts with a number of its driver's choosing.
+    if let Some(badge) = from.badge {
+        let Some(reply) = from.reply else { return Served::Done };
+        let radio = radio.filter(|r| r.grant.is(badge));
+        return through(ctx, hc, radio, p, reply, ev_idx, ev_cycle, cmd_idx, eaten);
+    }
     if p == [usbdev::ASK] {
+        if let Some(c) = from.reply { gs::cap::remove(ctx, c); }
         report_device(ctx, radio.as_deref());
         report_storage(ctx, disk_bound);
+        return Served::Done;
+    }
+    if let Some((gen, name)) = usbdev::decode_driver(p) {
+        // With no name nothing here drives it, which the screen was told when it was bound. With a name and no capability it
+        // is the supervisor asking whether there is room.
+        if let Some(driver) = from.reply {
+            if !from.controls { ctx.log("xhci: refused to give a device away - the sender does not hold service_control"); }
+            if name.is_none() || !from.controls || !give(ctx, radio, driver, gen) { gs::cap::remove(ctx, driver); }
+        }
         return Served::Done;
     }
     let op = p.first().copied().unwrap_or(0);
     if !usbfn::is_request(op) {
         return Served::NotOurs;
     }
-    let Some(reply) = gs::ipc::take_sent_cap(ctx) else { return Served::Done };
-    let mut radio = radio;
-    if let Some(r) = radio.as_deref_mut() {
-        filed(ctx, r, eaten);
-        r.last_req = Some(wait::Since::now(ctx));
-    }
-    // `OP_SYNC`: never answered (`usbfn::OP_SYNC`) - the reply capability given back, the named notice
-    // owed, and sent again by `service` once the driver is quiet, as `dwc2` does. Both of this host's
-    // notices can be taken in place of an answer: `NOTE_RADIO` since U2a, `NOTE_BULK_IN` since U2b. A
-    // dropped `NOTE_BULK_IN` would stop receive for good - nothing is armed until the held transfer is
-    // collected - and every `wifi-usb` the supervisor starts on demand has no reply mailbox, so this is
-    // the path it takes. Told at once, the notice would land in the driver's next call and be taken as an
-    // answer again. With no radio bound, a binding notice is told at once: every request is answered
-    // `ST_NO_DEVICE` from here, so the driver is not mid-sequence for long.
-    if op == usbfn::OP_SYNC {
-        gs::cap::remove(ctx, reply);
-        let note = p.get(1).copied();
-        match (note, radio) {
-            (Some(usbfn::NOTE_BULK_IN), Some(r)) => {
-                r.sync_bulk = true;
-                note_sync(ctx, r, "NOTE_BULK_IN");
-            }
-            (Some(usbfn::NOTE_RADIO), Some(r)) => {
-                r.sync_radio = true;
-                note_sync(ctx, r, "NOTE_RADIO");
-            }
-            (Some(usbfn::NOTE_RADIO), None) => {
-                let _ = notify_driver(ctx);
-            }
-            _ => {}
-        }
-        return Served::Done;
-    }
-    if op == usbfn::OP_BULK_IN {
-        let mut out = [0u8; 2 + usbfn::BULK_IN_MAX];
-        out[0] = op;
-        let n = match radio.as_deref_mut() {
-            None => {
-                out[1] = usbfn::ST_NO_DEVICE;
-                2
-            }
-            Some(r) => bulk_in_request(ctx, hc, r, &mut out, ev_idx, ev_cycle, cmd_idx, eaten),
-        };
-        let _ = gs::ipc::reply(ctx, reply, &Message::from_bytes(&out[..n]));
-        return Served::Done;
-    }
-    let mut out = [0u8; 2 + usbfn::CONTROL_MAX];
+    grant::refuse(ctx, HOST, op, from.reply, refused_said);
+    Served::Done
+}
+
+/// Give the bound device to the driver the supervisor started for binding `gen`. True when `driver` is kept.
+fn give(ctx: &ServiceContext, radio: Option<&mut Radio>, driver: gs::cap::Cap, gen: u32) -> bool {
+    let Some(r) = radio.filter(|r| r.gen == gen) else {
+        // Bound afresh since: the supervisor hears of the new binding from this host's next report.
+        ctx.log("xhci: a driver was started for a device that has left since - it is given nothing");
+        return false;
+    };
+    // What the last driver was sent and did not collect is not this one's.
+    r.rx.head = (r.rx.head + r.rx.held) % RX_SLOTS;
+    r.rx.held = 0;
+    r.note_owed = false;
+    r.grant.give(ctx, HOST, driver, (r.vid(), r.pid()))
+}
+
+/// One request through a device's capability: `[tag, op, ...]`, answered `[tag, op, status, ...]`; `radio` is the device it is
+/// for, or none when that one has left.
+#[allow(clippy::too_many_arguments)]
+fn through(
+    ctx: &ServiceContext, hc: &Hc, mut radio: Option<&mut Radio>, p: &[u8], reply: gs::cap::Cap,
+    ev_idx: &mut usize, ev_cycle: &mut u32, cmd_idx: &mut usize, eaten: &mut EvMail,
+) -> Served {
+    let &[tag, op, ..] = p else { gs::cap::remove(ctx, reply); return Served::Done };
+    let p = &p[1..];
+    if let Some(r) = radio.as_deref_mut() { filed(ctx, r, eaten); }
+    let mut all = [0u8; 3 + usbfn::BULK_IN_MAX];
+    all[0] = tag;
+    let out = &mut all[1..];
     out[0] = op;
     let mut verdict = Served::Done;
     let n = match (op, radio) {
         (_, None) => {
             out[1] = usbfn::ST_NO_DEVICE;
+            2
+        }
+        (usbfn::OP_BULK_IN, Some(r)) => bulk_in_request(ctx, hc, r, out, ev_idx, ev_cycle, cmd_idx, eaten),
+        // This host always tells its driver.
+        (gs::driver::bus::wire::OP_BULK_NOTIFY, Some(r)) => {
+            out[1] = if r.in_dci != 0 { usbfn::ST_OK } else { usbfn::ST_FAILED };
             2
         }
         (usbfn::OP_INFO, Some(r)) => {
@@ -648,7 +647,7 @@ pub fn serve(
         }
         (usbfn::OP_CONTROL, Some(r)) | (usbfn::OP_CONTROL_ONCE, Some(r)) => {
             let tries = if op == usbfn::OP_CONTROL { CONTROL_TRIES } else { 1 };
-            match control(ctx, hc, r, p, tries, &mut out, ev_idx, ev_cycle, cmd_idx, eaten) {
+            match control(ctx, hc, r, p, tries, out, ev_idx, ev_cycle, cmd_idx, eaten) {
                 Ok(n) => n,
                 Err(()) => {
                     verdict = Served::Reenumerate;
@@ -660,12 +659,13 @@ pub fn serve(
             out[1] = bulk_out(ctx, hc, r, p, ev_idx, ev_cycle, cmd_idx, eaten);
             2
         }
+        // `OP_REPLUG` and a stream among them: this host does neither.
         (_, Some(_)) => {
-            out[1] = usbfn::ST_FAILED;
+            out[1] = usbfn::ST_BAD_REQUEST;
             2
         }
     };
-    let _ = gs::ipc::reply(ctx, reply, &Message::from_bytes(&out[..n]));
+    let _ = gs::ipc::reply(ctx, reply, &Message::from_bytes(&all[..1 + n]));
     verdict
 }
 
@@ -678,69 +678,32 @@ pub fn serve(
 /// dropped requests and the queue was full of dead callers' capabilities, so the next request's was refused, and
 /// the one taken for it was an old caller's - its answer went to a `block-driver` that had been restarted, and the
 /// live one waited out its deadline (QEMU, a stick unplugged and plugged back, 2026-12-06).
-pub fn answer_absent(ctx: &ServiceContext, msg: &Message) -> bool {
-    let p = msg.payload_bytes();
+pub fn answer_absent(ctx: &ServiceContext, from: &Request) -> bool {
+    let p = from.msg.payload_bytes();
+    let answer = |a: &[u8]| if let Some(reply) = from.reply { let _ = gs::ipc::reply(ctx, reply, &Message::from_bytes(a)); };
+    if from.badge.is_some() {
+        match p {
+            [tag, op, ..] => answer(&[*tag, *op, usbfn::ST_NO_DEVICE]),
+            _ => if let Some(c) = from.reply { gs::cap::remove(ctx, c); },
+        }
+        return true;
+    }
     // The drains this serves run only where nothing is bound, so "not attached" is the truth there - for the
     // disk too.
+    let op = p.first().copied().unwrap_or(0);
     if p == [usbdev::ASK] {
         report_device(ctx, None);
         report_storage(ctx, false);
+    } else if crate::msc::is_block_op(op) {
+        answer(&[crate::msc::STATUS_NO_DISK]);
+        return true;
+    } else if usbfn::is_request(op) && op != usbfn::OP_SYNC {
+        answer(&[op, usbfn::ST_NO_DEVICE]);
         return true;
     }
-    let op = p.first().copied().unwrap_or(0);
-    if crate::msc::is_block_op(op) {
-        if let Some(reply) = gs::ipc::take_sent_cap(ctx) {
-            let _ = gs::ipc::reply(ctx, reply, &Message::from_bytes(&[crate::msc::STATUS_NO_DISK]));
-        }
-        return true;
-    }
-    if !usbfn::is_request(op) {
-        return false;
-    }
-    if let Some(reply) = gs::ipc::take_sent_cap(ctx) {
-        if op == usbfn::OP_SYNC {
-            gs::cap::remove(ctx, reply);
-        } else {
-            let _ = gs::ipc::reply(ctx, reply, &Message::from_bytes(&[op, usbfn::ST_NO_DEVICE]));
-        }
-    }
-    true
-}
-
-/// The radio's driver, the one service this host tells about the radio.
-const DRIVER: &str = "wifi-usb";
-
-/// Tell `wifi-usb` the radio's binding changed (`usbfn::NOTE_RADIO`): `try_send`, never blocking on a driver
-/// that is behind, reacquired by name once if the cap is stale - either may be spawned or respawned after the other.
-/// Quiet when it cannot be delivered: on a board where `wifi-usb` is not built there is nobody to tell, and
-/// where it is, its own `OP_INFO` at start covers a notice it missed. `true` when it was delivered.
-pub fn notify_driver(ctx: &ServiceContext) -> bool {
-    let msg = Message::from_bytes(&[usbfn::NOTE_RADIO]);
-    gs::ipc::try_send(ctx, DRIVER, &msg).is_ok()
-        || (gs::cap::reacquire(ctx, DRIVER) && gs::ipc::try_send(ctx, DRIVER, &msg).is_ok())
-}
-
-/// An `OP_SYNC` counted, and the first few said: the driver took this notice in place of an answer.
-fn note_sync(ctx: &ServiceContext, r: &mut Radio, which: &str) {
-    r.syncs = r.syncs.wrapping_add(1);
-    if r.syncs <= 3 {
-        ctx.log_fmt(format_args!(
-            "xhci: wifi-usb took {} in place of an answer (OP_SYNC, {} so far) - sent again once it is quiet",
-            which, r.syncs));
-    }
-}
-
-/// How long the driver must have asked nothing before a notice it named in an `OP_SYNC` is sent again -
-/// `dwc2`'s figure (`DRIVER_QUIET_MS`): long enough that it is back in its serve loop rather than
-/// mid-sequence, short enough that a held receive is not kept waiting.
-const DRIVER_QUIET_MS: u64 = 5;
-
-/// The radio's binding changed, or this host's first pass ended: told to the driver (`notify_driver`) and
-/// reported to the supervisor (`report_device`), which starts the driver when the dongle is attached and
-/// stops it when it is not (`docs/usb-device-drivers.md`) - what `dwc2` does on the Pi 2.
-pub fn announce(ctx: &ServiceContext, radio: Option<&Radio>) {
-    let _ = notify_driver(ctx);
-    report_device(ctx, radio);
+    // A driver to give a device to among them (`usbdev::DRIVER`): there is none, and what came with it is given back.
+    if let Some(c) = from.reply { gs::cap::remove(ctx, c); }
+    p == [usbdev::ASK]
 }
 
 /// This host's report on the dongle - or the vendor-specific device bound in its place (`binds`) - to the
@@ -777,6 +740,8 @@ pub fn report_storage(ctx: &ServiceContext, present: bool) -> bool {
     sent
 }
 
+/// This host's name, in its lines and in what it tells a driver.
+const HOST: &str = "xhci";
 /// Where the reports go: the supervisor decides which driver a device gets.
 const SUPERVISOR: &str = "supervisor";
 
@@ -900,7 +865,7 @@ pub fn bulk_done(ctx: &ServiceContext, r: &mut Radio, cc: u32, res: u32) {
         if r.rx_frames == 1 {
             ctx.log_fmt(format_args!("xhci: {}'s first bulk IN transfer - {} bytes (U2b)", r.what(), len));
         }
-        r.note_owed = !tell_bulk(ctx, &mut r.driver_gone);
+        r.note_owed = !r.grant.tell(ctx, usbfn::NOTE_BULK_IN);
     } else {
         r.rx.failed = Some(cc);
         r.rx.armed = 0;
@@ -911,50 +876,16 @@ pub fn bulk_done(ctx: &ServiceContext, r: &mut Radio, cc: u32, res: u32) {
                 cc, r.rx_failed));
         }
         // Told as a held transfer would be, so the driver asks - and the ask is what repairs it.
-        r.note_owed = !tell_bulk(ctx, &mut r.driver_gone);
+        r.note_owed = !r.grant.tell(ctx, usbfn::NOTE_BULK_IN);
     }
 }
 
-/// Once a pass: the notices named in an `OP_SYNC`, again, once the driver is between requests; then a
-/// `NOTE_BULK_IN` the driver's queue refused (or that a sync left owed), sent again while a transfer is
-/// still held or failed. A full ring arms nothing until a transfer is collected, so a notice lost for good would stop
-/// receive for good.
+/// Once a pass: a `NOTE_BULK_IN` the driver's queue refused, sent again while a transfer is still held or failed. A full ring
+/// arms nothing until a transfer is collected, so a notice lost for good would stop receive for good.
 pub fn service(ctx: &ServiceContext, r: &mut Radio) {
-    if (r.sync_bulk || r.sync_radio)
-        && r.last_req.as_ref().map_or(true, |t| t.passed(ctx, Budget::ms(DRIVER_QUIET_MS)))
-    {
-        if r.sync_radio {
-            r.sync_radio = !notify_driver(ctx);
-        }
-        if r.sync_bulk {
-            r.sync_bulk = false;
-            r.note_owed = true;
-        }
-    }
     if r.note_owed && r.rx.waiting() {
-        r.note_owed = !tell_bulk(ctx, &mut r.driver_gone);
+        r.note_owed = !r.grant.tell(ctx, usbfn::NOTE_BULK_IN);
     }
-}
-
-/// `NOTE_BULK_IN` to the driver: `try_send`, and reacquired by name once if the cap is stale. A name that does not
-/// resolve marks the driver gone (`Radio::driver_gone`), and while it is gone the name is looked up and nothing sent.
-fn tell_bulk(ctx: &ServiceContext, gone: &mut bool) -> bool {
-    let msg = Message::from_bytes(&[usbfn::NOTE_BULK_IN]);
-    if *gone {
-        if !gs::cap::reacquire(ctx, DRIVER) {
-            return false;
-        }
-        *gone = false;
-        return gs::ipc::try_send(ctx, DRIVER, &msg).is_ok();
-    }
-    if gs::ipc::try_send(ctx, DRIVER, &msg).is_ok() {
-        return true;
-    }
-    if gs::cap::reacquire(ctx, DRIVER) {
-        return gs::ipc::try_send(ctx, DRIVER, &msg).is_ok();
-    }
-    *gone = true;
-    false
 }
 
 /// The bulk IN after a failed transfer: its ring cleared and the endpoint reset to the ring's start

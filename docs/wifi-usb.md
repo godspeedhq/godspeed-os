@@ -44,10 +44,13 @@ is due when a scan exists, not before.
 | `OP_BULK_IN` 0x23 | `[op]` | `[op, status, transfer...]` - the held bulk IN transfer, or none; the host's IN armed again (`ehci` holds one only for a driver that asked with `OP_BULK_NOTIFY`, and otherwise runs one IN of up to 20 ms when asked) |
 | `OP_BULK_OUT` 0x24 | `[op, out, transfer...]` - `out` the OUT endpoint's position in the configuration descriptor | `[op, status]` |
 | `OP_SYNC` 0x25 | `[op, notice]` - never answered: names a notice the driver took in place of an answer (section 19) | none |
-| `OP_BULK_NOTIFY` 0x2B | `[op]` | `[op, status]` - `ehci` keeps a bulk IN armed from here on and sends `NOTE_BULK_IN` when one came; `xhci` and `dwc2` always do, and are not asked |
+| `OP_BULK_NOTIFY` 0x2B | `[op]` | `[op, status]` - `ehci` keeps a bulk IN armed from here on and sends `NOTE_BULK_IN` when one came; `xhci` always does, and answers `ST_OK`; `dwc2` always does, and is not asked |
 | `OP_REPLUG` 0x27 | `[op]` | `[op, status]` - `dwc2` switches the dongle's socket off and says so, until it is unplugged and plugged back; `xhci` and `ehci` answer `ST_BAD_REQUEST` |
 | `NOTE_BULK_IN` 0x2E | sent by the HOST to the driver, `[note]`, no reply cap: a transfer is held | none |
-| `NOTE_RADIO` 0x2F | sent by the HOST to the driver, `[note]`, no reply cap | none |
+| `NOTE_RADIO` 0x2F | sent by the HOST to the driver, `[note]`, no reply cap (`dwc2` alone since 2026-12-31) | none |
+
+**On `xhci` and `ehci` a request goes through the dongle's own capability** and starts with a number of the driver's choosing, returned with the answer:
+`[tag, op, ...]` and `[tag, op, status, ...]` (`docs/usb-device-capability-design.md`). `OP_SYNC` and `NOTE_RADIO` are `dwc2`'s alone.
 
 0x26 is not free: it is `usbdev::ASK`, the supervisor asking the host for its device report (section 26).
 
@@ -1993,6 +1996,8 @@ frames` followed, because the Pi 4's bridge is `wifi-driver`'s (section 27). Car
 dongle is `wifi hardware use`.
 
 ## 30. `OP_SYNC` for both of `xhci`'s notices (2026-10-07) - found by an audit, hardware-verified on the Pi 4 (section 28's result)
+
+**Gone since 2026-12-31:** `xhci` gives the dongle out as a capability, an answer carries its request's number, and a notice cannot be taken for one.
 
 **What was wrong.** `usbfn::OP_SYNC` is how a `wifi-usb` with no reply mailbox recovers a notice it took
 in place of an answer (section 19): it names the notice, and the host gives the reply capability back and

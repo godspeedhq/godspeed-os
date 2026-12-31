@@ -14,9 +14,9 @@
 //!
 //! What a host answers is narrow on purpose: the device it bound for this driver, and nothing else on the bus.
 //!
-//! **Two ways to reach the host, and a driver need not know which it has.** `ehci` gives its driver a capability to the
-//! device itself, stamped by the kernel on every request, and answers nobody without one: the driver has no way to name
-//! another device, or the host. `xhci` and `dwc2` are still their driver's peer (`docs/usb-device-capability-design.md`).
+//! **Two ways to reach the host, and a driver need not know which it has.** `ehci` and `xhci` give their driver a capability to the
+//! device itself, stamped by the kernel on every request, and answer nobody without one: the driver has no way to name
+//! another device, or the host. `dwc2` is still its driver's peer (`docs/usb-device-capability-design.md`).
 
 use core::cell::{Cell, RefCell};
 
@@ -295,7 +295,7 @@ impl<'a> UsbDevice<'a> {
     /// answers at once on every host, and `wire::NOTE_BULK_IN` arrives as a message when a transfer is held. Collect until it returns 0.
     /// A note can come while this library waits for an answer, and is then given by [`take_held`](UsbDevice::take_held).
     pub fn notify_bulk_in(&self) -> Result<(), UsbError> {
-        if self.cap.is_none() { return Ok(()); } // `xhci` and `dwc2` always tell
+        if self.cap.is_none() { return Ok(()); } // `dwc2` always tells
         let r = self.ask(&[wire::OP_BULK_NOTIFY])?;
         status(r.bytes(), wire::OP_BULK_NOTIFY)
     }

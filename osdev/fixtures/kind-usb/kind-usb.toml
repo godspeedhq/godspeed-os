@@ -1,0 +1,17 @@
+# The driver's contract: what it REQUESTS, the device among it. It grants nothing. The operator approves
+# the device at `godspeed install`, and the OS finds WHICH device that is on its own bus scan: a contract
+# names a kind of device, never an address.
+# Format: contracts/schema/service.schema.json in GodspeedOS. `godspeed check` validates against it.
+name    = "kind-usb"
+version = "0.1.0"
+
+[resources.memory]
+request = "16MiB"
+limit   = "16MiB"
+
+[capabilities]
+log_write = true      # write lines to the kernel log
+# The device: a USB one, by its vendor and product IDs. A USB device has no registers of its own; its host
+# binds it and gives this driver a capability to it (`gs::driver::bus`). This one is QEMU's FTDI serial
+# adapter (`-device usb-serial`), 0403:6001, on its xHCI.
+hw_usb = "0403:6001"

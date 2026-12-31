@@ -890,7 +890,7 @@ const BUILTIN: &[(&str, &[u8], &str)] = &[
 /// are the USB hosts, which decode the keyboard themselves; a contributor's USB device is served through its host and
 /// needs none. A host holds it here when it comes through the door.
 ///
-/// `RESOURCE_MINT` (operator, 2026-12-30): `ehci` makes a capability for each device it binds, so that a USB driver holds its own device
+/// `RESOURCE_MINT` (operator, 2026-12-30): `ehci` and `xhci` make a capability for each device they bind, so that a USB driver holds its own device
 /// and no other (`docs/usb-device-capability-design.md`).
 const SYSTEM_ONLY: &[(&str, u32)] = &[
     ("hw-enumerator", godspeed_sdk::service_context::privbits::PCI_CFG),
@@ -900,7 +900,8 @@ const SYSTEM_ONLY: &[(&str, u32)] = &[
     // The same program, on the second controller: a keyboard may be plugged into either.
     ("ehci2", godspeed_sdk::service_context::privbits::CONSOLE_PUSH
             | godspeed_sdk::service_context::privbits::RESOURCE_MINT),
-    ("xhci", godspeed_sdk::service_context::privbits::CONSOLE_PUSH),
+    ("xhci", godspeed_sdk::service_context::privbits::CONSOLE_PUSH
+           | godspeed_sdk::service_context::privbits::RESOURCE_MINT),
 ];
 
 /// THE SUPERVISOR'S PLACEMENT, OVER A BUILT-IN CONTRACT'S PREFERENCE, and the one reason it may: a board whose USB host

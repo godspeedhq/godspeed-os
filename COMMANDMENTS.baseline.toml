@@ -413,8 +413,8 @@ reacquire_api = [
 # and still stops after the first time `events` dies. The check is coarse by design (any reacquisition
 # path at all, see `IX-peer-reacquire`), so it cannot keep an entry that is half paid; this line is where
 # the unpaid half is kept instead.
-# `xhci` LEFT on 2026-10-06 the same way: `radio::notify_driver` reaches `gs::cap::reacquire` for its new
-# peer, `wifi-usb` (U2a, docs/wifi-usb.md 7). Its `events` emission is the same unpaid half as `dwc2`'s.
+# `xhci` LEFT on 2026-10-06 the same way: `radio::report_device` reaches `gs::cap::reacquire` for its
+# peer, `supervisor`. Its `events` emission is the same unpaid half as `dwc2`'s.
 # `ehci` LEFT on 2026-10-23 the same way: `bound::Host::report` reaches `gs::cap::reacquire` for its new peer,
 # `supervisor` (the report of the device it binds for a driver of its own). Its `events` emission is the same
 # unpaid half.
@@ -994,18 +994,18 @@ SpawnImage               = 52
 # wifi-usb: peer:dwc2 - the USB host that bound the dongle and answers `usbfn` for it. peer:fs (R4,
 # 2026-10-06) - `/system/shared/wifi/keys`, which the serve loop every radio shares (`godspeed_wifi::serve`) loads and
 # writes; the same grant wifi-driver carries for the same reason, now that both run that loop.
-# peer:xhci (U2a, 2026-10-06) - the same host role on the boards where `xhci` binds the dongle; one of the
-# two per board (the peers its contract lists, granted where the image holds them), and `xhci` answers for that one
-# device only, as `dwc2` does.
+# `peer:xhci` LEFT on 2026-12-31: `xhci` gives it a capability to the dongle instead, and answers nobody without one
+# (`backlog/191`, `docs/usb-device-capability-design.md`).
 # hw:usb (2026-12-06) - its device, the RTL8188CUS `0bda:8176`, named in its contract (`hw_usb`) as an installed
 # package names one. NOT NEW AUTHORITY: the supervisor started it for that dongle from a table in its own text
 # (`USB_MATCH`, now `usb_matches` read from this contract), which this pin could not see. Its reach is the host that
 # binds the dongle, a peer above, and only while the dongle is attached; no window, interrupt or arena of its own.
-"wifi-usb" = ["hw:usb", "peer:dwc2", "peer:fs", "peer:xhci"]
-# xhci: peer:wifi-usb (U2a, 2026-10-06) - the one notice the host sends the dongle's driver, `NOTE_RADIO`,
-# when the binding changes; `try_send`, no reply expected - the grant `dwc2` carries for the same notice.
+"wifi-usb" = ["hw:usb", "peer:dwc2", "peer:fs"]
+# xhci: priv:RESOURCE_MINT (operator, 2026-12-30) - a capability for the device it binds for a driver of its own, given to that
+# driver, as `ehci`'s; it reaches nothing but what `xhci` owns. `peer:wifi-usb` LEFT with it (2026-12-31): a driver is told
+# through the endpoint the supervisor sends with the request to give it its device.
 # peer:supervisor (2026-10-06) - its USB device report (`usbdev`), as `dwc2`'s: facts only, never answered.
-"xhci" = ["hw:XHCI", "hw:pci_irq", "peer:events", "peer:supervisor", "peer:wifi-usb", "priv:CONSOLE_PUSH"]
+"xhci" = ["hw:XHCI", "hw:pci_irq", "peer:events", "peer:supervisor", "priv:CONSOLE_PUSH", "priv:RESOURCE_MINT"]
 # Two grantors that are not services (backlog/90 E2, 2026-10-26), pinned because each widens reach as surely
 # as a row does and neither was read before:
 # probe-table: `services/probe/src/table.rs`, compiled into the supervisor, gives every test probe its

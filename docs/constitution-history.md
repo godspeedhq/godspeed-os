@@ -1408,6 +1408,10 @@ rule in the same change, with its date added to that section's History line.
 > `wifi-driver` and `wifi-usb` do. So the supervisor gives `nic-driver` the package as a peer and leaves it its card, and `ask`, which asks the radios, gets
 > the same peer. The operator is asked the same network question at install. No system call, no privilege bit and no kernel change.
 
+> **Amendment 2026-12-31 (backlog/191): `xhci` gives a USB driver its own device too.** The limitation recorded the day before named `xhci` and `dwc2`. `xhci`
+> now makes a capability for the device it binds for a driver of its own, as `ehci` does, holds `RESOURCE_MINT` for it, and refuses a request that comes
+> without one, so a USB driver there holds its own device alone. The limitation stands for `dwc2`. No system call, no privilege bit and no kernel change.
+
 ## 14.4 Supervisor API
 
 > **Amendment 2026-12-13 (backlog/fixed/118): the supervisor asks whether a command's sender holds `service_control`.**

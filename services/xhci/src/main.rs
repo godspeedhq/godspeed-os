@@ -1080,7 +1080,8 @@ fn wait_for_port(ctx: &ServiceContext, mmio: &Registers, op: usize, max_ports: u
             let mut drained = 0u32;
             while let Some(m) = gs::ipc::try_recv(&ctx) {
                 // A radio request is answered "no device" - nothing is enumerated here (U2a).
-                if !socks.message(ctx, &m) { radio::answer_absent(ctx, &m); }
+                let from = gs::ipc::Request::of(ctx, m);
+                if !socks.request(ctx, &from) { radio::answer_absent(ctx, &from); }
                 drained += 1;
                 if drained >= MSG_DRAIN_MAX {
                     ctx.log("xhci: message drain hit its bound - a sender is enqueuing as fast as we retire (storm?)");
@@ -1110,7 +1111,7 @@ fn wait_for_port(ctx: &ServiceContext, mmio: &Registers, op: usize, max_ports: u
 ///   transfer on the hub's EP0, whose ring the HID probes share and track, and with the device's slot
 ///   gone nothing reaches it anyway. The port is marked tried, so the hub watchdog does not take a
 ///   still-connected dongle for a new arrival; it reading empty, an unplug, clears that as for any port.
-/// - Reported gone, as an unplug is: the supervisor stops its driver, and `wifi-usb` is told.
+/// - Reported gone, as an unplug is: the supervisor stops its driver.
 ///
 /// Retried by unplugging it and plugging it in again, which the watchdog sees as an arrival, by
 /// `hardware <device> on`, or by `kill xhci`.
@@ -1139,8 +1140,10 @@ fn contain_radio(
             "xhci: {} behind hub slot {} port {} (slot {}) does not answer on its control endpoint - its slot released and the port left alone; nothing else is reset. Unplug it and plug it in again to retry it", r.what(),
             r.hub_slot, r.hub_port, r.slot));
     }
-    radio::announce(ctx, None);
-    notify(ctx, if r.what() == "the WiFi dongle" { "WiFi dongle stopped answering - left alone (xhci)" } else { "USB device stopped answering - left alone (xhci)" });
+    radio::report_device(ctx, None);
+    let dongle = r.what() == "the WiFi dongle";
+    radio::forget(ctx, Some(r));
+    notify(ctx, if dongle { "WiFi dongle stopped answering - left alone (xhci)" } else { "USB device stopped answering - left alone (xhci)" });
 }
 
 /// Print a hot-plug notice on the console, then nudge the shell to redraw its
@@ -1179,7 +1182,7 @@ fn idle(ctx: &ServiceContext) -> ! {
             let mut drained = 0u32;
             while let Some(m) = gs::ipc::try_recv(&ctx) {
                 // A radio request is answered "no device" - nothing is enumerated here (U2a).
-                radio::answer_absent(ctx, &m);
+                radio::answer_absent(ctx, &gs::ipc::Request::of(ctx, m));
                 drained += 1;
                 if drained >= MSG_DRAIN_MAX {
                     ctx.log("xhci: message drain hit its bound - a sender is enqueuing as fast as we retire (storm?)");
@@ -2537,7 +2540,7 @@ fn serve_if_block(
     dboff: usize,
     ir0: usize,
     disk: &mut Option<msc::Disk>,
-    msg: &gs::ipc::Message,
+    from: &gs::ipc::Request,
     ev_idx: &mut usize,
     ev_cycle: &mut u32,
     // HID slots whose transfer events this disk operation consumed. The caller MUST re-arm them.
@@ -2610,11 +2613,13 @@ fn serve_if_block(
     // Listed by NAME rather than as a numeric range: a range over two constants quietly excludes any
     // opcode added later, and the cost of that is this whole bug back again. A new op has to be added
     // here, which is a decision someone makes rather than one the ordering makes for them.
+    let msg = &from.msg;
     let op = msg.payload_bytes().first().copied().unwrap_or(0);
     if !msc::is_block_op(op) {
+        if let Some(c) = from.reply { gs::cap::remove(ctx, c); }
         return true; // not a block request; the disk is unaffected
     }
-    let Some(reply) = gs::ipc::take_sent_cap(ctx) else {
+    let Some(reply) = from.reply else {
         // Counted SEPARATELY from `n`, which counts every block-path message. Gating on `n == 1`
         // could only ever fire if the very FIRST message a fresh instance saw was the malformed one -
         // a guard whose trigger cannot occur in the failing case, which is the eighth instance of that
@@ -4158,6 +4163,11 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // The gen of the dongle's last bind (`usbfn::next_gen`): the report's binding generation and `OP_INFO`'s,
     // different for every pass that found it, a restarted host's included.
     let mut radio_binds: u32 = 0;
+    // The device bound for a driver of its own (the WiFi dongle, U2a). Bound again every pass for the reason the disk is: the
+    // controller's re-init took its slot and rings with it. Above the loop so that a pass ends what the last binding gave away.
+    let mut radio: Option<radio::Radio> = None;
+    // Whether a request without a device's capability was said to be refused (`grant::refuse`).
+    let mut refused_said = false;
     let mut signaled = false; // signal_input_ready (boot-screen clear) exactly once
     let mut prev_sigs: [u32; MAX_HID] = [u32::MAX; MAX_HID]; // per-device position sigs bound last pass (u32::MAX = empty)
     let mut rescan_noted = false; // "periodic back-port re-scan" logged once per idle spell
@@ -4344,6 +4354,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     let mut socks = sockets::Sockets::new(godspeed_usb::usbdev::HOST_XHCI);
     'reenum: loop {
         reenums += 1;
+        radio::forget(&ctx, radio.take());
         // Act on `hardware <device> off` or `on`. From here a device that is off is one that was pulled out, whatever it
         // was in the middle of: everything that uses one already recovers from that, so nothing is asked to finish first.
         let (back, off) = socks.take();
@@ -4576,9 +4587,6 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         // the previous one is gone. Carrying a Disk across would leave it pointing at a slot the
         // controller no longer has.
         let mut disk: Option<msc::Disk> = None;
-        // The WiFi dongle (U2a), re-bound every pass for the reason the disk is: the controller re-init
-        // took its slot and rings with it.
-        let mut radio: Option<radio::Radio> = None;
         let mut hc_wedged = false;
         let mut enum_failed = false;
         // TWO SWEEPS: every USB2 root port first, then every USB3 (SuperSpeed) one.
@@ -4729,12 +4737,12 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         if storage_said != Some(disk.is_some()) && radio::report_storage(&ctx, disk.is_some()) {
             storage_said = Some(disk.is_some());
         }
-        // TELL `wifi-usb` OF EVERY BIND, THE SAME DONGLE'S TOO: a pass resets the controller and then the dongle's port,
+        // THE SUPERVISOR HEARS OF EVERY BIND, THE SAME DONGLE'S TOO: a pass resets the controller and then the dongle's port,
         // so the chip has lost its firmware and its association whatever the pass was for. Said only when the IDs changed,
         // a keyboard turned off and on (`hardware`) left `wifi-usb` "still joined" over a cold chip (the T630, 2026-12-28).
-        // The driver compares the gen, and the supervisor takes a repeated report as one. The person is told of a change only.
+        // It ends the driver of the last bind and starts one for this, by the gen. The person is told of a change only.
         // A gen this instance's successor cannot repeat (`usbfn::next_gen`): a count from 1 started over on
-        // every restart, so `wifi-usb` could not tell a fresh binding from the one it was serving.
+        // every restart, and a fresh binding could not be told from the last.
         if let Some(r) = radio.as_mut() {
             radio_binds = godspeed_wifi::usbfn::next_gen(ctx.instance(), radio_binds);
             r.gen = radio_binds;
@@ -4742,7 +4750,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         let radio_now = radio.as_ref().map(|r| r.ids);
         let changed = Some(radio_now) != radio_was_bound;
         if changed || radio_now.is_some() {
-            radio::announce(&ctx, radio.as_ref());
+            radio::report_device(&ctx, radio.as_ref());
             if changed && announce && radio_was_bound.is_some() {
                 // Which device, from this pass's binding or, for a removal, the last pass's: by then `radio`
                 // is already `None`, so it cannot say what left.
@@ -4836,7 +4844,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                         let mut drained = 0u32;
                         while let Some(m) = gs::ipc::try_recv(&ctx) {
                 // A radio request is answered "no device" - nothing is enumerated here (U2a).
-                if !socks.message(&ctx, &m) { radio::answer_absent(&ctx, &m); }
+                let from = gs::ipc::Request::of(&ctx, m);
+                if !socks.request(&ctx, &from) { radio::answer_absent(&ctx, &from); }
                             drained += 1;
                             if drained >= MSG_DRAIN_MAX {
                                 ctx.log("xhci: message drain hit its bound - a sender is enqueuing as fast as we retire (storm?)");
@@ -5520,8 +5529,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 // The radio's requests first (U2a): they carry their own op range, and anything else is
                 // the block server's to judge.
                 let hc = radio::Hc { dma: &dma, mmio: &mmio, dboff, ir0, ctx_size };
-                match if socks.message(&ctx, &m) { radio::Served::Done } else {
-                    radio::serve(&ctx, &hc, radio.as_mut(), &m, &mut ev_idx, &mut ev_cycle, &mut cmd_idx, &mut eaten, disk.is_some())
+                let from = gs::ipc::Request::of(&ctx, m);
+                match if socks.request(&ctx, &from) { radio::Served::Done } else {
+                    radio::serve(&ctx, &hc, radio.as_mut(), &from, &mut refused_said, &mut ev_idx, &mut ev_cycle, &mut cmd_idx, &mut eaten, disk.is_some())
                 } {
                     radio::Served::Reenumerate => {
                         // Contained to its port, not a re-scan (`contain_radio`).
@@ -5532,7 +5542,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     }
                     radio::Served::Done => {}
                     radio::Served::NotOurs => {
-                        if !serve_if_block(&ctx, &dma, &mmio, dboff, ir0, &mut disk, &m, &mut ev_idx, &mut ev_cycle, &mut eaten, &mut no_cap_drops, &mut no_disk_said) {
+                        if !serve_if_block(&ctx, &dma, &mmio, dboff, ir0, &mut disk, &from, &mut ev_idx, &mut ev_cycle, &mut eaten, &mut no_cap_drops, &mut no_disk_said) {
                             ctx.log("xhci: the USB disk stopped answering - dropping it and re-scanning (unplugged?)");
                             notify(&ctx, "storage disconnected (xhci)");
                             disk_lost_carry |= msc::note_drop(&ctx, &disk);
@@ -5598,8 +5608,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     }
                 };
                 let hc = radio::Hc { dma: &dma, mmio: &mmio, dboff, ir0, ctx_size };
-                match if socks.message(&ctx, &m) { radio::Served::Done } else {
-                    radio::serve(&ctx, &hc, radio.as_mut(), &m, &mut ev_idx, &mut ev_cycle, &mut cmd_idx, &mut eaten, disk.is_some())
+                let from = gs::ipc::Request::of(&ctx, m);
+                match if socks.request(&ctx, &from) { radio::Served::Done } else {
+                    radio::serve(&ctx, &hc, radio.as_mut(), &from, &mut refused_said, &mut ev_idx, &mut ev_cycle, &mut cmd_idx, &mut eaten, disk.is_some())
                 } {
                     radio::Served::Reenumerate => {
                         // Contained to its port, not a re-scan (`contain_radio`).
@@ -5610,7 +5621,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     }
                     radio::Served::Done => {}
                     radio::Served::NotOurs => {
-                        disk_alive &= serve_if_block(&ctx, &dma, &mmio, dboff, ir0, &mut disk, &m, &mut ev_idx, &mut ev_cycle, &mut eaten, &mut no_cap_drops, &mut no_disk_said);
+                        disk_alive &= serve_if_block(&ctx, &dma, &mmio, dboff, ir0, &mut disk, &from, &mut ev_idx, &mut ev_cycle, &mut eaten, &mut no_cap_drops, &mut no_disk_said);
                     }
                 }
             }

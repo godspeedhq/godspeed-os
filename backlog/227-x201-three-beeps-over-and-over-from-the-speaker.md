@@ -29,4 +29,8 @@ Battery full, charger in, fan at 3758 rpm, 52 to 59 C. When it began, within tha
 
 1. The probe's image again, to see whether the beeps come back with it.
 2. The charger out, the dock's USB sockets emptied, the laptop off the dock, one at a time.
-3. The driver leaving the built-in speaker's pin off while nothing plays.
+
+## Done about it, 2026-12-31
+
+`audio-driver` switches the built-in speaker on when something starts to play and off when it ends. So what the laptop puts on that line is not heard while GodspeedOS is quiet. What makes
+the beeps is still not known, and whether they are heard again is for somebody beside the laptop to say.

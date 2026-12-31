@@ -10,5 +10,5 @@ limit   = "32MiB"
 
 [capabilities]
 ipc_receive = ["usb-thief"]
-ipc_send = ["ehci"]   # the host of a USB device this program was never given
+ipc_send = ["ehci", "xhci"]   # the hosts of USB devices this program was never given
 log_write = true   # write lines to the kernel log - and nothing else

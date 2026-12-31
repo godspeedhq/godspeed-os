@@ -21,7 +21,7 @@
 //! `SYS_CFG` from Linux's `rtl8xxxu` (26.14). Then R1: the efuse and the power-on (`rtl8188.rs`).
 //!
 //! **Told, not polled (U1b).** The service asks the host once at start whether a dongle is bound, then
-//! blocks; the host sends `usbfn::NOTE_RADIO` when a dongle is bound or removed, and only then is it asked
+//! blocks; `dwc2` sends `usbfn::NOTE_RADIO` when a dongle is bound or removed (on `xhci` and `ehci` this service is started afresh), and only then is it asked
 //! again. The waits inside a bring-up are polls of the chip's own status bits, which it reports only when
 //! read; frames come the way the binding does - the host told by its interrupt, and `NOTE_BULK_IN` to us
 //! (R3b, `rx.rs`).
