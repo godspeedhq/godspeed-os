@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `generate <size> [zero | random [seed <n>]] to <file> [overwrite]` and `generate check <file> [seed <n>]`: a file of a
+//! `generate <size> [zero | random [seed <n>]] to <file> [overwrite] [check]` and `generate check <file> [seed <n>]`: a file of a
 //! known size and known bytes, and whether it still holds them (`utilities/72_generate.md`). The bytes are `pattern.rs`.
 
 use super::pattern::{self, Fill, Line, Wrong};
@@ -7,7 +7,7 @@ use super::{fit, fmt_into, fs_no_answer, fs_stat_r, gs, human_bytes, resolve_or_
             ShellCtx, ShellError, Table, Value, IO_CHUNK, PATH_MAX, WRITE_TRIES};
 use gs::driver::wait;
 
-const USAGE: &str = "usage: generate <size> [zero | random [seed <number>]] to <file> [overwrite] | generate check <file> [seed <number>]";
+const USAGE: &str = "usage: generate <size> [zero | random [seed <number>]] to <file> [overwrite] [check] | generate check <file> [seed <number>]";
 /// `fs` is waited for this long when it stops answering, before the file is given up.
 const FS_BACK_SECS: i64 = 30;
 /// How often one piece is offered to an `fs` that is there and does not take it.
@@ -15,14 +15,17 @@ const PIECE_TRIES: u32 = 4;
 
 pub(super) fn cmd(ctx: &ShellCtx, cwd: &Cwd, words: &[&str]) -> Result<(), ShellError> {
     match understood(ctx, words)? {
-        Line::Make { size, fill, file, overwrite } => {
+        Line::Make { size, fill, file, overwrite, check: then_check } => {
             let fill = fill.unwrap_or_else(|| Fill::Random(pattern::seed_from(wait::ticks(ctx) ^ ((gs::task::epoch_secs_monotonic(ctx) as u64) << 32))));
-            make(ctx, cwd, size, fill, file, overwrite)
+            let mut pbuf = [0u8; PATH_MAX];
+            let path = resolve_or_err(ctx, cwd, file, &mut pbuf).ok_or(ShellError::Unknown)?;
+            if !make(ctx, path, size, fill, overwrite)? || !then_check { return Ok(()); }
+            show(ctx, path, &check(ctx, path, Wanted::Made(size, fill))?)
         }
         Line::Check { file, seed } => {
             let mut pbuf = [0u8; PATH_MAX];
             let path = resolve_or_err(ctx, cwd, file, &mut pbuf).ok_or(ShellError::Unknown)?;
-            show(ctx, path, &check(ctx, path, seed)?)
+            show(ctx, path, &check(ctx, path, Wanted::Seed(seed))?)
         }
     }
 }
@@ -108,10 +111,9 @@ fn refused(why: &str) -> Stop {
     Stop::Refused(s)
 }
 
+/// Whether the file was made: false is a `q`, which is no failure and leaves no file.
 #[inline(never)]
-fn make(ctx: &ShellCtx, cwd: &Cwd, size: u64, fill: Fill, file: &str, overwrite: bool) -> Result<(), ShellError> {
-    let mut pbuf = [0u8; PATH_MAX];
-    let path = resolve_or_err(ctx, cwd, file, &mut pbuf).ok_or(ShellError::Unknown)?;
+fn make(ctx: &ShellCtx, path: &[u8], size: u64, fill: Fill, overwrite: bool) -> Result<bool, ShellError> {
     match fs_stat_r(ctx, path) {
         Ok(st) if st.is_dir => {
             term::println_fmt(ctx, format_args!("generate: {} is a folder", str_of(path)));
@@ -149,7 +151,7 @@ fn make(ctx: &ShellCtx, cwd: &Cwd, size: u64, fill: Fill, file: &str, overwrite:
         term::println_fmt(ctx, format_args!("  size      {} ({} bytes), all written", bytes(size).as_str(), size));
         let rate = (size as u128 * 1000 / ms as u128) as u64;
         term::println_fmt(ctx, format_args!("  time      {}.{} s   {}/s", ms / 1000, ms % 1000 / 100, bytes(rate).as_str()));
-        return Ok(());
+        return Ok(true);
     };
     let quit = matches!(stop, Stop::Quit);
     let why = match &stop {
@@ -167,7 +169,7 @@ fn make(ctx: &ShellCtx, cwd: &Cwd, size: u64, fill: Fill, file: &str, overwrite:
     } else if overwrite {
         term::println(ctx, "generate: look at the file with `dir` before trusting it - it was to be replaced");
     }
-    if quit { Ok(()) } else { Err(ShellError::Unknown) }
+    if quit { Ok(false) } else { Err(ShellError::Unknown) }
 }
 
 /// The file once, from its first byte to the disk's word that it is kept. `done` is what was accepted, and `ours` whether
@@ -247,18 +249,37 @@ enum Found {
     Unknown,
 }
 
+/// What a file is held against.
+#[derive(Clone, Copy)]
+enum Wanted {
+    /// The words of `generate check`: the size is the file's own, and without a seed it may be the pattern or zeros.
+    Seed(Option<u64>),
+    /// What was just written, and nothing else: a pattern that reads back as zeros, or a file of another size, is damaged.
+    Made(u64, Fill),
+}
+
 #[inline(never)]
-fn check(ctx: &ShellCtx, path: &[u8], seed: Option<u64>) -> Result<Verdict, ShellError> {
+fn check(ctx: &ShellCtx, path: &[u8], wanted: Wanted) -> Result<Verdict, ShellError> {
     let size = match fs_stat_r(ctx, path) {
         Ok(st) if !st.is_dir => st.size,
         Ok(_) => { term::println_fmt(ctx, format_args!("generate: {} is a folder", str_of(path))); return Err(ShellError::Unknown); }
         Err(gs::Error::NotFound) => { term::println_fmt(ctx, format_args!("generate: {} is not here", str_of(path))); return Err(ShellError::FileNotFound); }
         Err(_) => { fs_no_answer(ctx, "generate"); return Err(ShellError::Unknown); }
     };
+    let (mut fill, made) = match wanted {
+        Wanted::Seed(Some(s)) => (Fill::Random(s), false),
+        Wanted::Seed(None) => (Fill::Pattern, false),
+        Wanted::Made(all, fill) => {
+            if all != size {
+                term::println_fmt(ctx, format_args!("  damaged   {}   it has {} bytes, and {} were written", str_of(path), size, all));
+                return Err(ShellError::Unknown);
+            }
+            (fill, true)
+        }
+    };
     let mut g = ctx.fs();
     let mut bar = Bar::new(ctx, "checking", size);
     let mut piece = [0u8; IO_CHUNK];
-    let mut fill = match seed { Some(s) => Fill::Random(s), None => Fill::Pattern };
     let mut at = 0u64;
     let found = loop {
         if at == size { break Ok(Found::Good); }
@@ -270,8 +291,8 @@ fn check(ctx: &ShellCtx, path: &[u8], seed: Option<u64>) -> Result<Verdict, Shel
             Err(_) => break Ok(Found::Unreadable(at)),
         };
         let data = &piece[..n];
-        if at == 0 && !fill.resembles(data) {
-            if seed.is_some() || !Fill::Zero.resembles(data) { break Ok(Found::Unknown); }
+        if at == 0 && !made && !fill.resembles(data) {
+            if matches!(wanted, Wanted::Seed(Some(_))) || !Fill::Zero.resembles(data) { break Ok(Found::Unknown); }
             fill = Fill::Zero;
         }
         if let Some(i) = fill.first_wrong(at, data) { break Ok(Found::Damaged(at + i as u64)); }
@@ -313,7 +334,7 @@ pub(super) fn table(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Option<Table> {
     let Line::Check { file, seed } = understood(ctx, &words[..n]).ok()? else { return None };
     let mut pbuf = [0u8; PATH_MAX];
     let path = resolve_or_err(ctx, cwd, file, &mut pbuf)?;
-    let v = check(ctx, path, seed).ok()?;
+    let v = check(ctx, path, Wanted::Seed(seed)).ok()?;
     let (word, at) = match v.found {
         Found::Good => ("good", Value::Empty),
         Found::Damaged(at) => ("damaged", Value::Int(at)),

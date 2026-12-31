@@ -115,7 +115,7 @@ fn seed(word: Option<&str>) -> Result<u64, Wrong> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Line<'a> {
     /// `fill` is `None` for `random` with no seed: the caller picks one.
-    Make { size: u64, fill: Option<Fill>, file: &'a str, overwrite: bool },
+    Make { size: u64, fill: Option<Fill>, file: &'a str, overwrite: bool, check: bool },
     Check { file: &'a str, seed: Option<u64> },
 }
 
@@ -145,8 +145,13 @@ pub(crate) fn line<'a>(words: &[&'a str]) -> Result<Line<'a>, Wrong> {
     }
     if w.next() != Some("to") { return Err(Wrong::Line); }
     let file = w.next().ok_or(Wrong::Line)?;
-    let overwrite = match w.next() { None => false, Some("overwrite") => true, Some(_) => return Err(Wrong::Line) };
-    if w.next().is_none() { Ok(Line::Make { size, fill, file, overwrite }) } else { Err(Wrong::Line) }
+    // Either or both, in any order, each once.
+    let (mut overwrite, mut check) = (false, false);
+    for word in w {
+        let said = match word { "overwrite" => &mut overwrite, "check" => &mut check, _ => return Err(Wrong::Line) };
+        if core::mem::replace(said, true) { return Err(Wrong::Line); }
+    }
+    Ok(Line::Make { size, fill, file, overwrite, check })
 }
 
 #[cfg(test)]
@@ -221,15 +226,19 @@ mod tests {
     #[test]
     fn lines() {
         fn of(s: &str) -> Result<Line<'_>, Wrong> { line(&s.split_whitespace().collect::<Vec<_>>()) }
-        let make = |size, fill, overwrite| Ok(Line::Make { size, fill, file: "f", overwrite });
+        let make = |size, fill, overwrite| Ok(Line::Make { size, fill, file: "f", overwrite, check: false });
         assert_eq!(of("1024 to f"), make(1024, Some(Fill::Pattern), false));
         assert_eq!(of("1KiB zero to f overwrite"), make(1024, Some(Fill::Zero), true));
+        let both = |overwrite, check| Ok(Line::Make { size: 5, fill: Some(Fill::Pattern), file: "f", overwrite, check });
+        assert_eq!(of("5 to f check"), both(false, true));
+        assert_eq!(of("5 to f overwrite check"), both(true, true));
+        assert_eq!(of("5 to f check overwrite"), both(true, true));
         assert_eq!(of("5 random to f"), make(5, None, false));
         assert_eq!(of("5 random seed 42 to f"), make(5, Some(Fill::Random(42)), false));
         assert_eq!(of("check f"), Ok(Line::Check { file: "f", seed: None }));
         assert_eq!(of("check f seed 42"), Ok(Line::Check { file: "f", seed: Some(42) }));
-        assert_eq!(of("5 to to"), Ok(Line::Make { size: 5, fill: Some(Fill::Pattern), file: "to", overwrite: false }));
-        for s in ["", "5", "5 to", "5 f", "5 zero f", "5 seed 4 to f", "5 zero seed 4 to f", "5 to f now", "5 to f overwrite now", "check", "check f 42", "check f seed 4 now"] {
+        assert_eq!(of("5 to to"), Ok(Line::Make { size: 5, fill: Some(Fill::Pattern), file: "to", overwrite: false, check: false }));
+        for s in ["", "5", "5 to", "5 f", "5 zero f", "5 seed 4 to f", "5 zero seed 4 to f", "5 to f now", "5 to f overwrite now", "5 to f check check", "5 to f overwrite check overwrite", "5 check to f", "check 5 to f", "check", "check f 42", "check f seed 4 now"] {
             assert_eq!(of(s), Err(Wrong::Line), "{s}");
         }
         for s in ["5 random seed to f", "5 random seed x to f", "5 random seed -1 to f", "check f seed", "check f seed +4", "check f seed 18446744073709551616"] {

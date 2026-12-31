@@ -30,6 +30,9 @@ Found on the way and mended: an empty file's one block was never written, so `dr
 In QEMU (`osdev test generate`, 71 checks): 200 MiB made and good, replaced by 150 MiB, deleted; it took the 412,826 blocks it needs and every one came back. `osdev test fs-tear-large` cuts the power at every write of
 making, replacing, copying and deleting, in a build where every file is marked the way a large one is.
 
+On the ThinkPad X201's own disk: 4 GiB made in 140 s, 29.1 MiB/s; checked, every byte good, about 36 MiB/s; deleted, and 4128 MiB came back, which is the file and its checksums. 300 MiB replaced by 200 MiB
+and good. `drives check` after it all: 0 bad, nothing to repair.
+
 ## Done when
 
 A file of several GiB is made, checked, replaced and deleted on a real disk, and the free space afterwards is what it was before. Killing `fs` in the middle of the reserving and of the giving back leaves a

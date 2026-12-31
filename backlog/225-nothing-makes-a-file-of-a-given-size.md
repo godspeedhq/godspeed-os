@@ -1,6 +1,6 @@
 # 225. Nothing makes a file of a given size
 
-**Status: OPEN - built into the shell 2026-12-30 (`utilities/72_generate.md`), not run on hardware yet.** It becomes a package once the shell can hand a program one file ("Built in, or a package").
+**Status: OPEN - built into the shell 2026-12-30 (`utilities/72_generate.md`), and run on the ThinkPad X201 (`backlog/226` has the figures).** It becomes a package once the shell can hand a program one file ("Built in, or a package").
 
 To measure a disk or a network, or to test the edge of a size, somebody needs a file that is large, or exactly so many bytes. GodspeedOS cannot make one. `write` takes what is
 typed or piped, a pipe carries 16 KiB, and `copy` makes one file from one. So the file is made on another computer and downloaded, which needs a network to test a disk.
@@ -15,6 +15,7 @@ typed or piped, a pipe carries 16 KiB, and `copy` makes one file from one. So th
     generate 100MiB random seed 42 to test.bin
     generate 100MiB zero to test.bin
     generate 100MiB to test.bin overwrite
+    generate 100MiB to test.bin check
     generate check test.bin
     generate check test.bin seed 42
     generate help

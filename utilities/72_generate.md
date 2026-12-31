@@ -2,7 +2,7 @@
 
 **Status:** Built (`backlog/225`), verified in QEMU (`osdev test generate`). In no released image yet.
 
-    generate <size> [zero | random [seed <number>]] to <file> [overwrite]
+    generate <size> [zero | random [seed <number>]] to <file> [overwrite] [check]
     generate check <file> [seed <number>]
 
     gsh> generate 100MiB to /big.bin
@@ -21,6 +21,8 @@ For testing a disk, a network or the edge of a size. The figures above are an ex
   its place or changed is seen. `random` does not compress; the same seed gives the same file, and without a seed it says which it picked. It is not for secrets. With `zero` every
   zero is really written.
 - **A file that is there** is refused without `overwrite`. The disk needs room for the old one and the new.
+- **`check` at the end** reads the file back as soon as it is written, against exactly what was asked for: `generate 4GiB to /big.bin check`. A file that is not good is kept, to be
+  looked at, and the command fails.
 - **A bar** while it works, and `[q]`.
 
 ## `generate check`

@@ -14727,6 +14727,11 @@ pub fn run_generate(image_path: &Path, persist_path: &str, smp: u32) {
     check!(run!("generate check /s-1.bin", 30).contains("(1 bytes)"), "the file that was there is as it was");
     check!(!run!("dir /", 30).contains(" n.bin"), "and none of them left a file");
     check!(run!("generate 2000 to /s-1.bin overwrite", 30).contains("all written") && run!("generate check /s-1.bin", 30).contains("(2000 bytes)"), "`overwrite` replaces it");
+    let r = run!("generate 300000 random seed 9 to /c.bin check", 60);
+    check!(r.contains("all written") && r.contains("good /c.bin") && r.contains("random seed 9, every byte"), "`check` at the end reads it back, with the seed it was made with");
+    let r = run!("generate 0 zero to /c.bin check overwrite", 30);
+    check!(r.contains("(0 bytes), all written") && r.contains("good /c.bin"), "an empty one too, and `overwrite` beside it");
+    check!(!run!("generate 5 to /c.bin check", 30).contains("good"), "what was not made is not checked");
     check!(run!("cd /users/default", 10).contains("/users/default") && run!("generate 600 to here.bin", 30).contains("/users/default/here.bin"), "a name is in the folder one is in");
     check!(run!("cd /", 10).contains('/'), "back");
 
