@@ -360,7 +360,9 @@ pub fn requests(ctx: &ServiceContext, r: &mut Rows, which: &str) {
         let irq = if checked.contract.pci_irq { " and its interrupt" } else { "" };
         let said = match (checked.contract.device_kind, checked.contract.pci_class) {
             _ if !usb.is_empty() => write!(gives, "the USB device {}, through its USB host: started while it is attached", usb),
-            (Some((_, kind)), _) => write!(gives, "the board's {} device: its registers, as the kernel knows them for this board", kind),
+            // Both: which one it is given depends on the machine (`device_grant` in the supervisor), so both are said.
+            (Some((_, kind)), Some(c)) => write!(gives, "the PCI device of class {:06x}: its registers{}, or, on a board that has it built in, the board's {} device", c, irq, kind),
+            (Some((_, kind)), None) => write!(gives, "the board's {} device: its registers, as the kernel knows them for this board", kind),
             (None, None) => write!(gives, "the PCI device of class none named: its registers{}", irq),
             (None, Some(c)) if ids.is_empty() => write!(gives, "the PCI device of class {:06x}: its registers{}", c, irq),
             (None, Some(c)) => write!(gives, "the PCI device of class {:06x} with ID {}, and no other: its registers{}", c, ids, irq),

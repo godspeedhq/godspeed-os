@@ -578,12 +578,17 @@ gs handover method Handover::fn take_over<'b>(&mut self,_:&'b mut[u8;STATE_MAX])
 gs handover struct Handover<'c>
 gs handover struct Offer derive(Clone,Copy)
 gs handover struct TakeOver<'b>
+gs io field Bar.part:u64
+gs io field Bar.whole:u64
 gs io fn print(_:&ServiceContext,_:&str)
 gs io fn print_fmt(_:&ServiceContext,_:core::fmt::Arguments)
 gs io fn println(_:&ServiceContext,_:&str)
 gs io fn println_fmt(_:&ServiceContext,_:core::fmt::Arguments)
 gs io fn report(_:&ServiceContext,_:&str,_:crate::Error)
+gs io impl impl core::fmt::Display for Bar
 gs io mod keys
+gs io struct Bar
+gs io::keys const BRIGHTNESS_SIGNAL: u8
 gs io::keys const CTRL_ALT_DEL_SIGNAL: u8
 gs io::keys const MUTE_TOGGLE_SIGNAL: u8
 gs io::keys const NOTICE_SIGNAL: u8
@@ -591,6 +596,7 @@ gs io::keys const STATUS_SIGNAL: u8
 gs io::keys const TEXT_SIZE_SIGNAL: u8
 gs io::keys const VOLUME_DOWN_SIGNAL: u8
 gs io::keys const VOLUME_UP_SIGNAL: u8
+gs io::keys use godspeed_sdk::console_signal::BRIGHTNESS_SIGNAL
 gs io::keys use godspeed_sdk::console_signal::CTRL_ALT_DEL_SIGNAL
 gs io::keys use godspeed_sdk::console_signal::MUTE_TOGGLE_SIGNAL
 gs io::keys use godspeed_sdk::console_signal::NOTICE_SIGNAL

@@ -186,7 +186,7 @@ The values here are an example, on a ThinkPad X201 with its driver packages inst
 ```
 gsh> hardware status
 power
-  battery             100%, full
+  battery             100%, full          [####################]
   voltage             12.46 V
   charger             connected
 lid and cooling
@@ -198,17 +198,19 @@ temperature
   chipset             59.0 C
   processor           54 C
 in use
-  memory              24 MiB of 7953 MiB
-  disk                200 MiB of 447 GiB
+  memory              24 MiB of 7953 MiB  [--------------------]
+  disk                200 MiB of 447 GiB  [--------------------]
   network             up via the cable
-  sound               speaker, volume 80
+  sound               speaker, volume 80  [################----]
   running for         1 h 18 min
-  screen brightness   15 of 15
+  screen brightness   15 of 15            [####################]
 
 gsh> hardware status | where name=battery | select value
 100%, full
 ```
 
+- **A bar** (`gs::io::Bar`) stands beside a value that says how much and of how much. A fan's speed, a voltage and a temperature name no most, so they have none, and neither has a muted sound.
+  It is for the screen only: in a pipe or a file there are the values.
 - **Always there:** battery, voltage, charger, lid, fan, processor, chipset, and everything under `in use`. What nothing here can tell is `N/A`, which is an answer: a
   desktop has no lid.
 - **Memory, disk, network, sound and the time** the system knows itself: the kernel, `fs`, `nic-driver` and the audio driver are asked.

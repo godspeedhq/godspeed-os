@@ -139,10 +139,10 @@ pub fn print_fmt(ctx: &ServiceContext, args: core::fmt::Arguments) {
 /// ASCII, so no typed key produces one - and that the program reading the console acts on: Ctrl+Alt+Del
 /// (`CTRL_ALT_DEL_SIGNAL`, the shell reboots), and the audio shortcuts Ctrl+Alt+Up, Ctrl+Alt+Down and
 /// Ctrl+Alt+M (`docs/audio.md`); and a USB host's word that it just printed a device notice
-/// (`NOTICE_SIGNAL`, the shell redraws its prompt); and a laptop's key for how the machine is doing (`STATUS_SIGNAL`, the shell shows `hardware status`), or for the size of the text (`TEXT_SIZE_SIGNAL`). The drivers write them from the SDK's `hid` module; this
+/// (`NOTICE_SIGNAL`, the shell redraws its prompt); and a laptop's key for how the machine is doing (`STATUS_SIGNAL`, the shell shows `hardware status`), for the size of the text (`TEXT_SIZE_SIGNAL`), or for how bright the screen is (`BRIGHTNESS_SIGNAL`). The drivers write them from the SDK's `hid` module; this
 /// is the same definition, so the two ends cannot drift.
 pub mod keys {
-    pub use godspeed_sdk::console_signal::{CTRL_ALT_DEL_SIGNAL, MUTE_TOGGLE_SIGNAL, NOTICE_SIGNAL, STATUS_SIGNAL, TEXT_SIZE_SIGNAL, VOLUME_DOWN_SIGNAL, VOLUME_UP_SIGNAL};
+    pub use godspeed_sdk::console_signal::{BRIGHTNESS_SIGNAL, CTRL_ALT_DEL_SIGNAL, MUTE_TOGGLE_SIGNAL, NOTICE_SIGNAL, STATUS_SIGNAL, TEXT_SIZE_SIGNAL, VOLUME_DOWN_SIGNAL, VOLUME_UP_SIGNAL};
 }
 
 /// Report a failed operation in one line, in the house style: `<what>: <why>`.
@@ -154,4 +154,18 @@ pub mod keys {
 /// **Authority:** `log_write` - this writes to the SCREEN (and serial), not to the kernel log ring.
 pub fn report(ctx: &ServiceContext, what: &str, e: crate::Error) {
     println_fmt(ctx, format_args!("{}: {}", what, e.as_str()));
+}
+
+/// How far along something is, as twenty marks: `[###############-----]` for 15 of 20. One look for every setting that goes from least to most, so say
+/// the number beside it. The marks are whole ones: a little of a lot shows none.
+pub struct Bar { pub part: u64, pub whole: u64 }
+
+impl core::fmt::Display for Bar {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        const MARKS: u64 = 20;
+        let on = if self.whole == 0 { 0 } else { (self.part.min(self.whole) as u128 * MARKS as u128 / self.whole as u128) as u64 };
+        f.write_str("[")?;
+        for i in 0..MARKS { f.write_str(if i < on { "#" } else { "-" })?; }
+        f.write_str("]")
+    }
 }

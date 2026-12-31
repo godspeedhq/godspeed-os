@@ -4272,7 +4272,7 @@ fn run_driver_packages_test() {
         gsfs_add_file_in(persist, "users/default", f, &bytes);
     }
     // That one is full too.
-    for f in ["usb-thief-0.1.0.gsp", "kind-uas-0.1.0.gsp"] {
+    for f in ["usb-thief-0.1.0.gsp", "kind-uas-0.1.0.gsp", "kind-both-0.1.0.gsp"] {
         let path = format!("osdev/fixtures/{f}");
         let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
         gsfs_add_file_in(persist, "users", f, &bytes);

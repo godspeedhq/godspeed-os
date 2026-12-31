@@ -68,7 +68,7 @@ something else` when it disagrees.
 
 | Asked | Answer |
 |---|---|
-| `audio volume 60` | `volume 60 - verified` |
+| `audio volume 60` | `volume 60 - verified  [############--------]`; the bar on the screen only |
 | `audio volume 0` | `volume 0 - silent - verified` |
 | `audio volume 60` while off | ``volume 60 - kept; audio is off, so it is set at `audio on` `` |
 | `audio mute` | `muted - verified`; if already: `already muted` (nothing sent) |

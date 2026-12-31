@@ -1052,6 +1052,21 @@ pub fn run(image_path: &Path, smp: u32) {
             None => { println!("shell-test: FAIL - text size: nothing said it is {size}"); fail += 1; }
         }
     }
+    // A laptop's brightness key, on a machine where no driver knows how bright the screen is (backlog/fixed/250).
+    send(&mut write_half, &[0x87]);
+    match collect_until(&buf, &mut cursor, b"how bright the screen is", Duration::from_secs(20)) {
+        Some(_) => {
+            check!(true, "brightness key: with no driver to ask, it says so");
+            // The prompt comes back under it.
+            let _ = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(5));
+            // Again, with the Home that a laptop's key may send too: written over the line above, and not under it.
+            send(&mut write_half, b"\x1b[H\x87");
+            let again = collect_until(&buf, &mut cursor, b"how bright the screen is", Duration::from_secs(20)).unwrap_or_default();
+            check!(again.contains("\x1b[A\x1b[2K"), "brightness key: a second press writes over the first one's line");
+            let _ = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(5));
+        }
+        None => { println!("shell-test: FAIL - brightness key: nothing was said"); fail += 1; }
+    }
     send(&mut write_half, b"hardware banana\r");
     match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(15)) {
         Some(r) => check!(r.contains("no section or device 'banana'"), "hardware: an unknown name says so"),
@@ -1649,6 +1664,10 @@ pub fn run(image_path: &Path, smp: u32) {
     check!(["power", "lid and cooling", "temperature", "in use"].iter().all(|h| r.lines().any(|l| l.trim() == *h))
                && r.lines().filter(|l| l.trim_end().ends_with("  N/A")).count() >= 8,
            "hardware status: every part is shown, and N/A for what nothing here can tell");
+    check!(r.lines().any(|l| l.trim_start().starts_with("memory") && l.contains(" of ") && l.contains("  [") && l.trim_end().ends_with(']')),
+           "hardware status: memory has a bar beside it");
+    let r = say("hardware status | where name=memory | select value");
+    check!(r.contains(" of ") && !r.contains("[--"), "hardware status: in a pipe there is no bar");
     let r = say("assert ok hardware status");
     check!(r.contains("assert: ok"), "hardware status: N/A is an answer and not a failure");
     let r = say("hardware status | where name=battery | select value");
@@ -13402,6 +13421,12 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     let asked = collect_until(&buf, &mut cursor, b"[y/N]", Duration::from_secs(240)).unwrap_or_default();
     check!(asked.contains("Install all 2") && asked.contains("godspeed/kind-frames is for the PCI device of class 020000 with ID "),
            "a plan with a driver in it says which device the driver is for, before the one question");
+    let _ = run!(b"n\r", 60);
+    // One contract may name a card by its class and the same device built into a board: which it is given is the machine's to say, so both are said.
+    send(&mut write_half, b"godspeed install /users/kind-both-0.1.0.gsp\r");
+    let asked = collect_until(&buf, &mut cursor, b"[y/N]", Duration::from_secs(120)).unwrap_or_default();
+    check!(asked.contains("the PCI device of class 020000") && asked.contains("the board's nic device"),
+           "a driver that names a class and a board's device is asked about with both");
     let _ = run!(b"n\r", 60);
 
     // A DRIVER THAT NAMES ITS CHIP (backlog/fixed/127). The machine has two network cards and the e1000 is first, so by class

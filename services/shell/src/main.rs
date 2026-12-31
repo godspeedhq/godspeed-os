@@ -77,6 +77,7 @@ mod fields;
 mod fit;
 mod serial_lines;
 mod inflate;
+mod level;
 mod generate;
 mod pattern;
 mod serve;
@@ -502,6 +503,8 @@ pub struct ShellCtx {
     wifi_card: core::cell::Cell<Option<HwText<PACKAGE_NAME>>>,
     /// The audio request correlation tag (see `audio_ask`). Its own counter, as `wifi_tag` has.
     audio_tag: core::cell::Cell<u8>,
+    /// The driver that last said how bright the screen is (`brightness_notice`).
+    bright_from: core::cell::RefCell<Option<String8L>>,
     /// The job table: what `background` started, what `jobs` lists, what `foreground` attaches to.
     /// Owned here for the reason `pipe_stack_hwm` and `last_write_err` are - a module-level `static`
     /// is the anonymous singleton invariant 9 forbids.
@@ -751,6 +754,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         wifi_radio: core::cell::Cell::new(Radio::Board),
         wifi_card: core::cell::Cell::new(None),
         audio_tag: core::cell::Cell::new(0),
+        bright_from: core::cell::RefCell::new(None),
         jobs: core::cell::RefCell::new(JobTable::new()),
         typeahead: core::cell::RefCell::new(TypeAhead::new()),
         file_coming: core::cell::Cell::new(false),
@@ -946,8 +950,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         };
         // Any other key may have moved the screen (Tab lists completions below the prompt), so the next
         // shortcut writes a fresh notice rather than overwriting what is no longer the line above.
+        let had_notice = notice_above;
         if !matches!(b, gs::io::keys::VOLUME_UP_SIGNAL | gs::io::keys::VOLUME_DOWN_SIGNAL
-            | gs::io::keys::MUTE_TOGGLE_SIGNAL) {
+            | gs::io::keys::MUTE_TOGGLE_SIGNAL | gs::io::keys::BRIGHTNESS_SIGNAL) {
             notice_above = false;
         }
 
@@ -968,9 +973,10 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             // ONE notice line above the prompt, as read back, with the half-typed line put back under it;
             // a press while that notice is still the line above overwrites it, so holding the keys gives
             // one line that counts rather than twenty.
+            // A laptop's brightness keys are the same but for who acts: the firmware already has, so the shell only asks how bright it is.
             gs::io::keys::VOLUME_UP_SIGNAL | gs::io::keys::VOLUME_DOWN_SIGNAL
-                | gs::io::keys::MUTE_TOGGLE_SIGNAL => {
-                let notice = audio_shortcut(&ctx, b);
+                | gs::io::keys::MUTE_TOGGLE_SIGNAL | gs::io::keys::BRIGHTNESS_SIGNAL => {
+                let notice = if b == gs::io::keys::BRIGHTNESS_SIGNAL { brightness_notice(&ctx) } else { audio_shortcut(&ctx, b) };
                 if notice_above {
                     term::print(ctx, "\r\x1b[2K\x1b[A\x1b[2K");
                 } else {
@@ -1132,7 +1138,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                         }
                         nav = hist.len();
                     }
-                    Some(b'[') => handle_csi(&ctx, &mut line, &mut hist, &mut nav),
+                    // Such a key may come with a laptop's brightness key, whose line must stay the one line.
+                    Some(b'[') => if handle_csi(&ctx, &mut line, &mut hist, &mut nav) { notice_above = had_notice; },
                     Some(b'O') => {
                         // SS3 (F1-F4 = ESC O P/Q/R/S). F1 opens help; F2-F4 have no action.
                         if ctx.console_read() == b'P' {
@@ -1227,7 +1234,7 @@ fn read_escape_byte(ctx: &ShellCtx) -> Option<u8> {
 ///
 /// The `SCROLL_*` action bytes that used to sit here are gone with the code that sent them: the
 /// shell no longer drives the console's view, it opens `scrollback` and reads the ring as data.
-fn handle_csi(ctx: &ShellCtx, line: &mut Line, hist: &mut History, nav: &mut usize) {
+fn handle_csi(ctx: &ShellCtx, line: &mut Line, hist: &mut History, nav: &mut usize) -> bool {
     const CSI_MAX: usize = 8;
     let mut param: u16 = 0;
     let mut have_param = false;
@@ -1305,6 +1312,8 @@ fn handle_csi(ctx: &ShellCtx, line: &mut Line, hist: &mut History, nav: &mut usi
             (false, false) => ctx.log_fmt(format_args!("shell: key sequence ESC[ with final byte {:#04x} not recognised", f)),
         },
     }
+    // Home, End, Left and Right move within the line, and nothing on the screen moves with them.
+    matches!(final_byte, b'C' | b'D' | b'H' | b'F') || final_byte == b'~' && matches!(param, 1 | 4 | 7 | 8)
 }
 
 /// Tab completion. Splits the line into pipe SEGMENTS (`a | b | c`) and completes the current token
@@ -8759,11 +8768,19 @@ fn about_sbom(ctx: &ShellCtx, name: &str, out: &mut Out) -> Result<(), ShellErro
 fn hardware_status(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
     let mut failed = false;
     let Some(t) = build_hardware_status_table(ctx, &mut failed) else { return Err(ShellError::Unknown) };
+    let cell = |r: usize, c: usize| core::str::from_utf8(t.cell_bytes(r, c)).unwrap_or("");
+    // A bar beside what goes from least to most, all in one column, and on the screen only.
+    let bar = |r: usize| if matches!(out, Out::Console) { level::level(cell(r, 2)) } else { None };
+    let mut bars = [None; REC_MAX_ROWS];
+    for (r, b) in bars.iter_mut().enumerate().take(t.nrows()) { *b = bar(r); }
+    let wide = (0..t.nrows()).filter(|&r| bars[r].is_some()).map(|r| cell(r, 2).len()).max().unwrap_or(0);
     let mut part = "";
     for r in 0..t.nrows() {
-        let cell = |c: usize| core::str::from_utf8(t.cell_bytes(r, c)).unwrap_or("");
-        if cell(0) != part { part = cell(0); out.line(ctx, part); }
-        out.line_fmt(ctx, format_args!("  {:<18}  {}", cell(1), cell(2)));
+        if cell(r, 0) != part { part = cell(r, 0); out.line(ctx, part); }
+        match bars[r] {
+            Some((part, whole)) => out.line_fmt(ctx, format_args!("  {:<18}  {:<wide$}  {}", cell(r, 1), cell(r, 2), gs::io::Bar { part, whole })),
+            None => out.line_fmt(ctx, format_args!("  {:<18}  {}", cell(r, 1), cell(r, 2))),
+        }
     }
     if failed { Err(ShellError::Unknown) } else { Ok(()) }
 }
@@ -8855,42 +8872,79 @@ fn in_use_rows(ctx: &ShellCtx, t: &mut Table, part: Value, failed: &mut bool) {
 /// One driver's answer to `hardware status`, and who gave it.
 struct Told { from: String8L, facts: gs::driver::machine::Facts }
 
+/// The most drivers that are asked how the machine is doing.
+const TELLERS: usize = 4;
+
+/// Which installed drivers say that they can tell how the machine is doing. One that cannot be asked is said, and sets `failed`, where
+/// that is given.
+#[inline(never)]
+fn who_tells(ctx: &ShellCtx, mut failed: Option<&mut bool>) -> Option<[Option<String8L>; TELLERS]> {
+    use godspeed_supcmd::supcmd;
+    let mut names: [Option<String8L>; TELLERS] = [const { None }; TELLERS];
+    let Some(reply) = hw_ask(ctx, "supervisor", &[supcmd::MARKER, supcmd::INSTALLED]) else {
+        if failed.is_some() { term::println(ctx, "hardware: the supervisor did not say which drivers to ask"); }
+        return None;
+    };
+    let b = reply.payload_bytes();
+    let (mut i, mut n) = (2usize, 0usize);
+    for _ in 0..b.get(1).copied().unwrap_or(0) {
+        let Some(l) = b.get(i).map(|&l| l as usize) else { break };
+        let (Some(name), Some(&state)) = (b.get(i + 1..i + 1 + l), b.get(i + 1 + l)) else { break };
+        i += 2 + l;
+        if state & supcmd::TELLS == 0 { continue; }
+        let shown = core::str::from_utf8(name).unwrap_or("");
+        if state & supcmd::STATE != 1 {
+            let Some(failed) = failed.as_deref_mut() else { continue };
+            *failed = true;
+            term::println_fmt(ctx, format_args!("hardware: {} is installed and not running", shown));
+        } else if n == TELLERS {
+            let Some(failed) = failed.as_deref_mut() else { continue };
+            *failed = true;
+            term::println_fmt(ctx, format_args!("hardware: {} was not asked - {} drivers are asked at most", shown, TELLERS));
+        } else {
+            let mut s = String8L::new();
+            s.set(name);
+            names[n] = Some(s);
+            n += 1;
+        }
+    }
+    Some(names)
+}
+
+/// What one driver says of the screen's brightness, as it is now. `None` for one that says nothing of it, or does not answer.
+#[inline(never)]
+fn brightness_of(ctx: &ShellCtx, who: &str) -> Option<HwText<32>> {
+    use gs::driver::machine::{Facts, QUESTION};
+    let facts = Facts::read(hw_ask(ctx, who, QUESTION)?.payload_bytes()).ok()?;
+    let value = facts.each().find(|(_, name, _)| *name == "screen brightness").map(|(_, _, value)| HwText::of(format_args!("{}", value)));
+    value
+}
+
+/// The line for a laptop's brightness key: how bright the screen is, read now and never taken from the key, with its bar. The driver that told it last
+/// is asked first, and alone: a held key asks many times, and another driver may take half a second. One that does not answer is not named here, where
+/// its line would push this one down the screen; `hardware status` names it.
+#[inline(never)]
+fn brightness_notice(ctx: &ShellCtx) -> HwText<64> {
+    let line = |value: HwText<32>| match level::level(value.as_str()) {
+        Some((part, whole)) => HwText::of(format_args!("brightness {}  {}", value.as_str(), gs::io::Bar { part, whole })),
+        None => HwText::of(format_args!("brightness {}", value.as_str())),
+    };
+    if let Some(value) = ctx.bright_from.borrow().as_ref().and_then(|who| brightness_of(ctx, core::str::from_utf8(who.as_bytes()).ok()?)) { return line(value); }
+    for who in who_tells(ctx, None).into_iter().flatten().flatten() {
+        let Some(value) = core::str::from_utf8(who.as_bytes()).ok().and_then(|w| brightness_of(ctx, w)) else { continue };
+        *ctx.bright_from.borrow_mut() = Some(who);
+        return line(value);
+    }
+    HwText::of(format_args!("brightness: no driver here says how bright the screen is"))
+}
+
 /// `hardware status` as a table: `part`, `name`, `value`, `from`. Which drivers to ask is the supervisor's to say: those whose
 /// contract declares `machine_facts`. A driver that cannot tell is said on the console and never in the table, and sets `failed`.
 /// `N/A` is for what no driver told.
 #[inline(never)]
 fn build_hardware_status_table(ctx: &ShellCtx, failed: &mut bool) -> Option<Table> {
-    use godspeed_supcmd::supcmd;
-    const ASKED: usize = 4;
-    let mut told: [Option<Told>; ASKED] = [const { None }; ASKED];
-    let mut names: [Option<String8L>; ASKED] = [const { None }; ASKED];
-    {
-        let Some(reply) = hw_ask(ctx, "supervisor", &[supcmd::MARKER, supcmd::INSTALLED]) else {
-            term::println(ctx, "hardware: the supervisor did not say which drivers to ask");
-            return None;
-        };
-        let b = reply.payload_bytes();
-        let (mut i, mut n) = (2usize, 0usize);
-        for _ in 0..b.get(1).copied().unwrap_or(0) {
-            let Some(l) = b.get(i).map(|&l| l as usize) else { break };
-            let (Some(name), Some(&state)) = (b.get(i + 1..i + 1 + l), b.get(i + 1 + l)) else { break };
-            i += 2 + l;
-            if state & supcmd::TELLS == 0 { continue; }
-            let shown = core::str::from_utf8(name).unwrap_or("");
-            if state & supcmd::STATE != 1 {
-                *failed = true;
-                term::println_fmt(ctx, format_args!("hardware: {} is installed and not running", shown));
-            } else if n == ASKED {
-                *failed = true;
-                term::println_fmt(ctx, format_args!("hardware: {} was not asked - {} drivers are asked at most", shown, ASKED));
-            } else {
-                let mut s = String8L::new();
-                s.set(name);
-                names[n] = Some(s);
-                n += 1;
-            }
-        }
-    }
+    let names = who_tells(ctx, Some(failed))?;
+    let mut told: [Option<Told>; TELLERS] = [const { None }; TELLERS];
     for (to, name) in told.iter_mut().zip(names) {
         let Some(from) = name else { break };
         *to = machine_ask(ctx, from, failed);
@@ -12630,15 +12684,6 @@ fn audio_shortcut(ctx: &ShellCtx, sig: u8) -> HwText<64> {
     }
     let v = q[1];
     let now_muted = if sig == gs::io::keys::MUTE_TOGGLE_SIGNAL { !muted } else { muted };
-    let bar = |v: u8| -> HwText<24> {
-        let mut t = HwText::<24>::EMPTY;
-        let _ = core::fmt::Write::write_str(&mut t, "[");
-        for i in 0..20u8 {
-            let _ = core::fmt::Write::write_str(&mut t, if i < v / 5 { "#" } else { "-" });
-        }
-        let _ = core::fmt::Write::write_str(&mut t, "]");
-        t
-    };
     if q[2] == CONTRADICTED {
         HwText::of(format_args!("audio: the codec reads back something else - the serial log says what"))
     } else if now_muted {
@@ -12646,7 +12691,7 @@ fn audio_shortcut(ctx: &ShellCtx, sig: u8) -> HwText<64> {
     } else if v == 0 {
         HwText::of(format_args!("volume 0 - silent"))
     } else {
-        HwText::of(format_args!("volume {}  {}", v, bar(v).as_str()))
+        HwText::of(format_args!("volume {}  {}", v, gs::io::Bar { part: v as u64, whole: 100 }))
     }
 }
 
@@ -12683,7 +12728,10 @@ fn audio_volume(ctx: &ShellCtx, out: &mut Out, v: u8) -> Result<(), ShellError> 
     } else if p[1] == 0 {
         out.line_fmt(ctx, format_args!("volume 0 - silent {}", audio_verdict(p[2])));
     } else {
-        out.line_fmt(ctx, format_args!("volume {} {}", p[1], audio_verdict(p[2])));
+        let (v, verdict) = (p[1], audio_verdict(p[2]));
+        // The bar is for the screen; what is piped or kept is the words.
+        if matches!(out, Out::Console) { out.line_fmt(ctx, format_args!("volume {} {}  {}", v, verdict, gs::io::Bar { part: v as u64, whole: 100 })); }
+        else { out.line_fmt(ctx, format_args!("volume {} {}", v, verdict)); }
     }
     if p[2] == CONTRADICTED { Err(ShellError::Unknown) } else { Ok(()) }
 }
