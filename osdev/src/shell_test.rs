@@ -11241,8 +11241,21 @@ pub fn run_fs_tear(tapped_image: &Path, plain_image: &Path, persist_path: &str, 
                 check!(false, format!("[{}] k={k}: could not build the torn image", case.name));
                 continue;
             }
-            let (o, w, _) = boot(&img, &[case.probe], case.probe_secs, false);       // REPLAY: no tap, no splicing
-            let out = o.first().cloned().unwrap_or_default();
+            // REPLAY: no tap. A boot's own log can still cut the answer in two, so a boot that gave none is KEPT, said, and the
+            // same cut built and asked again. An answer outside the permitted set is never asked again.
+            const ASKED: u32 = 3;
+            let (mut out, mut w);
+            let mut asked = 0;
+            loop {
+                let (o, serial, _) = boot(&img, &[case.probe], case.probe_secs, false);
+                (out, w) = (o.first().cloned().unwrap_or_default(), serial);
+                asked += 1;
+                if asked == ASKED || case.answered.iter().any(|m| out.contains(m)) { break; }
+                let log = format!("build/tests/fs_tear_{}_k{}_unanswered{}.log", case.name, k, asked);
+                let _ = std::fs::write(&log, &w);
+                println!("fs-tear: [{}] k={k}: no answer to `{}` that can be read (serial: {log}) - the same cut again", case.name, case.probe);
+                if apply_writes_prefix(&base, &writes, k, &img).is_err() { break; }
+            }
             let mounted = w.contains("fs: mounted GSFS0008") || w.contains("storage recovered");
             if w.contains("journal recovered") {
                 replayed += 1;
@@ -11255,7 +11268,7 @@ pub fn run_fs_tear(tapped_image: &Path, plain_image: &Path, persist_path: &str, 
             // teaches a reader to discount red.
             if !case.answered.iter().any(|m| out.contains(m)) {
                 check!(false, format!(
-                    "[{}] k={k}: the probe `{}` DID NOT ANSWER within {}s - this is a TIMEOUT, not a \
+                    "[{}] k={k}: the probe `{}` DID NOT ANSWER within {}s, in {asked} boots - not a \
                      verdict on the filesystem. Image kept at {img}",
                     case.name, case.probe, case.probe_secs));
                 continue;
