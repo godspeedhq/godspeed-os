@@ -937,6 +937,7 @@ pub mod kind {
     pub const KEYBOARD_CONTROLLER: u32 = 10;
     pub const EMBEDDED_CONTROLLER: u32 = 11;
     pub const SECURITY_CHIP: u32 = 12;
+    pub const KEY_MEMORY: u32 = 13;
 }
 
 /// What the arch layer answers to one access to a device reached through I/O ports (`DevicePort`, syscall 59).
@@ -993,7 +994,7 @@ fn hw_class_of(class: u32) -> HwClass {
         kind::AUDIO_PWM => HwClass::AudioPwm { clock_hz: 0 },
         kind::WIFI_SDIO => HwClass::WifiSdio,
         kind::SECURITY_CHIP => HwClass::SecurityChip,
-        kind @ (kind::KEYBOARD_CONTROLLER | kind::EMBEDDED_CONTROLLER) => HwClass::Ports { kind },
+        kind @ (kind::KEYBOARD_CONTROLLER | kind::EMBEDDED_CONTROLLER | kind::KEY_MEMORY) => HwClass::Ports { kind },
         _ => HwClass::None,
     }
 }

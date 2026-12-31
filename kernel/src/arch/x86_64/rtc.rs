@@ -38,7 +38,7 @@ pub fn boot_datetime() -> u64 {
 /// Read one CMOS register.
 fn cmos_read(reg: u8) -> u8 {
     // SAFETY: 0x70/0x71 are the standard CMOS index/data ports. Writing a register
-    // number (0x00..0x3F, bit 7 clear) to 0x70 selects it; reading 0x71 returns its
+    // number (0x00..0x7F, bit 7 clear) to 0x70 selects it; reading 0x71 returns its
     // value. Pure port I/O with no memory effects. The two asm blocks are not `pure`,
     // so the compiler preserves their order (index write before data read).
     unsafe {
@@ -57,6 +57,12 @@ fn cmos_read(reg: u8) -> u8 {
         );
         val
     }
+}
+
+/// One byte of the memory behind the clock, read as a whole clock read is: alone at the two ports, and not to be preempted there.
+pub fn memory_byte(at: u8) -> u8 {
+    let _cmos = CMOS.lock_irq();
+    cmos_read(at)
 }
 
 /// Status register A bit 7: an RTC update is in progress (values are changing).

@@ -1610,17 +1610,19 @@ pub fn run(image_path: &Path, smp: u32) {
     check!(r.contains("GPL-2.0-only") && r.contains("Copyright (C)"), "about sbom <name>: its licence and its notice");
     let r = say("about sbom nothere");
     check!(r.contains("no component 'nothere'"), "about sbom <name>: an unknown name is refused");
-    // about machine: a machine with no driver that knows anything says N/A, and that is an answer.
-    let r = say("about machine");
-    check!(["power", "lid and cooling", "temperature"].iter().all(|h| r.lines().any(|l| l.trim() == *h))
-               && r.lines().filter(|l| l.trim_end().ends_with("  N/A")).count() == 7,
-           "about machine: every part is shown, and N/A for what nothing here can tell");
-    let r = say("assert ok about machine");
-    check!(r.contains("assert: ok"), "about machine: N/A is an answer and not a failure");
-    let r = say("about machine | where name=battery | select value");
-    check!(r.lines().any(|l| l.trim() == "N/A"), "about machine: in a pipe, a row for each");
+    // hardware status: a machine with no driver that knows anything says N/A, and that is an answer.
+    let r = say("hardware status");
+    check!(["power", "lid and cooling", "temperature", "in use"].iter().all(|h| r.lines().any(|l| l.trim() == *h))
+               && r.lines().filter(|l| l.trim_end().ends_with("  N/A")).count() >= 8,
+           "hardware status: every part is shown, and N/A for what nothing here can tell");
+    let r = say("assert ok hardware status");
+    check!(r.contains("assert: ok"), "hardware status: N/A is an answer and not a failure");
+    let r = say("hardware status | where name=battery | select value");
+    check!(r.lines().any(|l| l.trim() == "N/A"), "hardware status: in a pipe, a row for each");
+    let r = say("hardware status | where from=kernel | select name");
+    check!(["memory", "running for"].iter().all(|n| r.lines().any(|l| l.trim() == *n)), "hardware status: the system tells what is in use itself");
     let r = say("about nonsense");
-    check!(r.contains("takes `machine`, `sbom` or nothing"), "about: an unknown word is refused");
+    check!(r.contains("takes `sbom` or nothing"), "about: an unknown word is refused");
 
     send(&mut write_half, b"mem\r");
     match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(5)) {

@@ -118,7 +118,7 @@ pub struct Contract {
     pub usb: Option<(u16, u16)>,
     /// `handover`: it can hand its state to a newer version of itself and end (`gs::handover`).
     pub handover: bool,
-    /// `machine_facts`: it answers what it knows of the machine (`gs::driver::machine`), so `about machine` asks it.
+    /// `machine_facts`: it answers what it knows of the machine (`gs::driver::machine`), so `hardware status` asks it.
     pub machine_facts: bool,
     /// `net_frames`: it answers for a network card (`gs::driver::net`), so the system's `nic-driver` stands in front of it.
     pub net_frames: bool,
@@ -211,14 +211,14 @@ fn device_kind(name: &str) -> Option<(u32, &'static str)> {
         ("nic", hwclass::NIC), ("xhci", hwclass::XHCI), ("ehci", hwclass::EHCI), ("dwc2", hwclass::DWC2),
         ("framebuffer", hwclass::FRAMEBUFFER), ("audio_pwm", hwclass::AUDIO_PWM), ("wifi_sdio", hwclass::WIFI_SDIO),
         ("keyboard_controller", hwclass::KEYBOARD_CONTROLLER), ("embedded_controller", hwclass::EMBEDDED_CONTROLLER),
-        ("security_chip", hwclass::SECURITY_CHIP),
+        ("security_chip", hwclass::SECURITY_CHIP), ("key_memory", hwclass::KEY_MEMORY),
     ];
     KINDS.iter().find(|(n, _)| *n == name).map(|&(n, k)| (k, n))
 }
 
 /// The schema's name for the kernel's device kind `k` ([`device_kind`] backwards), for a line a person reads.
 pub fn device_kind_name(k: u32) -> Option<&'static str> {
-    ["nic", "xhci", "ehci", "dwc2", "framebuffer", "audio_pwm", "wifi_sdio", "keyboard_controller", "embedded_controller", "security_chip"].into_iter()
+    ["nic", "xhci", "ehci", "dwc2", "framebuffer", "audio_pwm", "wifi_sdio", "keyboard_controller", "embedded_controller", "security_chip", "key_memory"].into_iter()
         .find(|n| device_kind(n).is_some_and(|(kk, _)| kk == k))
 }
 
@@ -555,7 +555,8 @@ pub fn package(ctx: &ServiceContext, publisher: &str, name: &str, version: &str,
     // It is its driver's ONLY device. A contract may name a kind beside a PCI class, and a PC is then given the CLASS: one
     // that named both would be given a card and still be let type.
     let on_no_bus = requested.device_kind.filter(|(k, _)| matches!(*k, godspeed_supcmd::hwclass::KEYBOARD_CONTROLLER
-        | godspeed_supcmd::hwclass::EMBEDDED_CONTROLLER | godspeed_supcmd::hwclass::SECURITY_CHIP));
+        | godspeed_supcmd::hwclass::EMBEDDED_CONTROLLER | godspeed_supcmd::hwclass::SECURITY_CHIP
+        | godspeed_supcmd::hwclass::KEY_MEMORY));
     if let (Some((_, name)), Some(_)) = (on_no_bus, requested.pci_class) {
         return Err(text(format_args!("its contract names the device kind {} and a PCI class - that device is on no bus, and a driver drives one device", name)));
     }

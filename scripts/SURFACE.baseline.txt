@@ -120,6 +120,7 @@ contract value $.capabilities.hw_device "dwc2"
 contract value $.capabilities.hw_device "ehci"
 contract value $.capabilities.hw_device "embedded_controller"
 contract value $.capabilities.hw_device "framebuffer"
+contract value $.capabilities.hw_device "key_memory"
 contract value $.capabilities.hw_device "keyboard_controller"
 contract value $.capabilities.hw_device "nic"
 contract value $.capabilities.hw_device "security_chip"
@@ -382,6 +383,7 @@ gs driver::machine struct Why
 gs driver::machine variant Part::Cooling
 gs driver::machine variant Part::Power
 gs driver::machine variant Part::Temperature
+gs driver::machine variant Part::Use
 gs driver::net const BATCH: u8
 gs driver::net const BATCH_FRAMES: usize
 gs driver::net const FRAME_MAX: usize
@@ -1060,6 +1062,10 @@ record services/shell/src/main.rs:build_find_table name
 record services/shell/src/main.rs:build_find_table path
 record services/shell/src/main.rs:build_find_table size
 record services/shell/src/main.rs:build_find_table type
+record services/shell/src/main.rs:build_hardware_status_table from
+record services/shell/src/main.rs:build_hardware_status_table name
+record services/shell/src/main.rs:build_hardware_status_table part
+record services/shell/src/main.rs:build_hardware_status_table value
 record services/shell/src/main.rs:build_hardware_table detail
 record services/shell/src/main.rs:build_hardware_table device
 record services/shell/src/main.rs:build_hardware_table driver
@@ -1097,10 +1103,6 @@ record services/shell/src/main.rs:build_jobs_table percent
 record services/shell/src/main.rs:build_jobs_table src
 record services/shell/src/main.rs:build_jobs_table state
 record services/shell/src/main.rs:build_jobs_table total
-record services/shell/src/main.rs:build_machine_table from
-record services/shell/src/main.rs:build_machine_table name
-record services/shell/src/main.rs:build_machine_table part
-record services/shell/src/main.rs:build_machine_table value
 record services/shell/src/main.rs:build_net_list_table in_use
 record services/shell/src/main.rs:build_net_list_table link
 record services/shell/src/main.rs:build_net_list_table network
@@ -1264,7 +1266,6 @@ util name whatis
 util name where
 util name wifi
 util name write
-util sub about machine
 util sub about sbom
 util sub ask evidence
 util sub assert fails
@@ -1343,6 +1344,7 @@ util sub hardware pci
 util sub hardware problems
 util sub hardware report
 util sub hardware soc
+util sub hardware status
 util sub hardware tree
 util sub hardware usb
 util sub hardware why

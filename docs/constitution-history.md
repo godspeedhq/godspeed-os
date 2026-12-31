@@ -1162,6 +1162,12 @@ rule in the same change, with its date added to that section's History line.
 > contract names the kind, uncached, with no arena and no interrupt. It is the first fixed device on x86. Facts only: what a command is, and which one is harmless, is the driver's
 > and the operator's who installs it. No system call and no privilege.
 
+> **Amendment 2026-12-31 (backlog/230): the `key_memory` device kind.** Three keys of a ThinkPad X201 (ThinkVantage, Fn+Space, Fn+F7) reach neither the keyboard controller nor, as far as was
+> seen, the embedded controller. The firmware flips a bit for each in the clock's battery-backed memory, and only ring 0 can read that. `DevicePort` serves it as a third device: the driver's command
+> chooses one of five bytes, its read gives that byte, every other byte is refused, and there is no write. No syscall and no privilege is added. It is a kind of its own and not part of
+> `embedded_controller`, so that neither driver is given the other's device. It exists only on the model the bytes were seen on, by the maker and model in the firmware's tables, because another
+> machine may keep anything at those addresses. The kernel does not know what a bit means or that it is a key: it knows which bytes may be read, and where.
+
 ## 13.2 Placement Field (Strict)
 
 > **Amendment 2026-12-14 (backlog/fixed/01): a contract says whether its core is REQUIRED or PREFERRED, and the code

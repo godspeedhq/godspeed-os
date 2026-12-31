@@ -9,6 +9,8 @@ name. So that package could be installed only where a ThinkPad's drivers were, a
 
 ## What it is now
 
+(The command was `about machine` until `backlog/fixed/243`. It is `hardware status` now, and the excerpt below says so.)
+
 `about machine` is part of the shell, on every machine (`utilities/5_about.md`).
 
 - **It knows no driver by name.** A driver's contract says `machine_facts = true`, which asks for nothing. The supervisor tells the shell which installed
@@ -25,7 +27,7 @@ The separate package is gone. `godspeed check` refuses a driver that says it kno
 On the X201, with both drivers moved to it:
 
 ```
-gsh> about machine
+gsh> hardware status
 power
   battery             100%, full
   voltage             12.49 V

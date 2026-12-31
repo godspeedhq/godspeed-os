@@ -61,7 +61,7 @@ FILES = [
     # `ask`'s vocabulary and every truthfulness rule: what a question is read as, and what each answer
     # must and must not say for fixtures of source replies (docs/ask-design.md 8).
     "services/ask/src/know.rs",
-    # What a driver tells `about machine`: said, sent, and read back or refused (backlog/178).
+    # What a driver tells `hardware status`: said, sent, and read back or refused (backlog/178).
     "stdlib/rust/src/driver/machine.rs",
     "stdlib/rust/src/driver/net.rs",
     "services/godspeed-pm/src/config.rs",

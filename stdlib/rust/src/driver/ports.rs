@@ -10,13 +10,16 @@
 //!
 //! # What it is, and is not
 //!
-//! The one device the contract names (`hw_device = "keyboard_controller"` or `"embedded_controller"`) and the operator approved. No port is named here
+//! The one device the contract names (`hw_device = "keyboard_controller"`, `"embedded_controller"` or `"key_memory"`) and the operator approved. No port is named here
 //! or anywhere above the kernel. [`ports`] answers `None` where none was granted, and a driver says so and parks.
 //!
 //! **A command can be refused.** The kernel sends only commands that stay within the device: a PC's keyboard controller has
 //! one that resets the whole machine, and driving a keyboard is not the power to reboot. An embedded controller may be asked for a
 //! register and not told to change one, because its registers hold the fan. [`Ports::command`] answers `false`
 //! and nothing was sent.
+//!
+//! **`key_memory` is five bytes and not a chip.** [`Ports::command`] chooses one of them by its address (0x65, 0x66, 0x67, 0x6C or 0x6E), and
+//! [`Ports::read`] reads it, once one is chosen. The status is always 0, and there is no write. A ThinkPad's firmware marks some of its keys there.
 //!
 //! What a byte MEANS, when to read it and how long to wait are the device's, and stay in its driver.
 //!

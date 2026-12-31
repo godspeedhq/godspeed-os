@@ -11,7 +11,8 @@
 //!
 //! A DEVICE HERE IS ITS FACTS: its two ports, whether it is there, and the commands that stay within it.
 
-use super::{acpi, inb, interrupts, ioapic, outb, pci};
+use super::{acpi, inb, interrupts, ioapic, outb, pci, rtc};
+use core::sync::atomic::{AtomicU8, Ordering};
 use crate::task::{kind, PortAnswer};
 
 /// The PC keyboard controller (Intel's 8042, or what behaves as one): data, and status when read or command when written.
@@ -41,6 +42,30 @@ const fn embedded_command_allowed(cmd: u8) -> bool {
     cmd == 0x80
 }
 
+/// The clock's battery-backed memory, where a ThinkPad's firmware notes some of its own keys. Linux's ThinkPad driver reads these five
+/// (its numbers are 14 lower: its helper adds the clock's own registers). Another machine may keep anything here, so they are read on
+/// the model they were seen on and nowhere else, and never written.
+const fn key_byte(at: u8) -> bool { matches!(at, 0x65 | 0x66 | 0x67 | 0x6C | 0x6E) }
+fn keeps_keys() -> bool { matches!(acpi::maker_and_model(), Some((b"LENOVO", b"TP-6Q   "))) }
+/// The byte a read is of, or 0 while none was chosen. Only `key_memory` writes it, and only one of the five goes in.
+static KEY_BYTE: AtomicU8 = AtomicU8::new(0);
+
+/// One access to those bytes. The clock's two ports hold the time and the machine's settings too, so a driver never names a port: its
+/// command is the byte it wants, any but the five is refused, and its read is of that byte. There is no write.
+fn key_memory(op: u64, val: u8) -> PortAnswer {
+    match op {
+        3 if key_byte(val) => { KEY_BYTE.store(val, Ordering::Relaxed); PortAnswer::Value(0) }
+        2 | 3 => PortAnswer::Refused,
+        1 => match KEY_BYTE.load(Ordering::Relaxed) {
+            0 => PortAnswer::Unanswered,
+            at => PortAnswer::Value(rtc::memory_byte(at)),
+        },
+        // There is no status. 0 says that the device is granted and here, which is what a driver asks it for first.
+        0 => PortAnswer::Value(0),
+        _ => PortAnswer::Unanswered,
+    }
+}
+
 /// The device of `kind`: its data port, its status and command port, and the commands that stay within it.
 fn device(kind: u32) -> Option<(u16, u16, fn(u8) -> bool)> {
     match kind {
@@ -54,6 +79,7 @@ fn device(kind: u32) -> Option<(u16, u16, fn(u8) -> bool)> {
 /// ones. For the keyboard controller the firmware's comes first. The embedded controller is described in the firmware's bytecode, which
 /// this kernel does not interpret, so there the hardware alone answers.
 pub fn present(kind: u32) -> bool {
+    if kind == kind::KEY_MEMORY { return keeps_keys(); }
     let Some((_, status, _)) = device(kind) else { return false };
     if kind == kind::KEYBOARD_CONTROLLER && !acpi::has_8042() { return false; }
     // SAFETY: reading the status port changes nothing, whatever is behind it.
@@ -62,6 +88,7 @@ pub fn present(kind: u32) -> bool {
 
 /// One access to the device of `kind`. The caller (`handle_device_port`) has checked that the task holds the grant.
 pub fn access(kind: u32, op: u64, val: u8) -> PortAnswer {
+    if kind == kind::KEY_MEMORY { return key_memory(op, val); }
     let Some((data, status, allowed)) = device(kind) else { return PortAnswer::Unanswered };
     if op == 3 && !allowed(val) { return PortAnswer::Refused; }
     // SAFETY: the two ports are the device's own. Only the task granted the device gets here, a spawn
@@ -105,4 +132,8 @@ const _: () = {
     // And the embedded controller is only read.
     let mut c = 0u16;
     while c <= 0xFF { assert!(embedded_command_allowed(c as u8) == (c == 0x80)); c += 1; }
+    // The clock's own registers and the firmware's settings (below 0x40) are never among the key bytes, and there are five.
+    let (mut c, mut n) = (0u16, 0);
+    while c <= 0xFF { if key_byte(c as u8) { assert!(c >= 0x40 && c < 0x80); n += 1; } c += 1; }
+    assert!(n == 5);
 };

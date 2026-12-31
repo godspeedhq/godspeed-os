@@ -142,3 +142,16 @@
 + record services/shell/src/main.rs:build_random_table source
 + record services/shell/src/main.rs:build_random_table state
 + util sub random status
+
+## 2026-12-31: about machine is now hardware status (backlog/fixed/243); not at v1, no second name
+- record services/shell/src/main.rs:build_machine_table from
+- record services/shell/src/main.rs:build_machine_table name
+- record services/shell/src/main.rs:build_machine_table part
+- record services/shell/src/main.rs:build_machine_table value
+- util sub about machine
++ gs driver::machine variant Part::Use
++ record services/shell/src/main.rs:build_hardware_status_table from
++ record services/shell/src/main.rs:build_hardware_status_table name
++ record services/shell/src/main.rs:build_hardware_status_table part
++ record services/shell/src/main.rs:build_hardware_status_table value
++ util sub hardware status

@@ -70,6 +70,9 @@ pub mod hwclass {
     /// A PC's security chip (a TPM), at registers its specification fixes. Its driver is given that window and nothing else
     /// (`docs/random-numbers.md`).
     pub const SECURITY_CHIP: u32 = 12;
+    /// Five bytes of the memory behind a ThinkPad's clock, where its firmware marks some of its own keys. Read only, through `DevicePort`,
+    /// and there only on a model the kernel knows to keep them (`docs/embedded-controller.md`).
+    pub const KEY_MEMORY: u32 = 13;
 
     /// Bit 31: the value is a PCI CLASS CODE, not one of the named kinds above.
     pub const PCI:         u32 = 1 << 31;
@@ -205,7 +208,7 @@ pub mod supcmd {
     pub const UNINSTALL: u8 = b'O';
     /// Which packages has this supervisor started from the disk? Read only: `[MARKER, INSTALLED]`, answered with
     /// `[OK, count, (len, name, state)*]`. `godspeed list installed`. The state is 0 not running, 1 running, 2 a utility or
-    /// 3 an app, with `TELLS` added for one that answers `about machine`.
+    /// 3 an app, with `TELLS` added for one that answers `hardware status`.
     pub const INSTALLED: u8 = b'L';
     /// The most packages installed at once, for everything that keeps a list of them: the supervisor, the package manager and the shell.
     /// A laptop has a driver of its own for a dozen parts.

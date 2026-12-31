@@ -22,7 +22,7 @@ from the firmware as it starts, and none after. One start of each is not proof, 
 ## Heard again, 2026-12-31
 
 On an image without the probe, half an hour after its start, soon after 60 rounds of `chaos max-carnage all-services`, a second of `audio tone` and one question
-each to `ram`, `about machine`, `display`, `stick` and `bluetooth`. `audio status`: nothing playing. The codec's own beeper (node `0x13`) shows no change.
+each to `ram`, `hardware status`, `display`, `stick` and `bluetooth`. `audio status`: nothing playing. The codec's own beeper (node `0x13`) shows no change.
 Battery full, charger in, fan at 3758 rpm, 52 to 59 C. When it began, within that time, is not known.
 
 ## Not tried

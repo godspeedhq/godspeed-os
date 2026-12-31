@@ -24,7 +24,7 @@ A trial driver looked at all the chip's registers every 0.7 seconds while each k
 | Fn+PgUp | register 0x3B went 0x10, 0x12, 0x10: its light bit on, then off | the firmware |
 | Fn+End, and the volume and mute buttons | the screen dimmed, the volume changed and was muted | the firmware |
 | Fn on its own | code e0 63 at the keyboard controller, and bit 0 of register 0x46 while it is held | |
-| Fn+F3, F5, F7, Space, the microphone button, ThinkVantage | nothing seen to change | nobody, as far as seen |
+| Fn+F3, F5, F7, Space, ThinkVantage | nothing seen to change | nobody, as far as seen |
 
 **The lamp over this laptop's keyboard does not light,** under Windows either. The chip says that it is on. Most likely the lamp or its cable is broken.
 
@@ -36,10 +36,29 @@ give. The chip's event bit never stood in any look, so the firmware most likely 
 
 The goal is that every key of this keyboard does its work. The keys in the last row are left, and there are two ways to hear them:
 
-1. **The clock's battery-backed memory, read only.** Linux's `thinkpad_acpi.c` (its hotkey_read_nvram) reads five bytes there, at 0x57 to 0x60, where a ThinkPad's firmware flips a bit for some
-   keys: ThinkVantage, zoom (Fn+Space), the other screen (Fn+F7), hibernate (Fn+F12), the light, the brightness and the volume. Whether an X201 keeps them is not known until it is read.
-   They hold nothing for Fn+F3, Fn+F5 or the microphone button. The kernel would have to let a driver read those five bytes, and no others.
+1. **The clock's battery-backed memory, read only.** Linux's `thinkpad_acpi.c` (its hotkey_read_nvram) reads five bytes there, at 0x65, 0x66, 0x67, 0x6C and 0x6E, where a ThinkPad's firmware flips a bit for some
+   keys: ThinkVantage, zoom (Fn+Space), the other screen (Fn+F7), hibernate (Fn+F12), the light, the brightness and the volume. An X201 keeps them (below).
+   They hold nothing for Fn+F3 or Fn+F5. The kernel would have to let a driver read those five bytes, and no others.
 2. **The ACPI handshake,** which the kernel makes today only to turn the machine off. Then the events should come through 0x84. The firmware may stop doing the light, the brightness and the
    volume, which would then be ours to do, and what else it stops doing is not known.
 
-The first changes nothing in the machine, so it is the one to try first. Neither is decided.
+The first changes nothing in the machine, so it was tried first, on 2026-12-31, with a trial kernel that is not committed:
+
+| Key | Byte | Change |
+|---|---|---|
+| ThinkVantage | 0x65 | bit 0x08 flips |
+| Fn+Space | 0x65 | bit 0x20 flips |
+| Fn+F7 | 0x65 | bit 0x40 flips |
+| Fn+End, Fn+Home | 0x6C | the low four bits are the brightness (15, 14, 15), and bit 0x20 flips |
+| the speaker's mute | 0x6E | bit 0x40 is on while it is muted |
+| volume up | 0x6E | nothing changed; the low four bits read 7 throughout |
+| Fn+F3, Fn+F5 | none | nothing |
+
+Whether a bit flips once for a press, or on the press and again on the release, is not settled: ThinkVantage flipped four times. Fn+F12 was not pressed. This laptop has no microphone
+mute button. The first look at the chip was every 0.7 seconds; these bytes were read ten times a second.
+
+**Decided 2026-12-31.** ThinkVantage shows how the machine is, Fn+Space switches between normal and larger text, and Fn+F7 between the laptop's screen and the dock's monitor. Fn+F3 and Fn+F5 come
+last: they need the handshake, and what they would do has commands already.
+
+The bytes are a device kind of their own, `key_memory` (`docs/embedded-controller.md` 6), so that the embedded controller's driver is not given them. A driver package, `thinkpad-keys`, reads them ten times a second, says in the log
+which key was used, and tells `hardware status` how bright the screen is. It runs on the X201; no key has been pressed for it yet. To build: a way from it to what acts on the key, in which only the keyboard controller's driver types; larger text in the console; a second screen in the display's driver.

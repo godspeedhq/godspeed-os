@@ -3,13 +3,13 @@
 //!
 //! # Why this exists
 //!
-//! `about machine` shows these on every machine, and knows no driver by name. A driver whose device tells one says so in its contract
+//! `hardware status` shows these on every machine, and knows no driver by name. A driver whose device tells one says so in its contract
 //! (`machine_facts = true`, which asks for nothing), and is then asked. So a driver for a laptop nobody here has seen shows up beside
 //! the others, and a machine with no such driver shows `N/A`.
 //!
 //! # What it is, and is not
 //!
-//! A fact is a name and a value, both text, in one of three [`Part`]s. The driver chooses the words and the unit. A fact it cannot
+//! A fact is a name and a value, both text, in one of four [`Part`]s. The driver chooses the words and the unit. A fact it cannot
 //! read is left out, never guessed. When it can tell nothing, it answers why, and that is shown too.
 //!
 //! ```ignore
@@ -47,12 +47,14 @@ pub enum Part {
     Cooling,
     /// `processor`, `chipset`, and any other place that is measured.
     Temperature,
+    /// `screen brightness`, and whatever else is set to something. Memory, disk, network and sound the system tells itself.
+    Use,
 }
 
 impl Part {
-    fn letter(self) -> char { match self { Part::Power => 'P', Part::Cooling => 'C', Part::Temperature => 'T' } }
+    fn letter(self) -> char { match self { Part::Power => 'P', Part::Cooling => 'C', Part::Temperature => 'T', Part::Use => 'U' } }
     fn of(letter: &str) -> Option<Part> {
-        match letter { "P" => Some(Part::Power), "C" => Some(Part::Cooling), "T" => Some(Part::Temperature), _ => None }
+        match letter { "P" => Some(Part::Power), "C" => Some(Part::Cooling), "T" => Some(Part::Temperature), "U" => Some(Part::Use), _ => None }
     }
 }
 
@@ -156,9 +158,10 @@ mod tests {
         let mut f = Facts::new();
         f.say(Part::Power, "battery", format_args!("{}%, full", 100));
         f.say(Part::Temperature, "chipset", format_args!("59.0 C"));
+        f.say(Part::Use, "screen brightness", format_args!("15 of 15"));
         let got = Facts::read(&sent(&f)).ok().unwrap();
         let v: Vec<_> = got.each().collect();
-        assert_eq!(v, [(Part::Power, "battery", "100%, full"), (Part::Temperature, "chipset", "59.0 C")]);
+        assert_eq!(v, [(Part::Power, "battery", "100%, full"), (Part::Temperature, "chipset", "59.0 C"), (Part::Use, "screen brightness", "15 of 15")]);
     }
 
     #[test]

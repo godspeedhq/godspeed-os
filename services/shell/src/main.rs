@@ -1477,7 +1477,7 @@ const SELFCHECK_WORDS: [&str; SELFCHECK_PARTS.len() + 3] = {
 const SUBCMD_FIRST: &[(&str, &[&str])] = &[
     ("selfcheck", &SELFCHECK_WORDS),
     ("observe", &["now"]),
-    ("about",   &["machine", "sbom"]),
+    ("about",   &["sbom"]),
     ("session", &["forget", "clear"]),
     ("ask",     &["evidence"]),
     ("godspeed", &["search", "info", "inspect", "fetch", "list", "verify", "remove", "install", "plan", "resolve", "uninstall", "upgrade", "cleanup", "trust", "registry", "config", "check"]),
@@ -1498,7 +1498,7 @@ const SUBCMD_FIRST: &[(&str, &[&str])] = &[
     ("audio",   &["status", "info", "hardware", "outputs", "output", "volume", "mute", "unmute", "on", "off", "tone", "play", "debug", "system"]),
     // The sections that are built; a device name is the other first word, and it is the machine's.
     ("hardware", &["cpu", "memory", "pci", "soc", "display", "usb", "interrupts", "report", "why",
-                   "problems", "tree", "firmware", "compare", "events"]),
+                   "problems", "tree", "firmware", "compare", "events", "status"]),
     ("churn",    &["verify", "tear", "reset"]),
     // `dir` is in BOTH tables (here and `SUBCMD_TRAILING`), because `bytes` may come before or after
     // the path. A first-position token that matches no keyword falls through to PATH completion,
@@ -1553,8 +1553,8 @@ const PRODUCER_COLS: &[(&str, &[&str])] = &[
     ("roster",  &["name", "role", "seat"]),
     ("uptime",  &["uptime", "seconds"]),
     ("random",  &["source", "state", "counted"]),
-    // `about sbom`, then `about machine`.
-    ("about",   &["name", "version", "licence", "kind", "part", "value", "from"]),
+    // `about sbom`.
+    ("about",   &["name", "version", "licence", "kind"]),
 ];
 
 /// Pipe stages whose first argument is a COLUMN of the row flowing into them.
@@ -6503,7 +6503,6 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
         ], true),
         "about" => help_block(ctx, "about", "system identity + credits", &[
             ("about", "name, version + arch, core count, creator", "about"),
-            ("about machine", "its battery, charger, lid, fan and temperatures, from the drivers that know (records in a pipe)", "about machine"),
             ("about sbom", "every component of this image: name version licence kind (records in a pipe)", "about sbom | where licence contains GPL"),
             ("about sbom <name>", "one component, with its copyright notice", "about sbom aes"),
         ], true),
@@ -6677,6 +6676,7 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
         ], true),
         "hardware" => help_block(ctx, "hardware", "what this machine is, and what drives each part of it", &[
             ("hardware", "every section: cpu, memory, pci, soc, display, usb - only the ones this machine has", "hardware"),
+            ("hardware status", "how the machine is doing now: battery, lid, fan, temperatures, memory, disk, network, sound", "hardware status"),
             ("hardware <section>[,<section>]", "those sections; one this machine lacks says so", "hardware cpu,memory"),
             ("hardware <device>", "one device in full, as `hardware` names it: its registers, interrupt and authority", "hardware 00:10.0"),
             ("hardware <device> debug", "the device as the hardware sees it, read now: configuration space decoded and raw", "hardware 00:10.0 debug"),
@@ -7299,9 +7299,9 @@ fn sub_help(ctx: &ShellCtx, util: &str, sub: &str) -> bool {
         ("remote", "off") => help_block(ctx, "remote off", "let nobody log in", &[
             ("remote off", "off now and after a reboot; a session is ended, yours too if you typed this in one", "remote off"),
         ], false),
-        ("about", "machine") => help_block(ctx, "about machine", "what this machine's own drivers know about it", &[
-            ("about machine", "power, lid and cooling, temperature; N/A where nothing here can tell. The parts and their drivers are `hardware`", "about machine"),
-            ("about machine | where <column>=<text>", "as records: part name value from", "about machine | where name=battery | select value"),
+        ("hardware", "status") => help_block(ctx, "hardware status", "how the machine is doing now", &[
+            ("hardware status", "power, lid and cooling, temperature, what is in use; N/A where nothing here can tell", "hardware status"),
+            ("hardware status | where <column>=<text>", "as records: part name value from", "hardware status | where name=battery | select value"),
             ("", "an installed driver is asked when its contract says `machine_facts = true`; one that does not answer is named", ""),
         ], true),
         ("about", "sbom") => help_block(ctx, "about sbom", "what this image is made of, and under which licences", &[
@@ -8672,9 +8672,8 @@ fn cmd_about(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError>
     match split_first(arg) {
         ("", _) => {}
         ("sbom", name) => return about_sbom(ctx, name.trim(), out),
-        ("machine", "") => return about_machine(ctx, out),
         (other, _) => {
-            term::println_fmt(ctx, format_args!("about: takes `machine`, `sbom` or nothing, not '{}' (see: about help)", other));
+            term::println_fmt(ctx, format_args!("about: takes `sbom` or nothing, not '{}' (see: about help; how the machine is doing is `hardware status`)", other));
             return Err(ShellError::Unknown);
         }
     }
@@ -8721,12 +8720,12 @@ fn about_sbom(ctx: &ShellCtx, name: &str, out: &mut Out) -> Result<(), ShellErro
     Err(ShellError::Unknown)
 }
 
-/// `about machine`: what the drivers of this machine know about it, under a heading for each part. A driver that did not
-/// answer is named, and the command fails.
+/// `hardware status`: how the machine is doing now, under a heading for each part: what its drivers know, and what is in use. One that
+/// did not answer is named, and the command fails.
 #[inline(never)]
-fn about_machine(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
+fn hardware_status(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
     let mut failed = false;
-    let Some(t) = build_machine_table(ctx, &mut failed) else { return Err(ShellError::Unknown) };
+    let Some(t) = build_hardware_status_table(ctx, &mut failed) else { return Err(ShellError::Unknown) };
     let mut part = "";
     for r in 0..t.nrows() {
         let cell = |c: usize| core::str::from_utf8(t.cell_bytes(r, c)).unwrap_or("");
@@ -8736,29 +8735,105 @@ fn about_machine(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
     if failed { Err(ShellError::Unknown) } else { Ok(()) }
 }
 
-/// The parts of `about machine`, in order: what `gs::driver::machine` calls it, its heading, and what is always shown.
-const MACHINE_PARTS: [(gs::driver::machine::Part, &str, &[&str]); 3] = {
+/// The parts of `hardware status`, in order: what `gs::driver::machine` calls it, its heading, and what is always shown.
+const MACHINE_PARTS: [(gs::driver::machine::Part, &str, &[&str]); 4] = {
     use gs::driver::machine::Part;
     [(Part::Power, "power", &["battery", "voltage", "charger"]),
      (Part::Cooling, "lid and cooling", &["lid", "fan"]),
-     (Part::Temperature, "temperature", &["processor", "chipset"])]
+     (Part::Temperature, "temperature", &["processor", "chipset"]),
+     (Part::Use, "in use", &["screen brightness"])]
 };
 
-/// One driver's answer to `about machine`, and who gave it.
+/// What is in use, which the system itself knows and no driver has to tell: memory, disk, network, sound, and how long it has run. One
+/// that should have answered and did not is said on the console, sets `failed`, and is `N/A`.
+#[inline(never)]
+fn in_use_rows(ctx: &ShellCtx, t: &mut Table, part: Value, failed: &mut bool) {
+    /// Sizes as a person reads them: MiB until that is five figures.
+    struct Mib(u64);
+    impl core::fmt::Display for Mib {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            if self.0 < 10_240 { write!(f, "{} MiB", self.0) } else { write!(f, "{} GiB", self.0 / 1024) }
+        }
+    }
+    let mut row = |name: &str, from: &str, value: core::fmt::Arguments<'_>| {
+        let mut b = [0u8; 64];
+        let mut w = BarW { b: &mut b, n: 0 };
+        let _ = core::fmt::write(&mut w, value);
+        let n = w.n;
+        let from = if from.is_empty() { Value::Empty } else { t.intern(from.as_bytes()) };
+        let r = [part, t.intern(name.as_bytes()), t.intern(&b[..n]), from];
+        t.add_row(&r);
+    };
+    let mut silent = |who: &str| {
+        *failed = true;
+        term::println_fmt(ctx, format_args!("hardware: {} did not answer", who));
+    };
+
+    // Frames are 4 KiB.
+    match (ctx.inspect_kernel_total_frames(), ctx.inspect_kernel_free_frames()) {
+        (Some(total), Some(free)) => row("memory", "kernel", format_args!("{} of {}", Mib(total.saturating_sub(free) / 256), Mib(total / 256))),
+        _ => { silent("the kernel"); row("memory", "", format_args!("N/A")) }
+    }
+
+    drain_stale_fs_replies(ctx);
+    let reply = fs_raw(ctx, &[OP_DRIVES_INFO], FS_ANSWER_SECS);
+    match reply.as_ref().map(|r| r.payload_bytes()) {
+        // Sectors of 512 bytes. A disk of none is no disk (`build_drives_table`).
+        Some(p) if p.first() == Some(&FS_OK) && p.len() >= 28 => {
+            if u64_le(&p[2..10]) == 0 { row("disk", "fs", format_args!("none")) }
+            else if p[1] == 0 { row("disk", "fs", format_args!("{}, not formatted", Mib(u64_le(&p[2..10]) / 2048))) }
+            else { row("disk", "fs", format_args!("{} of {}", Mib(u64_le(&p[18..26]) / 2048), Mib(u64_le(&p[10..18]) / 2048))) }
+        }
+        _ => { silent("fs"); row("disk", "", format_args!("N/A")) }
+    }
+
+    if !task_running(ctx, "nic-driver") { row("network", "", format_args!("N/A")) }
+    else if let Ok(l) = net_links(ctx, &[11]) {
+        row("network", "nic-driver", format_args!("{}", match l.carrier { 1 => "up via the cable", 2 | 3 => "up via wifi", _ => "down" }));
+    } else {
+        // A network driver with one link and no radio beside it does not know that question.
+        match net_link_up(ctx) {
+            Some(up) => row("network", "nic-driver", format_args!("{}", if up { "up via the cable" } else { "down" })),
+            None => { silent("nic-driver"); row("network", "", format_args!("N/A")) }
+        }
+    }
+
+    use audio_wire::{device_name, NO_DEVICE, OP_STATUS, POWER_ON, STATUS_LEN};
+    match audio_driver(ctx).filter(|d| task_running(ctx, d)) {
+        None => row("sound", "", format_args!("N/A")),
+        Some(driver) => {
+            let reply = audio_ask(ctx, &[OP_STATUS], AUDIO_REPLY_MS);
+            match reply.as_ref().map(|r| r.payload_bytes()) {
+                Some(p) if p.first() == Some(&NO_DEVICE) => row("sound", driver, format_args!("none")),
+                Some(p) if p.len() >= STATUS_LEN && p[1] != POWER_ON => row("sound", driver, format_args!("off")),
+                Some(p) if p.len() >= STATUS_LEN => row("sound", driver, format_args!("{}, volume {}{}",
+                    device_name(p[20] as u32), p[3], if p[2] != 0 { ", muted" } else { "" })),
+                _ => { silent(driver); row("sound", "", format_args!("N/A")) }
+            }
+        }
+    }
+
+    let mins = gs::task::uptime_secs(ctx).max(0) as u64 / 60;
+    let (d, h, m) = (mins / 1440, mins / 60 % 24, mins % 60);
+    if d > 0 { row("running for", "kernel", format_args!("{} d {} h {} min", d, h, m)) }
+    else { row("running for", "kernel", format_args!("{} h {} min", h, m)) }
+}
+
+/// One driver's answer to `hardware status`, and who gave it.
 struct Told { from: String8L, facts: gs::driver::machine::Facts }
 
-/// `about machine` as a table: `part`, `name`, `value`, `from`. Which drivers to ask is the supervisor's to say: those whose
+/// `hardware status` as a table: `part`, `name`, `value`, `from`. Which drivers to ask is the supervisor's to say: those whose
 /// contract declares `machine_facts`. A driver that cannot tell is said on the console and never in the table, and sets `failed`.
 /// `N/A` is for what no driver told.
 #[inline(never)]
-fn build_machine_table(ctx: &ShellCtx, failed: &mut bool) -> Option<Table> {
+fn build_hardware_status_table(ctx: &ShellCtx, failed: &mut bool) -> Option<Table> {
     use godspeed_supcmd::supcmd;
     const ASKED: usize = 4;
     let mut told: [Option<Told>; ASKED] = [const { None }; ASKED];
     let mut names: [Option<String8L>; ASKED] = [const { None }; ASKED];
     {
         let Some(reply) = hw_ask(ctx, "supervisor", &[supcmd::MARKER, supcmd::INSTALLED]) else {
-            term::println(ctx, "about: the supervisor did not say which drivers to ask");
+            term::println(ctx, "hardware: the supervisor did not say which drivers to ask");
             return None;
         };
         let b = reply.payload_bytes();
@@ -8771,10 +8846,10 @@ fn build_machine_table(ctx: &ShellCtx, failed: &mut bool) -> Option<Table> {
             let shown = core::str::from_utf8(name).unwrap_or("");
             if state & supcmd::STATE != 1 {
                 *failed = true;
-                term::println_fmt(ctx, format_args!("about: {} is installed and not running", shown));
+                term::println_fmt(ctx, format_args!("hardware: {} is installed and not running", shown));
             } else if n == ASKED {
                 *failed = true;
-                term::println_fmt(ctx, format_args!("about: {} was not asked - {} drivers are asked at most", shown, ASKED));
+                term::println_fmt(ctx, format_args!("hardware: {} was not asked - {} drivers are asked at most", shown, ASKED));
             } else {
                 let mut s = String8L::new();
                 s.set(name);
@@ -8790,6 +8865,7 @@ fn build_machine_table(ctx: &ShellCtx, failed: &mut bool) -> Option<Table> {
     let mut t = Table::new(&["part", "name", "value", "from"]);
     for (part, heading, always) in MACHINE_PARTS {
         let heading = t.intern(heading.as_bytes());
+        if part == gs::driver::machine::Part::Use { in_use_rows(ctx, &mut t, heading, failed); }
         for d in told.iter().flatten() {
             let mut from = Value::Empty;
             for (p, name, value) in d.facts.each() {
@@ -8801,7 +8877,7 @@ fn build_machine_table(ctx: &ShellCtx, failed: &mut bool) -> Option<Table> {
         }
         for want in always {
             // `processor` is told by `processor core` too: a driver may name the place more closely.
-            let known = told.iter().flatten().any(|d| d.facts.each().any(|(p, name, _)| p == part && name.split(' ').next() == Some(*want)));
+            let known = told.iter().flatten().any(|d| d.facts.each().any(|(p, name, _)| p == part && (name == *want || name.split(' ').next() == Some(*want))));
             if known { continue; }
             let (name, value) = (t.intern(want.as_bytes()), t.intern(b"N/A"));
             t.add_row(&[heading, name, value, Value::Empty]);
@@ -8818,8 +8894,8 @@ fn machine_ask(ctx: &ShellCtx, from: String8L, failed: &mut bool) -> Option<Told
     let read = hw_ask(ctx, who, QUESTION).map(|m| Facts::read(m.payload_bytes()));
     match read {
         Some(Ok(facts)) => return Some(Told { from, facts }),
-        Some(Err(why)) => term::println_fmt(ctx, format_args!("about: {}: {}", who, why.as_str())),
-        None => term::println_fmt(ctx, format_args!("about: {} did not answer", who)),
+        Some(Err(why)) => term::println_fmt(ctx, format_args!("hardware: {}: {}", who, why.as_str())),
+        None => term::println_fmt(ctx, format_args!("hardware: {} did not answer", who)),
     }
     *failed = true;
     None
@@ -9555,6 +9631,7 @@ fn hw_kind(kind: u32) -> Option<(&'static str, &'static str, &'static str)> {
         hwclass::KEYBOARD_CONTROLLER => ("soc", "keyboard-controller", "keyboard controller"),
         hwclass::EMBEDDED_CONTROLLER => ("soc", "embedded-controller", "embedded controller"),
         hwclass::SECURITY_CHIP => ("soc", "security-chip", "security chip (TPM)"),
+        hwclass::KEY_MEMORY => ("soc", "key-memory", "key memory (clock)"),
         _ => return None,
     })
 }
@@ -10033,6 +10110,13 @@ const HW_NOT_BUILT: &[&str] = &["power"];
 
 /// `hardware [section[,section...] | device]` - see `utilities/58_hardware.md`.
 fn cmd_hardware(ctx: &ShellCtx, cwd: &Cwd, arg: &str, out: &mut Out) -> Result<(), ShellError> {
+    if arg.trim() == "status" { return hardware_status(ctx, out); }
+    hardware_views(ctx, cwd, arg, out)
+}
+
+/// Every other view of `hardware`, apart from `status` because these gather every device first.
+#[inline(never)]
+fn hardware_views(ctx: &ShellCtx, cwd: &Cwd, arg: &str, out: &mut Out) -> Result<(), ShellError> {
     let arg = arg.trim();
     let first = arg.split_whitespace().next().unwrap_or("");
     let last = arg.split_whitespace().last().unwrap_or("");
@@ -16706,7 +16790,7 @@ fn pipe_table(ctx: &ShellCtx, cwd: &Cwd, c0: &str, arg: &str, net_list_records: 
         "observe" => build_observe_table(ctx, arg),
         "uptime"  => table_of(|| build_uptime_table(ctx)),
         // One that did not answer is said on the console; the rows that are known flow on.
-        "about" if arg.trim() == "machine" => build_machine_table(ctx, &mut false),
+        "hardware" if arg.trim() == "status" => build_hardware_status_table(ctx, &mut false),
         "about"   => table_of(|| build_sbom_table()),
         "random"  => build_random_table(ctx),
         "jobs"    => table_of(|| build_jobs_table(ctx)),
@@ -16804,14 +16888,14 @@ fn pipe_produce(ctx: &ShellCtx, cwd: &Cwd, stage: &str, s: &mut Stream) -> Resul
     let net_speed_records = c0 == "net" && split_first(split_first(stage).1.trim()).0 == "speed";
     // `audio outputs` and `audio hardware` are the `audio` verbs that are tables; `status`, `info` and one
     // device in full are labelled lines.
-    let sbom_records = c0 == "about" && matches!(split_first(stage).1.trim(), "sbom" | "machine")
+    let sbom_records = c0 == "about" && matches!(split_first(stage).1.trim(), "sbom")
         || c0 == "random" && split_first(stage).1.trim() == "status";
     let remote_records = c0 == "remote" && split_first(stage).1.trim() == "keys";
     let audio_records = c0 == "audio" && matches!(split_first(stage).1.trim(), "outputs" | "hardware");
     // `hardware` and `hardware <sections>` are a table; one device is labelled lines.
     let hardware_records = c0 == "hardware" && {
         let a = split_first(stage).1.trim();
-        a.is_empty() || matches!(a, "interrupts" | "problems" | "tree" | "firmware" | "events")
+        a.is_empty() || matches!(a, "status" | "interrupts" | "problems" | "tree" | "firmware" | "events")
             || a.starts_with("compare ") || hw_sections(a).is_some()
     };
     // `events log boot` is text, not records: the boot record is 32 KiB and a table's string arena

@@ -219,9 +219,9 @@ pub fn device_grant(c: &check::Contract) -> Result<DeviceGrant, Text> {
             return Err(text(format_args!("its contract asks for a PCI interrupt (hw_pci_irq) for the device kind {}, which is not on PCI", name)));
         }
         // A device at I/O ports moves no memory: an arena would be granted to nothing. The keyboard controller has its interrupt;
-        // the embedded controller has none. The security chip has registers, and moves no memory either.
+        // the embedded controller has none, nor has the key memory. The security chip has registers, and moves no memory either.
         let keyboard = kind == hwclass::KEYBOARD_CONTROLLER;
-        if (keyboard || matches!(kind, hwclass::EMBEDDED_CONTROLLER | hwclass::SECURITY_CHIP)) && c.dma_bytes > 0 {
+        if (keyboard || matches!(kind, hwclass::EMBEDDED_CONTROLLER | hwclass::SECURITY_CHIP | hwclass::KEY_MEMORY)) && c.dma_bytes > 0 {
             return Err(text(format_args!("its contract asks for DMA memory for the {}, which cannot reach memory", name)));
         }
         return Ok(DeviceGrant { hw_flags: kind, needs_endpoint: keyboard, dma_pages, holds, kind: None });
@@ -272,7 +272,7 @@ struct Entry {
     usb_gen: u32,
     /// The running version's contract declares `handover`: it can hand its state to a successor and end.
     handover: bool,
-    /// Its contract declares `machine_facts`, and it can be asked: `about machine` asks it.
+    /// Its contract declares `machine_facts`, and it can be asked: `hardware status` asks it.
     tells: bool,
     /// The packages its contract sends to, by [`name_hash`]; 0 for none.
     asks: [u32; MAX_PEERS],
@@ -482,7 +482,7 @@ impl Installed {
     /// Is `task` an installed package's? Its death is this module's to answer.
     pub fn has(&self, task: &str) -> bool { self.find(task).is_some() }
 
-    /// Record what the version of `pkg` now running says in its contract: whether it answers `about machine`, and which packages it
+    /// Record what the version of `pkg` now running says in its contract: whether it answers `hardware status`, and which packages it
     /// may send to.
     fn note_tells(&mut self, pkg: &str, c: &check::Contract) {
         if let Some(i) = self.find(pkg) {

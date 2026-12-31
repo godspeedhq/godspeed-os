@@ -1,7 +1,7 @@
 # A laptop's embedded controller
 
 **Status: BUILT 2026-12-29, and working on a ThinkPad X201.** Part of `backlog/178`. The driver is a package, kept in the laptop's own repository,
-and `about machine` shows what it knows (`utilities/5_about.md`).
+and `hardware status` shows what it knows (`utilities/58_hardware.md`).
 Not seen yet: a battery in use or charging, and a closed lid.
 
 ## 1. What it is
@@ -55,7 +55,22 @@ nonsense answer as possible, and ask again.
 | The driver on each of the four cores | the same answers. The keyboard's chip answers on the first core alone |
 | The driver killed | back, with the same answers |
 
-## 6. What is not covered
+## 6. Beside it: the keys the firmware marks in the clock's memory
+
+A ThinkPad's firmware flips a bit in the clock's battery-backed memory for some of its own keys. The embedded controller tells nobody of them on this laptop
+(`backlog/230`). They are a device kind of their own, `key_memory`, so that a driver of one is not given the other.
+
+| | |
+|---|---|
+| The five bytes | 0x65, 0x66, 0x67, 0x6C and 0x6E |
+| Choosing one | `Ports::command` with its address. Any other is refused: the same memory holds the time and the firmware's settings |
+| Reading it | `Ports::read` |
+| Writing | refused |
+| Where it exists | where the firmware's tables name the maker `LENOVO` and the model `TP-6Q`, which is an X201. Another machine may keep anything there |
+
+No interrupt says that a key was pressed, so a driver looks a few times a second.
+
+## 7. What is not covered
 
 - A machine with the chip at other ports, which the ACPI tables may say.
 - Any port of GodspeedOS but x86-64.

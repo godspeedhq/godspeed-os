@@ -89,6 +89,7 @@ only the devices the supervisor starts a driver for, such as the USB WiFi dongle
 | Verb | Kind | What it does |
 |---|---|---|
 | `hardware` | report, pipes | a line for the machine, then every section this machine has |
+| `hardware status` | report, pipes | how the machine is doing now (section 2a); records `part`, `name`, `value`, `from` |
 | `hardware <section>[,<section>...]` | report, pipes | those sections; one this machine lacks says so |
 | `hardware <device>` | report, pipes as lines | one device in full, named as `hardware` names it: its live registers, interrupt and authority |
 | `hardware <device> debug` | report, pipes as lines | the device as the hardware sees it, read now: configuration space decoded, its capability list, and the raw 256 bytes |
@@ -170,6 +171,46 @@ asked      class 0x020000, the first memory BAR, no confinement
 granted    the kernel does not report its grant's addresses; it logged them at spawn - events log boot | match nic-driver
 why        hardware why 00:03.0
 ```
+
+## 2a. `hardware status`: how the machine is doing now
+
+`hardware` says what is in the machine and what drives it. `hardware status` says how it is doing. (It was `about machine` until 2026-12-31; `about` is GodspeedOS itself.)
+
+The values here are an example, on a ThinkPad X201 with its driver packages installed:
+
+```
+gsh> hardware status
+power
+  battery             100%, full
+  voltage             12.46 V
+  charger             connected
+lid and cooling
+  lid                 open
+  fan                 3779 rpm
+temperature
+  processor core      50.4 C
+  processor package   54.0 C
+  chipset             59.0 C
+  processor           54 C
+in use
+  memory              24 MiB of 7953 MiB
+  disk                200 MiB of 447 GiB
+  network             up via the cable
+  sound               speaker, volume 80
+  running for         1 h 18 min
+  screen brightness   15 of 15
+
+gsh> hardware status | where name=battery | select value
+100%, full
+```
+
+- **Always there:** battery, voltage, charger, lid, fan, processor, chipset, and everything under `in use`. What nothing here can tell is `N/A`, which is an answer: a
+  desktop has no lid.
+- **Memory, disk, network, sound and the time** the system knows itself: the kernel, `fs`, `nic-driver` and the audio driver are asked.
+- **The rest a driver tells.** No driver is known by name. The supervisor says which installed packages declare `machine_facts = true` in their contract, and each that runs
+  is asked, for at most 2 seconds, up to four of them (`gs::driver::machine`). A driver may add rows of its own.
+- **One that is there and could not tell is a failure:** it is named, with its reason, and the command fails.
+- Nothing is kept between two runs. In a pipe, `from` is who said it.
 
 ## 3. Pipes (rule 12)
 

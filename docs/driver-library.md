@@ -112,7 +112,7 @@ and why; read them for the reasoning, not to find out what the library contains.
   are the counter and its rate, for code that MEASURES in ticks - the SDK's key repeat, `xhci`'s segment
   counters, `dwc2`'s sleep-accuracy sweep - and are documented as never the way to write a wait.
 - **`machine`** - what a driver knows about the machine it is in: battery, charger, lid, fan, how hot. Its contract says
-  `machine_facts = true`, and `about machine` asks it. Not a device class: it says nothing of how a device is driven.
+  `machine_facts = true`, and `hardware status` asks it. Not a device class: it says nothing of how a device is driven.
 - **`net`** - a network card's driver answers for the machine's network. Its author fills in `Card`: the address, the link, send a
   frame, read one. Its contract says `net_frames = true`, and the operator is asked about it (`docs/network-card-package.md`).
 - **`delay`** - holds, for gaps nothing reports the end of. `hold` spins on a calibrated clock;

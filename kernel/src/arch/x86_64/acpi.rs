@@ -113,6 +113,13 @@ pub fn has_8042() -> bool {
         .is_some_and(|f| f.get(8).is_some_and(|&rev| rev < 3) || le(f, 109, 2).is_some_and(|flags| flags & 2 != 0))
 }
 
+/// Who made this machine and which it is, as every table's header says it (offsets 10 and 16): six bytes and eight, filled up with
+/// spaces. Read from the FADT, which every machine with ACPI has.
+pub fn maker_and_model() -> Option<(&'static [u8], &'static [u8])> {
+    let t = find_table(b"FACP", "there is no FADT").ok()?;
+    Some((t.get(10..16)?, t.get(16..24)?))
+}
+
 /// Has this machine a security chip (a TPM) that answers at the fixed registers? The firmware's word: a `TCPA` table is how it says there
 /// is a version 1.2 chip, whose registers are there by specification. A `TPM2` table names how a version 2 chip is spoken to
 /// (offset 52), and 6 is by those registers; the other ways are not these.
