@@ -1508,7 +1508,7 @@ const SUBCMD_FIRST: &[(&str, &[&str])] = &[
     ("audio",   &["status", "info", "hardware", "outputs", "output", "volume", "mute", "unmute", "on", "off", "tone", "play", "debug", "system"]),
     // The sections that are built; a device name is the other first word, and it is the machine's.
     ("hardware", &["cpu", "memory", "pci", "soc", "display", "usb", "interrupts", "report", "why",
-                   "problems", "tree", "firmware", "compare", "events", "status"]),
+                   "problems", "tree", "firmware", "compare", "events", "status", "inventory"]),
     ("churn",    &["verify", "tear", "reset"]),
     // `dir` is in BOTH tables (here and `SUBCMD_TRAILING`), because `bytes` may come before or after
     // the path. A first-position token that matches no keyword falls through to PATH completion,
@@ -1518,7 +1518,7 @@ const SUBCMD_FIRST: &[(&str, &[&str])] = &[
     ("write",   &["append", "prepend"]),
     ("sort",    &["reverse"]),
     ("match",   &["except"]),
-    ("to",      &["json", "yaml"]),
+    ("to",      &["json", "yaml", "toml", "grid"]),
     ("from",    &["json"]),
     // The words these utilities' help rows name and Tab did not offer, found 2026-10-28 when `shutdown`
     // was seen not to complete: each was reachable only by typing it out. `subcmd_help_check.py` now
@@ -6696,6 +6696,7 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
             ("hardware interrupts", "how each PCI device interrupts, and the service that drives it", "hardware interrupts"),
             ("hardware why <device>", "why a device is handled as it is: who drives it, and the reason recorded", "hardware why 00:12.0"),
             ("hardware report", "everything, for a bug report", "hardware report | write /hw.txt"),
+            ("hardware inventory", "what this machine has, for a program to read: each device's ID and its driver", "hardware inventory | to json | write /machine.json"),
             ("hardware problems", "what is wrong now: severity, device, problem, detail", "hardware problems | where severity=error"),
             ("hardware tree", "every device by how it connects - behind its bridge, under its USB host", "hardware tree"),
             ("hardware firmware", "the firmware this OS loads, as the driver that loaded it reports it", "hardware firmware"),
@@ -6714,7 +6715,7 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
         ], true),
         "uptime" => help_block(ctx, "uptime", "how long the system has been up", &[
             ("uptime", "uptime (Nd HH:MM:SS) + seconds since boot", "uptime"),
-            ("uptime | to json|yaml", "piped: a record with 'uptime' + 'seconds'", "uptime | to yaml"),
+            ("uptime | to json|yaml|toml", "piped: a record with 'uptime' + 'seconds'", "uptime | to yaml"),
             ("uptime | select seconds", "piped: just the total seconds", "uptime | select seconds"),
         ], true),
         "status" => help_block(ctx, "status", "list all live tasks", &[
@@ -6922,6 +6923,7 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
         "to" => help_block(ctx, "to", "render records to a format (record-pipe stage)", &[
             ("<records> | to json", "JSON array of objects", "status | to json"),
             ("<records> | to yaml", "YAML list of mappings", "status | where mem>0 | to yaml"),
+            ("<records> | to toml", "TOML, one [[record]] each; an empty field is left out", "status | to toml"),
             ("<records> | to grid", "the plain table - useful when a producer draws something else", "trace deps fs | to grid"),
         ], true),
         "from" => help_block(ctx, "from", "parse text into records (record-pipe stage)", &[
@@ -7089,6 +7091,9 @@ fn sub_help(ctx: &ShellCtx, util: &str, sub: &str) -> bool {
         ], false),
         ("to", "yaml") => help_block(ctx, "to yaml", "render records as YAML", &[
             ("<records> | to yaml", "a YAML list of mappings, one per record", "status | where mem>0 | to yaml"),
+        ], false),
+        ("to", "toml") => help_block(ctx, "to toml", "render records as TOML", &[
+            ("<records> | to toml", "one [[record]] for each; TOML has no empty value, so an empty field is left out", "hardware inventory | to toml"),
         ], false),
         ("from", "json") => help_block(ctx, "from json", "parse JSON into records", &[
             ("<text> | from json", "parse a flat JSON array of objects into records, so `where`/`select` compose after it", "read /svc.json | from json | where core=1"),
@@ -7276,6 +7281,11 @@ fn sub_help(ctx: &ShellCtx, util: &str, sub: &str) -> bool {
         ("hardware", "report") => help_block(ctx, "hardware report", "everything, for a bug report", &[
             ("hardware report", "the overview, problems, interrupts, firmware, events, every driven device in full, the cores", "hardware report"),
             ("hardware report | write <path>", "keep it; the pipe holds 16 KiB and says when it cut", "hardware report | write /hw.txt"),
+        ], false),
+        ("hardware", "inventory") => help_block(ctx, "hardware inventory", "what this machine has, for a program to read", &[
+            ("hardware inventory", "the machine, then each device on PCI, on USB or on the board: its ID, what it is, its driver and state. No serial number, address or name of yours", "hardware inventory"),
+            ("hardware inventory | where <column>=<text>", "records: bus at id class manufacturer kind driver state", "hardware inventory | where state=\"no driver\""),
+            ("hardware inventory | to json | write <path>", "keep it, to carry to another machine; `to toml` and `to yaml` too", "hardware inventory | to json | write /machine.json"),
         ], false),
         ("hardware", "problems") => help_block(ctx, "hardware problems", "what is wrong now, from what each owner answers", &[
             ("hardware problems", "errors, warnings and notices; IOMMU faults and interrupt counts are not checked - the kernel does not report them", "hardware problems"),
@@ -7633,7 +7643,7 @@ static HELP: &[HelpRow] = &[
     Row("status | where mem>0", "filter the task table by field (= != > < >= <=, contains)"),
     Row("status | select name state", "keep only some columns"),
     Row("status | sort [reverse] mem", "order rows by a column"),
-    Row("status | to json | to yaml", "render the table (default: a grid)"),
+    Row("status | to json, yaml, toml", "render the table (default: a grid)"),
     Row("read /log | fields \"name: text\"", "make records of plain text, from a drawing of its line"),
     Row("read /x.json | from json", "parse text INTO records - the other direction"),
     Row("status | sum|min|max|avg mem", "reduce a numeric column; non-numeric is loud, never a silent 0"),
@@ -9546,18 +9556,78 @@ impl HwFacts {
     }
 }
 
-/// Who made a PCI or USB device, by its vendor ID: a small table for the hardware this project runs
+/// Who made a PCI device, by its vendor ID (names from the public list, pci.ids, shortened): a small table for the hardware this project runs
 /// on, not the PCI ID database. Anything else shows as its hex ID - never a guess.
 fn hw_vendor(v: u16) -> Option<&'static str> {
     Some(match v {
         0x1022 | 0x1002 => "AMD",
         0x8086 => "Intel",
-        0x10ec | 0x0bda => "Realtek",
+        0x10ec => "Realtek",
         0x1af4 | 0x1b36 => "Red Hat (QEMU)",
         0x1234 => "QEMU",
         0x1106 => "VIA",
         0x14e4 => "Broadcom",
+        0x10de => "NVIDIA",
+        0x168c => "Qualcomm Atheros",
+        0x14c3 => "MediaTek",
+        0x1180 => "Ricoh",
+        0x1217 => "O2 Micro",
+        0x197b => "JMicron",
+        0x1912 => "Renesas",
+        0x1b21 => "ASMedia",
+        0x1b73 => "Fresco Logic",
+        0x1179 => "Toshiba",
+        0x144d => "Samsung",
+        0x15b7 => "SanDisk",
+        0x15ad => "VMware",
+        0x17aa => "Lenovo",
+        _ => return None,
+    })
+}
+
+/// The same for USB, whose numbers are given out separately: one number may be two makers. Names from the public list (usb.ids), shortened.
+fn hw_usb_vendor(v: u16) -> Option<&'static str> {
+    Some(match v {
         0x046d => "Logitech",
+        0x0bda => "Realtek",
+        0x147e => "Upek",
+        0x0a5c => "Broadcom",
+        0x17ef => "Lenovo",
+        0x1f75 => "Innostor",
+        0x05ac => "Apple",
+        0x413c => "Dell",
+        0x03f0 => "HP",
+        0x045e => "Microsoft",
+        0x0951 => "Kingston",
+        0x0781 => "SanDisk",
+        0x090c => "Silicon Motion",
+        0x0403 => "FTDI",
+        0x0627 => "Adomax (QEMU)",
+        0x46f4 => "QEMU",
+        0x05e3 => "Genesys Logic",
+        0x1a40 => "Terminus",
+        0x2109 => "VIA Labs",
+        0x0424 => "Microchip",
+        0x04f2 => "Chicony",
+        0x5986 => "Bison",
+        0x8087 => "Intel",
+        0x0b05 => "ASUS",
+        0x1d6b => "Linux Foundation",
+        0x148f => "Ralink",
+        0x0cf3 => "Qualcomm Atheros",
+        0x1a86 => "QinHeng",
+        0x13fe => "Phison",
+        0x1058 => "Western Digital",
+        0x152d => "JMicron",
+        0x174c => "ASMedia",
+        0x058f => "Alcor Micro",
+        0x04e8 => "Samsung",
+        0x0930 => "Toshiba",
+        0x0b95 => "ASIX",
+        0x046a => "Cherry",
+        0x04d9 => "Holtek",
+        0x093a => "PixArt",
+        0x2357 => "TP-Link",
         _ => return None,
     })
 }
@@ -10052,7 +10122,7 @@ fn hw_gather(ctx: &ShellCtx, f: &mut HwFacts) {
         r.state = if d.state == devlist::OFF { "off" }
             else if r.driver.as_str() == "-" { "no driver" }
             else { hw_running(ctx, r.driver.as_str()) };
-        let v = hw_vendor(d.vid).unwrap_or("");
+        let v = hw_usb_vendor(d.vid).unwrap_or("");
         r.detail = HwText::of(format_args!("{}{}on {}, port {}{}", v, if v.is_empty() { "" } else { ", " },
             host.as_str(), d.socket(), if d.kind == devlist::SOLDERED { ", on the board" } else { "" }));
         r.host = *host;
@@ -10074,7 +10144,7 @@ fn hw_gather(ctx: &ShellCtx, f: &mut HwFacts) {
         r.driver = HwText::of(format_args!("{}", name));
         r.state = hw_running(ctx, name);
         r.host = usb_host[u];
-        r.detail = match hw_vendor(vid) {
+        r.detail = match hw_usb_vendor(vid) {
             Some(v) => HwText::of(format_args!("{}, on {}", v, usb_host[u].as_str())),
             None => HwText::of(format_args!("on {}", usb_host[u].as_str())),
         };
@@ -10143,7 +10213,7 @@ fn hardware_views(ctx: &ShellCtx, cwd: &Cwd, arg: &str, out: &mut Out) -> Result
     hw_gather(ctx, &mut f);
 
     if arg.is_empty() {
-        hw_print(ctx, out, &f, 0xFF, false);
+        hw_overview(ctx, out, &f);
         return Ok(());
     }
     if let Some(mask) = hw_sections(arg) {
@@ -10162,6 +10232,7 @@ fn hardware_views(ctx: &ShellCtx, cwd: &Cwd, arg: &str, out: &mut Out) -> Result
             return Err(ShellError::Unknown);
         }
         ("report", "report") => { hw_report(ctx, out, &f); return Ok(()); }
+        ("inventory", "inventory") => { hw_grid(ctx, out, &build_hw_inventory(ctx, &f), "none"); return Ok(()); }
         ("why", _) if first != last => {
             let name = arg["why".len()..].trim();
             return match hw_find(&f, name) {
@@ -10209,17 +10280,80 @@ fn hw_unknown(ctx: &ShellCtx, out: &mut Out, name: &str) -> Result<(), ShellErro
     Err(ShellError::Unknown)
 }
 
-fn hw_print(ctx: &ShellCtx, out: &mut Out, f: &HwFacts, mask: u8, explicit: bool) {
-    if !explicit {
-        let mib = f.total_frames / 256;
-        if mib == 0 {
-            out.line_fmt(ctx, format_args!("{} - {} core(s), memory unknown", ARCH, CoreCount(f.cores)));
-        } else if mib >= 1024 {
-            out.line_fmt(ctx, format_args!("{} - {} core(s), {} GiB", ARCH, CoreCount(f.cores), (mib + 512) / 1024));
-        } else {
-            out.line_fmt(ctx, format_args!("{} - {} core(s), {} MiB", ARCH, CoreCount(f.cores), mib));
+/// The machine in one line.
+fn hw_machine_line(ctx: &ShellCtx, out: &mut Out, f: &HwFacts) {
+    let mib = f.total_frames / 256;
+    if mib == 0 {
+        out.line_fmt(ctx, format_args!("{} - {} core(s), memory unknown", ARCH, CoreCount(f.cores)));
+    } else if mib >= 1024 {
+        out.line_fmt(ctx, format_args!("{} - {} core(s), {} GiB", ARCH, CoreCount(f.cores), (mib + 512) / 1024));
+    } else {
+        out.line_fmt(ctx, format_args!("{} - {} core(s), {} MiB", ARCH, CoreCount(f.cores), mib));
+    }
+}
+
+/// How many devices have a driver, and what could not be asked or did not fit.
+fn hw_counts(ctx: &ShellCtx, out: &mut Out, f: &HwFacts) {
+    // A bridge is counted neither way.
+    let devices = f.rows[..f.n].iter().filter(|r| matches!(r.section, "pci" | "soc" | "display" | "usb") && r.state != "not needed");
+    let without = devices.clone().filter(|r| r.driver.as_str() == "-").count();
+    let with = devices.count() - without;
+    out.line(ctx, "");
+    out.line_fmt(ctx, format_args!(
+        "{} device(s) with a driver, {} without - hardware <device> for one in full", with, without));
+    if !f.drivers_known {
+        out.line(ctx, "(the supervisor did not answer, so which service drives which device is not shown)");
+    }
+}
+
+/// Plain `hardware`: everything under one heading, to fit a screen (backlog/fixed/247). The section is the first column, said once; cores that
+/// are all the same are one line; what needs no driver is a count. Nothing is gone: a section asked for by name has every row and its interrupt
+/// line, and so has `hardware report`, which is what `compare` reads.
+#[inline(never)]
+fn hw_overview(ctx: &ShellCtx, out: &mut Out, f: &HwFacts) {
+    hw_machine_line(ctx, out, f);
+    out.line(ctx, "");
+    let rows = &f.rows[..f.n];
+    let widest = |of: fn(&HwRow) -> u8, least: usize| rows.iter().filter(|r| r.state != "not needed").map(|r| of(r) as usize).fold(least, usize::max);
+    let (wd, wk, wn) = (widest(|r| r.device.n, 6), widest(|r| r.kind.n, 4), widest(|r| r.driver.n, 6));
+    out.line_fmt(ctx, format_args!("{:<8} {:<wd$} {:<wk$} {:<wn$} {:<11} {}", "SECTION", "DEVICE", "KIND", "DRIVER", "STATE", "DETAIL"));
+    for sec in HW_SECTIONS.iter().filter(|s| hw_section_present(f, s)) {
+        let of_sec = rows.iter().filter(|r| r.section == *sec);
+        // Said once, on the first line of its section, whatever that line is.
+        let mut head = *sec;
+        if of_sec.clone().next().is_none() {
+            out.line_fmt(ctx, format_args!("{:<8} {}", head, if *sec == "usb" { "(nothing plugged in)" } else { "(no devices found)" }));
+            continue;
+        }
+        let cores = of_sec.clone().count();
+        if let Some(first) = of_sec.clone().next().filter(|a| *sec == "cpu" && cores > 1
+            && of_sec.clone().all(|r| r.state == a.state && r.kind.as_str() == a.kind.as_str() && r.driver.as_str() == a.driver.as_str())) {
+            let name = HwText::<20>::of(format_args!("{} cores", cores));
+            out.line_fmt(ctx, format_args!("{:<8} {:<wd$} {:<wk$} {:<wn$} {}", head, name.as_str(), first.kind.as_str(), first.driver.as_str(), first.state));
+            continue;
+        }
+        let mut idle = 0usize;
+        for r in of_sec {
+            if r.state == "not needed" { idle += 1; continue; }
+            // Its interrupt line is for `hardware pci` and `hardware interrupts`.
+            let detail = r.detail.as_str();
+            let detail = detail.split(", IRQ line").next().and_then(|d| d.split(", no IRQ line").next()).unwrap_or(detail);
+            out.line_fmt(ctx, format_args!("{:<8} {:<wd$} {:<wk$} {:<wn$} {:<11} {}", head, r.device.as_str(), r.kind.as_str(), r.driver.as_str(), r.state, detail));
+            head = "";
+        }
+        if idle > 0 {
+            out.line_fmt(ctx, format_args!("{:<8} {}{} that need no driver - hardware {} lists them", head, if head.is_empty() { "and " } else { "" }, idle, sec));
         }
     }
+    hw_counts(ctx, out, f);
+    if f.dropped > 0 {
+        out.line_fmt(ctx, format_args!("({} more row(s) did not fit - the view holds {})", f.dropped, HW_ROWS));
+    }
+}
+
+/// Sections in full, each under its own heading: what a section asked for by name shows, and what `hardware report` saves.
+fn hw_print(ctx: &ShellCtx, out: &mut Out, f: &HwFacts, mask: u8, explicit: bool) {
+    if !explicit { hw_machine_line(ctx, out, f); }
     // As wide as what is shown, so a package's name moves no column. Every section alike.
     let shown = |r: &HwRow| HW_SECTIONS.iter().position(|s| *s == r.section).is_some_and(|i| mask & (1 << i) != 0);
     let widest = |of: fn(&HwRow) -> u8, least: usize| f.rows[..f.n].iter().filter(|r| shown(r)).map(|r| of(r) as usize).fold(least, usize::max);
@@ -10250,18 +10384,7 @@ fn hw_print(ctx: &ShellCtx, out: &mut Out, f: &HwFacts, mask: u8, explicit: bool
                 r.device.as_str(), r.kind.as_str(), r.driver.as_str(), r.state, r.detail.as_str()));
         }
     }
-    if !explicit {
-        // A bridge is counted neither way.
-        let devices = f.rows[..f.n].iter().filter(|r| matches!(r.section, "pci" | "soc" | "display" | "usb") && r.state != "not needed");
-        let without = devices.clone().filter(|r| r.driver.as_str() == "-").count();
-        let with = devices.count() - without;
-        out.line(ctx, "");
-        out.line_fmt(ctx, format_args!(
-            "{} device(s) with a driver, {} without - hardware <device> for one in full", with, without));
-        if !f.drivers_known {
-            out.line(ctx, "(the supervisor did not answer, so which service drives which device is not shown)");
-        }
-    }
+    if !explicit { hw_counts(ctx, out, f); }
     if f.dropped > 0 {
         out.line_fmt(ctx, format_args!("({} more row(s) did not fit - the view holds {})", f.dropped, HW_ROWS));
     }
@@ -10656,6 +10779,61 @@ fn hw_report(ctx: &ShellCtx, out: &mut Out, f: &HwFacts) {
     hw_cpu_debug(ctx, out);
 }
 
+/// What this machine has, for a program to read (`docs/driver-discovery.md` 6): a record for the machine, then one for each
+/// device. It names hardware and never the machine or its owner: no serial number, network address, disk name or user.
+///
+/// What was not looked at is said, never left to be taken for "nothing there": the machine's `state` says which bus was not
+/// read or is not here, and how much did not fit, and a device whose driver could not be asked about is `not known`.
+#[inline(never)]
+fn build_hw_inventory(ctx: &ShellCtx, f: &HwFacts) -> Table {
+    let mut t = Table::new(&["bus", "at", "id", "class", "manufacturer", "kind", "driver", "state"]);
+    // A package manifest's name for the architecture, which is what this is matched against.
+    let arch = if ARCH == "arm" { "armv7" } else { ARCH };
+    let state = match (f.dropped, f.pci_bus, f.usb_host) {
+        (0, true, true) => HwText::<48>::of(format_args!("all listed")),
+        (0, false, true) => HwText::of(format_args!("no PCI bus read")),
+        (0, true, false) => HwText::of(format_args!("all listed, no USB host")),
+        (0, false, false) => HwText::of(format_args!("no PCI bus read, no USB host")),
+        (n, _, _) => HwText::of(format_args!("{} more did not fit", n)),
+    };
+    let row = [t.intern(b"machine"), Value::Empty, t.intern(arch.as_bytes()), Value::Empty, Value::Empty,
+        t.intern(concat!("GodspeedOS ", env!("CARGO_PKG_VERSION")).as_bytes()), Value::Empty, t.intern(state.as_str().as_bytes())];
+    t.add_row(&row);
+    for r in f.rows[..f.n].iter().filter(|r| matches!(r.section, "pci" | "soc" | "display" | "usb")) {
+        let (mut at, mut class, mut maker) = (Value::Empty, Value::Empty, None);
+        let (bus, id) = if let Some(d) = r.pci {
+            at = t.intern(r.device.as_str().as_bytes());
+            class = t.intern(HwText::<8>::of(format_args!("{:06x}", d.class)).as_str().as_bytes());
+            maker = hw_vendor(d.vendor);
+            ("pci", HwText::<20>::of(format_args!("{:04x}:{:04x}", d.vendor, d.device)))
+        } else if let Some(d) = r.usb {
+            maker = hw_usb_vendor(d.vid);
+            at = t.intern(HwText::<48>::of(format_args!("{} {}", r.host.as_str(), d.socket())).as_str().as_bytes());
+            ("usb", HwText::of(format_args!("{:04x}:{:04x}", d.vid, d.pid)))
+        } else if r.section == "usb" {
+            ("usb", r.device)
+        } else {
+            // On no bus: the fixed name a driver's contract uses (`hw_device`), which is this row's with underscores.
+            let mut id = r.device;
+            for b in id.b[..id.n as usize].iter_mut().filter(|b| **b == b'-') { *b = b'_'; }
+            ("none", id)
+        };
+        // With no answer from the supervisor every driver reads as absent, and that is not what is known.
+        let state = match r.state {
+            "not needed" | "in use" => r.state,
+            _ if !f.drivers_known => "not known",
+            // Its class has a driver here, which drives another device: this one has none.
+            "not driven" if r.driver.as_str() == "-" => "no driver",
+            s => s,
+        };
+        let row = [t.intern(bus.as_bytes()), at, t.intern(id.as_str().as_bytes()), class, maker.map_or(Value::Empty, |m| t.intern(m.as_bytes())), t.intern(r.kind.as_str().as_bytes()),
+            if matches!(r.driver.as_str(), "" | "-") { Value::Empty } else { t.intern(r.driver.as_str().as_bytes()) }, t.intern(state.as_bytes())];
+        t.add_row(&row);
+    }
+    if t.overflow() { term::println(ctx, "hardware inventory: more devices than a table holds - the list is not all of them"); }
+    t
+}
+
 /// Print a record table as a grid through `out`, so a view reads the same at the prompt, inside
 /// `hardware report` and in a capture. An empty table prints `empty` instead, indented as rows are.
 fn hw_grid(ctx: &ShellCtx, out: &mut Out, t: &Table, empty: &str) {
@@ -10956,7 +11134,7 @@ fn hw_col(line: &str, from: usize, to: usize) -> &str {
     core::str::from_utf8(b.get(from..to.min(b.len())).unwrap_or(&[])).unwrap_or("").trim()
 }
 
-/// `hardware compare <report>`: what changed since a saved `hardware` or `hardware report` - a device
+/// `hardware compare <report>`: what changed since a saved `hardware report` - a device
 /// added, removed, or now with a different kind, driver or state. The detail column is not compared:
 /// it carries live numbers (free memory) that differ on every run. Records: `change`, `device`, `was`,
 /// `now`; `None` when the file cannot be read, said on the console.
@@ -11000,7 +11178,7 @@ fn build_hw_compare(ctx: &ShellCtx, cwd: &Cwd, f: &HwFacts, path: &str) -> Optio
     }
     if ns == 0 {
         term::println_fmt(ctx, format_args!(
-            "hardware compare: '{}' holds no hardware overview - it should be the output of `hardware` or `hardware report`", path));
+            "hardware compare: '{}' holds no hardware overview - save one with `hardware report | write <file>`", path));
         return None;
     }
     let mut t = Table::new(&["change", "device", "was", "now"]);
@@ -11117,7 +11295,7 @@ fn build_hardware_table(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Option<Table> {
     match arg.trim() {
         "interrupts" => return build_hw_interrupts_table(ctx),
         "firmware" => return Some(hw_firmware_records(ctx)),
-        a @ ("problems" | "tree" | "events") => {
+        a @ ("problems" | "tree" | "events" | "inventory") => {
             let mut f = HwFacts {
                 rows: [HwRow::EMPTY; HW_ROWS], n: 0, cores: 0, total_frames: 0, free_frames: 0,
                 pci_bus: false, usb_host: false, drivers_known: false, dropped: 0,
@@ -11126,6 +11304,7 @@ fn build_hardware_table(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Option<Table> {
             return match a {
                 "problems" => Some(build_hw_problems(ctx, &f)),
                 "tree" => Some(build_hw_tree(ctx, &f)),
+                "inventory" => Some(build_hw_inventory(ctx, &f)),
                 _ => match build_hw_events(ctx, &f) {
                     Some((t, _, _)) => Some(t),
                     None => {
@@ -16905,7 +17084,7 @@ fn pipe_produce(ctx: &ShellCtx, cwd: &Cwd, stage: &str, s: &mut Stream) -> Resul
     // `hardware` and `hardware <sections>` are a table; one device is labelled lines.
     let hardware_records = c0 == "hardware" && {
         let a = split_first(stage).1.trim();
-        a.is_empty() || matches!(a, "status" | "interrupts" | "problems" | "tree" | "firmware" | "events")
+        a.is_empty() || matches!(a, "status" | "interrupts" | "problems" | "tree" | "firmware" | "events" | "inventory")
             || a.starts_with("compare ") || hw_sections(a).is_some()
     };
     // `events log boot` is text, not records: the boot record is 32 KiB and a table's string arena
@@ -17168,8 +17347,12 @@ fn paginate_sink(ctx: &ShellCtx, s: &Stream, out: &mut Out, depth: u8) -> Result
         // A table pages WITH ITS COLUMN HEADER PINNED, which is the one thing the console's
         // scrollback cannot do for you: scrolled back through a grid, the column names are off the
         // top and the columns are unlabelled.
-        Stream::Table(t) => paginate_table(ctx, t, &|_, _| 0, 0),
-        Stream::Bytes(c) => paginate_bytes(ctx, c.bytes()),
+        Stream::Table(t) => {
+            if !paginate_table(ctx, t, &|_, _| 0, 1) { paginate_fitted(ctx, t.nrows()); }
+        }
+        Stream::Bytes(c) => {
+            if let Some(n) = paginate_bytes(ctx, c.bytes()) { paginate_fitted(ctx, n); }
+        }
     }
     Ok(())
 }
@@ -17290,12 +17473,13 @@ fn pipe_transform(ctx: &ShellCtx, stage: &str, cmd: &str, s: &mut Stream) -> boo
                 match fmt {
                     "json" => t.to_json(&mut sink),
                     "yaml" => t.to_yaml(&mut sink),
+                    "toml" => t.to_toml(&mut sink),
                     // The GRID, as a pipe stage. It existed as the console rendering of every record
                     // source but could not be ASKED for, so a producer that draws something else on
                     // the console - `trace deps` draws a tree - had no way to offer the table. One
                     // producer, three renderings, and the choice belongs to the reader.
                     "grid" => t.to_grid(&mut sink),
-                    _ => { term::println(ctx, "to: unknown format (try: to json | to yaml | to grid)"); return false; }
+                    _ => { term::println(ctx, "to: unknown format (try: to json | to yaml | to toml | to grid)"); return false; }
                 }
             }
             *s = Stream::Bytes(c);
@@ -18380,6 +18564,8 @@ fn install_asks(ctx: &ShellCtx, spec: &str, q: &mut [u8; 512]) -> Option<([u8; 5
     for r in 0..t.nrows() {
         if r == status { continue; }
         let p = t.cell_bytes(r, 0);
+        // WHICH device, before the question: "device" alone does not say what is being agreed to.
+        if p == b"device" { term::println_fmt(ctx, format_args!("It is for {}.", core::str::from_utf8(t.cell_bytes(r, 1)).unwrap_or("a device"))); }
         if pn + p.len() + 2 > peers.len() { break; }
         if pn > 0 { peers[pn] = b','; pn += 1; }
         peers[pn..pn + p.len()].copy_from_slice(p);
@@ -19308,7 +19494,13 @@ fn paginate_line(ctx: &ShellCtx, f: &mut FrameBuf, line: &[u8], cols: usize) {
 ///
 /// `#[inline(never)]`: called from `pipe_run`, whose frame already carries a 16 KiB `Stream`.
 #[inline(never)]
-fn paginate_bytes(ctx: &ShellCtx, b: &[u8]) {
+/// Printed without paging: said, because a stage that was asked for and does nothing reads as broken.
+fn paginate_fitted(ctx: &ShellCtx, n: usize) {
+    term::println_fmt(ctx, format_args!("paginate: {} line{} - all of it fits on this screen, so there is nothing to scroll", n, if n == 1 { "" } else { "s" }));
+}
+
+/// Page `b`. The number of lines when they fitted and were only printed; `None` when they were paged.
+fn paginate_bytes(ctx: &ShellCtx, b: &[u8]) -> Option<usize> {
     let (rows, cols) = ctx.console_dims();
     // UNKNOWN GEOMETRY IS NOT "NO TERMINAL" - the same rule `help` and `edit` follow. A failed
     // lookup returns 0, and treating that as a reason to skip paging would make the feature vanish
@@ -19317,20 +19509,21 @@ fn paginate_bytes(ctx: &ShellCtx, b: &[u8]) {
     let cols = if cols == 0 { 80 } else { cols as usize };
     let lines = Lines::new(b);
     let total = lines.count();
-    if total == 0 { return; }
-    // It already fits. Entering a pager to show four lines is a mode the reader then has to leave,
+    if total == 0 { return Some(0); }
+    // It already fits, with the line that says so and the prompt. Entering a pager to show four lines is a mode the reader then has to leave,
     // which is worse than the problem; `help` makes the same call.
-    if total + 1 <= rows {
+    if total + 2 <= rows {
         let mut f = FrameBuf::new();
         for i in 0..total { paginate_line(ctx, &mut f, lines.line(i), cols); }
         f.flush(ctx);
-        return;
+        return Some(total);
     }
     let frame = core::cell::RefCell::new(FrameBuf::new());
     line_pager(ctx, total, rows,
         &|_| 0,
         &|c, i| { let mut f = frame.borrow_mut(); paginate_line(c, &mut f, lines.line(i), cols); },
         &|c| frame.borrow_mut().flush(c));
+    None
 }
 
 /// Page a record `Table`, keeping its COLUMN HEADER pinned.
@@ -19348,7 +19541,7 @@ fn paginate_bytes(ctx: &ShellCtx, b: &[u8]) {
 #[inline(never)]
 fn paginate_table(ctx: &ShellCtx, t: &Table,
                   pinned_extra: &dyn Fn(&ShellCtx, &mut FrameBuf) -> usize,
-                  extra_hint: usize) {
+                  extra_hint: usize) -> bool {
     let (rows, _cols) = ctx.console_dims();
     let rows = if rows == 0 { 24 } else { rows as usize };
     let w = t.grid_widths();
@@ -19362,7 +19555,7 @@ fn paginate_table(ctx: &ShellCtx, t: &Table,
         lb.flush_into(ctx, &mut f);
         for r in 0..t.nrows() { t.grid_row(&mut lb, r, &w); lb.flush_into(ctx, &mut f); }
         f.flush(ctx);
-        return;
+        return false;
     }
     // ONE FRAME, A DOZEN SYSCALLS. Every line goes into a shared `FrameBuf` and out in 256-byte
     // writes, flushed just before the status line. Writing each row straight to the console cost two
@@ -19385,6 +19578,7 @@ fn paginate_table(ctx: &ShellCtx, t: &Table,
             lb.flush_into(c, &mut f);
         },
         &|c| frame.borrow_mut().flush(c));
+    true
 }
 
 /// A frame accumulator for the pager: many lines, few console writes.
@@ -23654,6 +23848,17 @@ fn chaos_spawn_storm(ctx: &ShellCtx, _cwd: &Cwd, tok: &[&str], ntok: usize) -> R
     let mut i = 1;
     while i < ntok { if let Some(n) = parse_u32(tok[i]) { count = n; } i += 1; }
     let count = count.clamp(1, SPAWN_STORM_MAX);
+
+    // One left by a `max-carnage` that ended before its last start was carried out (backlog/244) would refuse this storm's first and be
+    // missed from its count at the end. Bounded, and said.
+    let mut left = 0u32;
+    while left < 8 && slot_of(ctx, "mem-pressure").is_some() {
+        let _ = ctx.kill("mem-pressure");
+        left += 1;
+        let t = gs::task::epoch_secs_monotonic(ctx);
+        while slot_of(ctx, "mem-pressure").is_some() && gs::task::epoch_secs_monotonic(ctx) - t < KILL_SETTLE_SECS { gs::task::yield_now(ctx); }
+    }
+    if left > 0 { term::println(ctx, "chaos spawn-storm: a mem-pressure task from an earlier run was still here - removed first"); }
 
     // The storm's verdict IS a memory measurement, so without the figures it does not run
     // (`backlog/fixed/80` K18: they read as 0, and "0 below baseline" would have passed).

@@ -104,9 +104,11 @@
           "description": "ANY PCI device, named by the industry-standard 24-bit (class, subclass, prog-if) triple as six hex digits - e.g. \"010601\" AHCI, \"020000\" ethernet, \"0c0330\" xHCI. A driver for a device this kernel has never heard of needs NO kernel change: the supervisor puts the code in the spawn request and the PCI scan answers it. The runtime BAR ADDRESS is the one fact never written down (step D1)."
         },
         "hw_pci_id": {
-          "type": "string",
-          "pattern": "^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$",
-          "description": "WHICH device of `hw_pci_class`, by its vendor and device IDs (`10ec:8139`), for a driver written for one chip. It narrows the class and never replaces it: the class is what the kernel checks the named device against. The supervisor asks `hw-enumerator` for that device and starts the driver on it or not at all, never on another of the class. Without it the driver is given the first device of its class. Of two identical devices it is the first on the bus. Not with `hw_device`: a device on the board has no PCI ID (backlog/fixed/127)."
+          "oneOf": [
+            { "type": "string", "pattern": "^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$" },
+            { "type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": true, "items": { "type": "string", "pattern": "^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$" } }
+          ],
+          "description": "WHICH device of `hw_pci_class`, by its vendor and device IDs (`10ec:8139`), for a driver written for one chip, or a list of up to 16, on one line, for chips it drives alike: it is given the first of them this machine has. It narrows the class and never replaces it: the class is what the kernel checks the named device against. The supervisor asks `hw-enumerator` for that device and starts the driver on it or not at all, never on another of the class. Without it the driver is given the first device of its class. Of two identical devices it is the first on the bus. Not with `hw_device`: a device on the board has no PCI ID (backlog/fixed/127)."
         },
         "hw_pci_bar": {
           "description": "Which BAR holds this device's registers - an INDEX (xHCI 0, AHCI 5), never an address - or \"auto\" for the first mapped MEMORY BAR. Belongs to the DRIVER, not the bus, which is why the contract states it.",
@@ -120,9 +122,11 @@
           "description": "This driver takes an interrupt, so the kernel allocates a vector and programs MSI/MSI-X at spawn. Without it the driver polls. Reconciled against the supervisor's spawn row: a contract that stops declaring it while the row still asks for a vector is a FAIL, not a silent downgrade."
         },
         "hw_usb": {
-          "type": "string",
-          "pattern": "^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$",
-          "description": "An INSTALLED driver package's USB device, by its vendor and product IDs (`0403:6001`). A USB device has no register window of its own: its host (`xhci`, `dwc2`, `ehci`) binds it and the supervisor starts this driver when the host reports it attached, with that host as its peer; the driver asks the host for its transfers through `gs::driver::bus`. Stopped when the device leaves, started again when it returns. A device a GodspeedOS driver drives (the RTL8188CUS dongle, `wifi-usb`) is taken over while this package is installed (docs/developer-services-design.md 13.1). Mutually exclusive with `hw_pci_class`."
+          "oneOf": [
+            { "type": "string", "pattern": "^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$" },
+            { "type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": true, "items": { "type": "string", "pattern": "^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$" } }
+          ],
+          "description": "An INSTALLED driver package's USB device, by its vendor and product IDs (`0403:6001`), or a list of up to 16, on one line: it drives one of them at a time. A USB device has no register window of its own: its host (`xhci`, `dwc2`, `ehci`) binds it and the supervisor starts this driver when the host reports it attached, with that host as its peer; the driver asks the host for its transfers through `gs::driver::bus`. Stopped when the device leaves, started again when it returns. A device a GodspeedOS driver drives (the RTL8188CUS dongle, `wifi-usb`) is taken over while this package is installed (docs/developer-services-design.md 13.1). Mutually exclusive with `hw_pci_class`."
         },
         "hw_usb_class": {
           "type": "string",

@@ -318,7 +318,7 @@ way; a package that dies is restarted from the disk up to 5 times a boot and the
 contract's memory limit up to 64 MiB, and **no privilege**, which is not asked and cannot be granted. There is one
 exception, the driver of a built-in keyboard, below.
 
-**A driver** is asked about its device as well (`device`): a PCI device by class, or by class and chip (`hw_pci_id`) - its registers, and its interrupt
+**A driver** is asked about its device as well (`device`): a PCI device by class, or by class and chip (`hw_pci_id`, one or a list) - its registers, and its interrupt
 when the contract asks - or a USB device by vendor and product, reached through its host and started only while it
 is attached. One that asks for a DMA arena lists `memory` too and is then asked a SECOND question, because where no
 IOMMU confines the device its driver can read and write all of memory:

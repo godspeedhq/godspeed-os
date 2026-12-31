@@ -111,7 +111,7 @@ REPLACEMENT = {
     "signal_input_ready": "gs::driver::input::ready",
     "device_power": "gs::driver::power::set",
     "board_mac": "gs::driver::device::board_mac",
-    "nic_vendor_device": "gs::driver::device::nic_vendor_device",
+    "nic_vendor_device": "gs::driver::device::pci_id",
     "emmc_base_clock_hz": "gs::driver::device::emmc_base_clock_hz",
     "pci_cfg_read": "gs::driver::device::pci_cfg_read",
     "probe_mode": "gs::program::mode",

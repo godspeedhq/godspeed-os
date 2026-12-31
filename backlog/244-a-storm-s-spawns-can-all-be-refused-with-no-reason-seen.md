@@ -16,6 +16,10 @@ task: 'mem-pressure' spawned OK on core 3 (slot 11)
 The kernel survived and the late task was reaped by the next run. So `chaos` was told no before the supervisor had acted on the request. Which step refused, and with
 what error, is not known: `chaos` counts a failed spawn and drops its error (`services/chaos/src/main.rs`).
 
+**Seen again the same day, from the other side.** `chaos max-carnage all-services 2` removed its memory-pressure task and ended, and a start it had asked for was carried out after that.
+The task stayed, holding 28 MiB, until the next command. `chaos spawn-storm` then could not start its own, and failed its verdict because one task fewer was there at the end. The storm now removes
+such a task first, and says so. That is no answer to item 2.
+
 ## Next
 
 1. Have `chaos` say the error of the first refused spawn, so a report can be read without a guess.

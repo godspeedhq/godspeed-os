@@ -14,4 +14,5 @@ log_write = true      # write lines to the kernel log
 # The device: a USB one, by its vendor and product IDs. A USB device has no registers of its own; its host
 # binds it and gives this driver a capability to it (`gs::driver::bus`). This one is QEMU's FTDI serial
 # adapter (`-device usb-serial`), 0403:6001, on its xHCI.
-hw_usb = "0403:6001"
+# The first is another adapter of the same maker, which QEMU has not got: the driver is given the one that is here.
+hw_usb = ["0403:6010", "0403:6001"]

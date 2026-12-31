@@ -69,7 +69,7 @@ event record afresh before the hardware checks run. Where each comes from:
   the bridge's own configuration space; a USB device hangs under the host that bound it.
 - `firmware` - each radio's driver already reports its chip and firmware (`wifi hardware <radio>`); this
   asks them. A controller's own ROM is not read, and the view says only firmware this OS loads is listed.
-- `compare <report>` - reads a saved `hardware report` (or `hardware` text) and lists devices added,
+- `compare <report>` - reads a saved `hardware report` and lists devices added,
   removed, or with a different kind, driver or state. The detail column is not compared: it holds live
   numbers, such as free memory, that differ on every run.
 - `events` - the supervisor keeps a bounded record of what it sees happen to the devices it drives: a
@@ -80,9 +80,8 @@ event record afresh before the hardware checks run. Where each comes from:
 
 **Not built**, answering `designed, not built yet` rather than being mistaken for a device: `power`.
 
-A USB device is named by its IDs (`0bda:8176`), and two alike by the port as well (`0bda:8176@3`). On the Pi 2
-the `usb` section lists everything plugged in, whoever drives it (`backlog/fixed/168`). On `xhci` and `ehci` it still lists
-only the devices the supervisor starts a driver for, such as the USB WiFi dongle.
+A USB device is named by its IDs (`0bda:8176`), and two alike by the port as well (`0bda:8176@3`). The `usb` section lists
+everything plugged in, whoever drives it (`backlog/fixed/168`).
 
 ## 1. Verbs
 
@@ -97,6 +96,7 @@ only the devices the supervisor starts a driver for, such as the USB WiFi dongle
 | `hardware interrupts` | report, pipes | each PCI device's interrupt route - MSI vector and target APIC, MSI-X, or legacy line - and its driver; records `device`, `route`, `driver` |
 | `hardware why <device>` | report, pipes as lines | who drives it, why that service, and the reason the supervisor records beside its spawn row |
 | `hardware report` | report, pipes as lines | everything, for a bug report: the overview, problems, interrupts, firmware, events, every driven device in full, the cores |
+| `hardware inventory` | records | what this machine has, for a program to read (section 2b) |
 | `hardware problems` | report, pipes | what is wrong now; records `severity`, `device`, `problem`, `detail` |
 | `hardware tree` | report, pipes | every device by how it connects; records `device`, `parent`, `kind`, `driver` |
 | `hardware firmware` | report, pipes | each radio's chip and firmware, as its driver reports them; records `device`, `driver`, `chip`, `firmware` |
@@ -121,20 +121,25 @@ only the devices the supervisor starts a driver for, such as the USB WiFi dongle
 
 ```
 gsh> hardware
-x86_64 - 4 core(s), 7 GiB
+x86_64 - 4 core(s), 8 GiB
 
-cpu
-  DEVICE      KIND                 DRIVER         STATE       DETAIL
-  core 0      cpu core             kernel         up          boot core
-  ...
-pci
-  DEVICE      KIND                 DRIVER         STATE       DETAIL
-  00:10.0     USB 3 (xHCI)         xhci           running     AMD 1022:7914, IRQ line 11
-  00:18.0     host bridge          -              not needed  AMD 1022:...., no IRQ line
-  ...
+SECTION  DEVICE     KIND            DRIVER                     STATE       DETAIL
+cpu      4 cores    cpu core        kernel                     up
+memory   ram        system RAM      kernel                     in use      7953 MiB total, 7925 MiB free
+pci      00:02.0    display (VGA)   godspeed/ironlake-display  running     Intel 8086:0046
+         00:16.3    communication   -                          no driver   Intel 8086:3b67
+         ...
+         and 6 that need no driver - hardware pci lists them
+usb      147e:2016  USB device      godspeed/upek-finger       running     Upek, on ehci, port 1.3
+         ...
 
-9 device(s) with a driver, 1 without - hardware <device> for one in full
+20 device(s) with a driver, 1 without - hardware <device> for one in full
 ```
+
+**Everything is under one heading, to fit a screen.** Cores that are all the same are one line, and what needs no driver is a count. A section asked for by name (`hardware pci`,
+`hardware cpu`) has every row, with its interrupt line, and so has `hardware report`, which is the one to save for `hardware compare`. In a pipe, `hardware` is a record for each device, all of them.
+
+**Only what the hardware says is shown.** The kind is the device's own class code, the maker is its vendor number looked up in the public list, and what a device does not say is left out.
 
 **An installed package is named as a driver**, by its whole name, on the PCI device, the USB device or the device on no bus that it holds. The columns are as
 wide as the names shown. A **bridge** reads `not needed` and is counted neither way: it is the bus itself, set up by the firmware.
@@ -212,6 +217,41 @@ gsh> hardware status | where name=battery | select value
 - **One that is there and could not tell is a failure:** it is named, with its reason, and the command fails.
 - Nothing is kept between two runs. In a pipe, `from` is who said it.
 - **A laptop may have a key for it.** On a ThinkPad X201 the ThinkVantage key shows it at the prompt, and what was being typed comes back under it (`gs::io::keys::STATUS_SIGNAL`).
+
+## 2b. `hardware inventory`: what this machine has, for a program to read
+
+One record for the machine, then one for each device: `bus`, `at`, `id`, `class`, `manufacturer`, `kind`, `driver`, `state`. It is
+what a driver is looked for by (`docs/driver-discovery.md`), here or on another machine. Two of the ThinkPad X201's, as
+`hardware inventory | to toml` writes them:
+
+```toml
+[[record]]
+bus = "machine"
+id = "x86_64"
+kind = "GodspeedOS 0.35.0"
+state = "all listed"
+
+[[record]]
+bus = "pci"
+at = "00:02.0"
+id = "8086:0046"
+class = "030000"
+manufacturer = "Intel"
+kind = "display (VGA)"
+driver = "godspeed/ironlake-display"
+state = "running"
+```
+
+- **The machine's own record** has its architecture as `id`, as a package's manifest names it, and its release as `kind`. Its
+  `state` is `all listed`, or says that there is no USB host, that no PCI bus was read, or how many devices did not fit. A part on no bus is listed
+  only while something drives it, since nothing else reports it.
+- `id` is the maker and the part on PCI and USB, and on no bus the name a driver's contract uses (`hw_device`). `manufacturer`
+  is who that maker is, for the ones the shell knows, and is left out for any other. No device says what year it was made.
+- A device's `state` is `running`, `not running`, `no driver`, `not needed`, `in use`, `off`, `not driven` (the driver has the card and cannot
+  work it), or `not known` when the supervisor did not answer. **`running` says a driver runs, not that everything the device can do works.**
+- It holds no serial number, network address, disk name or user name.
+
+`hardware inventory | to json | write /machine.json` keeps it, and `hardware inventory | where state="no driver"` says what is missing.
 
 ## 3. Pipes (rule 12)
 

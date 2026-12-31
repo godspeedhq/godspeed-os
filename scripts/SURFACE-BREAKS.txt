@@ -155,3 +155,19 @@
 + record services/shell/src/main.rs:build_hardware_status_table part
 + record services/shell/src/main.rs:build_hardware_status_table value
 + util sub hardware status
+
+## 2026-12-31: hw_pci_id and hw_usb take a list as well as one ID, so every contract that was valid still is (backlog/245); gs::driver::device::nic_vendor_device is now pci_id, because it answers for any PCI device and its name said otherwise
+- gs driver::device fn nic_vendor_device(_:&ServiceContext)->u32
+- contract constraint $.capabilities.hw_pci_id maxItems=16
+- contract constraint $.capabilities.hw_pci_id minItems=1
+- contract constraint $.capabilities.hw_pci_id uniqueItems=true
+- contract constraint $.capabilities.hw_pci_id[] pattern="^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$"
+- contract constraint $.capabilities.hw_usb maxItems=16
+- contract constraint $.capabilities.hw_usb minItems=1
+- contract constraint $.capabilities.hw_usb uniqueItems=true
+- contract constraint $.capabilities.hw_usb[] pattern="^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$"
++ contract type $.capabilities.hw_pci_id array
++ contract type $.capabilities.hw_pci_id[] string
++ contract type $.capabilities.hw_usb array
++ contract type $.capabilities.hw_usb[] string
++ gs driver::device fn pci_id(_:&ServiceContext)->Option<(u16,u16)>

@@ -172,11 +172,11 @@ fn stand_down(ctx: &ServiceContext, driver: &str, pkg: &str) {
 /// The question whose answer names the device a contract is given for the flags `hw`: a PCI class, and the chip when the
 /// contract names one. `None` for a device no bus has. Asked at a start and again by a respawned supervisor, so both
 /// record the same device.
-fn on_bus(c: &check::Contract, hw: u32) -> Option<(u32, Option<(u16, u16)>)> {
+fn on_bus(c: &check::Contract, hw: u32) -> Option<(u32, check::Ids)> {
     use godspeed_sdk::service_context::hwclass;
     if hw & hwclass::PCI != 0 { return Some((hw & 0x00FF_FFFF, c.pci_id)); }
-    if hw & !hwclass::PCI_CONFINE == hwclass::EHCI { return Some((crate::EHCI_CLASS, None)); }
-    crate::kind_bus_class(hw).map(|class| (class, None))
+    if hw & !hwclass::PCI_CONFINE == hwclass::EHCI { return Some((crate::EHCI_CLASS, check::Ids::NONE)); }
+    crate::kind_bus_class(hw).map(|class| (class, check::Ids::NONE))
 }
 
 /// A device key as a person reads it.
@@ -264,9 +264,9 @@ struct Entry {
     /// ...or the USB device (vendor, product) a driver HOLDS, through its host: one installed driver per device. Taken
     /// away when it gives the device back (`give_back`).
     usb: Option<(u16, u16)>,
-    /// The USB device its contract NAMES, kept when it gives the device back: a replug finds the package by it, and
+    /// The USB devices its contract NAMES, kept when it gives the device back: a replug finds the package by them, and
     /// starts it again (`usb_report`).
-    usb_named: Option<(u16, u16)>,
+    usb_named: check::Ids,
     /// The binding its host was asked to give it (`usbdev::Bound::gen`), of this device
     /// alone; 0 for none. Another binding of the same device is one it cannot reach.
     usb_gen: u32,
@@ -292,6 +292,11 @@ fn name_hash(name: &str) -> u32 {
 impl Entry {
     /// Does it drive this machine's WiFi card for the network?
     fn radio(&self) -> bool { self.device.is_some_and(|d| d.radio()) }
+    /// Is USB device `d` this driver's to keep a built-in one off? The one it holds - and, until a host's report says
+    /// which that is (`usb_gen` 0), any its contract names.
+    fn keeps(&self, d: (u16, u16)) -> bool {
+        self.usb == Some(d) || (self.usb.is_some() && self.usb_gen == 0 && self.usb_named.has(d))
+    }
     fn name(&self) -> &str { core::str::from_utf8(&self.name[..self.nl]).unwrap_or("") }
     fn version(&self) -> &str { core::str::from_utf8(&self.version[..self.vl]).unwrap_or("") }
 }
@@ -406,7 +411,7 @@ impl Installed {
         // none. Asked of the bus's reporter, not of the kernel, whose query 14 answers only for the device its
         // CALLER was granted (backlog/fixed/129).
         #[cfg(has_hw_enumerator)]
-        let nic_on_bus = crate::ask_bdf_answer(ctx, 0x02_00_00, None, 0).is_some_and(|bdf| bdf != 0);
+        let nic_on_bus = crate::ask_bdf_answer(ctx, 0x02_00_00, &check::Ids::NONE, 0).is_some_and(|bdf| bdf != 0);
         #[cfg(not(has_hw_enumerator))]
         let nic_on_bus = false;
         Installed { e: [None; MAX_INSTALLED], next_core: core::cell::Cell::new(0), image: None, boot_pending: false, boot_unread: true, boot_since: 0, boot_said: false, left: [0; MAX_INSTALLED], returned: [None; 4], usb: NO_USB, nic_on_bus }
@@ -422,15 +427,15 @@ impl Installed {
     /// The built-in driver of the device at `bdf`, which a package naming `key` and `id` was given: the driver to stand
     /// down, or `None` when the built-in driver of the class drives another device and keeps it (backlog/fixed/127). An error
     /// when `hw-enumerator` does not say which device that driver has: then nothing is stood down on a guess.
-    fn driver_of(&self, ctx: &ServiceContext, key: u32, id: Option<(u16, u16)>, bdf: u32) -> Result<Option<&'static str>, Text> {
+    fn driver_of(&self, ctx: &ServiceContext, key: u32, id: &check::Ids, bdf: u32) -> Result<Option<&'static str>, Text> {
         let Some(driver) = self.in_tree_driver(key) else { return Ok(None) };
         // The same question has the same answer: a package that names only the class is given the device the built-in is.
-        if id.is_none() || key & KIND_KEY != 0 { return Ok(Some(driver)); }
+        if id.is_empty() || key & KIND_KEY != 0 { return Ok(Some(driver)); }
         #[cfg(has_hw_enumerator)]
         {
             // Each built-in driver of the class: a machine with two EHCIs has one for each.
             for driver in crate::in_tree_drivers_of(key, self.nic_on_bus) {
-                match crate::ask_bdf_answer(ctx, key, crate::pci_id_of(driver), crate::nth_of(driver)) {
+                match crate::ask_bdf_answer(ctx, key, &crate::pci_id_of(driver), crate::nth_of(driver)) {
                     Some(b) if b == bdf => return Ok(Some(driver)),
                     // It has none here, and keeps nothing.
                     Some(0) => {}
@@ -562,7 +567,7 @@ impl Installed {
     /// the reconcile sweep and the startup convergence all ask, so none of them starts it beside the package.
     pub fn holds(&self, driver: &str) -> bool {
         self.e.iter().flatten().any(|x| x.device.is_some_and(|d| d.keeps_down(driver, self.nic_on_bus))
-            || x.usb.is_some_and(|d| self.in_tree_usb_driver(d) == Some(driver)))
+            || x.usb_named.iter().any(|d| x.keeps(d) && self.in_tree_usb_driver(d) == Some(driver)))
     }
 
     /// The host that has `dev` bound, as it last reported - `None` while none has it.
@@ -582,7 +587,11 @@ impl Installed {
         let Some(i) = self.find(pkg) else { return };
         let Some(mut e) = self.e[i] else { return };
         let device = e.device.take();
-        let usb = e.usb.take();
+        let kept: [Option<&'static str>; check::IDS_MAX] = {
+            let mut of = e.usb_named.iter().map(|d| e.keeps(d).then(|| self.in_tree_usb_driver(d)).flatten());
+            core::array::from_fn(|_| of.next().flatten())
+        };
+        e.usb = None;
         self.e[i] = Some(e);
         if let Some((key, holder)) = device.and_then(|d| d.from.map(|h| (d.key, h))) {
             ctx.log_fmt(format_args!("supervisor: {}'s device ({}) goes back to {}", pkg, device_text(key).as_str(), holder));
@@ -595,20 +604,27 @@ impl Installed {
         if let Some(d) = device.filter(|d| d.bdf.is_none() && !d.fronted()) {
             for driver in crate::in_tree_drivers_of(d.key, self.nic_on_bus) { self.give(driver); }
         }
-        if let Some(((v, p), holder)) = usb.and_then(|d| self.in_tree_usb_driver(d).map(|h| (d, h))) {
-            ctx.log_fmt(format_args!("supervisor: {}'s USB device {:04x}:{:04x} goes back to {}", pkg, v, p, holder));
+        for holder in kept.into_iter().flatten() {
+            ctx.log_fmt(format_args!("supervisor: {}'s USB device goes back to {}", pkg, holder));
             self.give(holder);
         }
     }
 
-    /// Record the USB device `pkg` holds - and, when it holds one, that its contract names it.
-    fn usb_of(&mut self, pkg: &str, usb: Option<(u16, u16)>) {
+    /// Record the USB devices `pkg`'s contract names, and the one it holds: the first of them until a host has one of them.
+    fn usb_of(&mut self, pkg: &str, named: check::Ids, holds: Option<(u16, u16)>) {
         if let Some(i) = self.find(pkg) {
             if let Some(mut e) = self.e[i] {
-                e.usb = usb;
-                if usb.is_some() { e.usb_named = usb; }
+                e.usb = holds;
+                e.usb_named = named;
                 self.e[i] = Some(e);
             }
+        }
+    }
+
+    /// `pkg` was not started, so it holds no USB device. Its contract still names them.
+    fn usb_none(&mut self, pkg: &str) {
+        if let Some(i) = self.find(pkg) {
+            if let Some(mut e) = self.e[i] { e.usb = None; self.e[i] = Some(e); }
         }
     }
 
@@ -621,7 +637,7 @@ impl Installed {
         let before = core::mem::replace(slot, now);
         for d in before.iter().map(|b| (b.vid, b.pid)).filter(|&d| self.host_of(d).is_none()) {
             for x in self.e.iter().flatten() {
-                if x.usb_named == Some(d) && alive(ctx, x.name()) {
+                if x.usb == Some(d) && alive(ctx, x.name()) {
                     let _ = ctx.kill(x.name());
                     ctx.log_fmt(format_args!("supervisor: installed {} stopped - its USB device is not attached", x.name()));
                 }
@@ -635,14 +651,17 @@ impl Installed {
         let usbdev::Bound { gen, vid, pid } = dev;
         // Of two alike, a package drives the first: this is the other.
         if self.usb.get(host as usize).and_then(|r| r.of((vid, pid))) != Some(&dev) { return false; }
-        let Some(i) = self.e.iter().position(|x| x.is_some_and(|x| x.usb_named == Some((vid, pid)))) else { return false };
+        let Some(i) = self.e.iter().position(|x| x.is_some_and(|x| x.usb_named.has((vid, pid)))) else { return false };
         let Some(mut e) = self.e[i] else { return false };
         if alive(ctx, e.name()) {
-            if e.usb_gen == gen { return true; }
+            if e.usb == Some((vid, pid)) && e.usb_gen == gen { return true; }
+            // It drives another of the devices its contract names, which is still here. One at a time: this one is not its.
+            if e.usb_gen != 0 && e.usb.is_some_and(|d| d != (vid, pid) && self.host_of(d).is_some()) { return false; }
             // Started by the supervisor before this one, so which binding it was given is not known: taken to be this one.
             // Where the host bound the device afresh in between, the driver finds it has no device.
             if e.usb_gen == 0 {
                 e.usb_gen = gen;
+                e.usb = Some((vid, pid));
                 self.e[i] = Some(e);
                 return true;
             }
@@ -815,18 +834,18 @@ impl Installed {
         };
         self.note_tells(pkg, &c.contract);
         if c.kind != Kind::Driver { return; }
-        let holder = match (device_key(&c.contract), c.contract.usb) {
-            (Some(key), _) => {
+        let holder = match device_key(&c.contract) {
+            Some(key) => {
                 // WHICH device it holds is asked again, by the question its start asked. Unanswered, the built-in
                 // driver of its class is taken to be the one it displaced, and the device to be any of its class
                 // ([`Held::same`]): a driver kept stopped costs its device, two on one device cost the machine.
                 let hw = device_grant(&c.contract).map(|g| g.on(ctx.soc() != godspeed_sdk::service_context::soc::NONE));
                 let ask = hw.ok().and_then(|hw| on_bus(&c.contract, hw));
                 #[cfg(has_hw_enumerator)]
-                let mut bdf = match ask { Some((class, id)) => crate::ask_bdf_answer(ctx, class, id, 0), None => Some(0) };
+                let mut bdf = match ask { Some((class, id)) => crate::ask_bdf_answer(ctx, class, &id, 0), None => Some(0) };
                 #[cfg(not(has_hw_enumerator))]
                 let mut bdf = Some(0);
-                let from = match bdf.map(|b| self.driver_of(ctx, key, c.contract.pci_id, b)) {
+                let from = match bdf.map(|b| self.driver_of(ctx, key, &c.contract.pci_id, b)) {
                     Some(Ok(from)) => from,
                     _ => {
                         ctx.log_fmt(format_args!("supervisor: installed {}: which device it holds could not be asked - every built-in driver of its class stays down", pkg));
@@ -843,8 +862,16 @@ impl Installed {
                 }
                 from
             }
-            (None, Some((v, p))) => { self.usb_of(pkg, Some((v, p))); self.in_tree_usb_driver((v, p)) }
-            (None, None) => return,
+            None if c.contract.usb.is_empty() => return,
+            // Which of them it holds is not known until a host reports it (`usb_arrived`), so the built-in driver of each stays down.
+            None => {
+                let named = c.contract.usb;
+                self.usb_of(pkg, named, named.first());
+                for d in named.iter() {
+                    if let Some(holder) = self.in_tree_usb_driver(d) { stand_down(ctx, holder, pkg); }
+                }
+                None
+            }
         };
         if let Some(holder) = holder { stand_down(ctx, holder, pkg); }
     }
@@ -865,7 +892,7 @@ impl Installed {
     fn remember(&mut self, slot: usize, pkg: &str, version: &str, restarts: u32, (utility, app): (bool, bool)) {
         let device = self.e[slot].and_then(|x| x.device);
         let usb = self.e[slot].and_then(|x| x.usb);
-        let usb_named = self.e[slot].and_then(|x| x.usb_named);
+        let usb_named = self.e[slot].map_or(check::Ids::NONE, |x| x.usb_named);
         let usb_gen = self.e[slot].map_or(0, |x| x.usb_gen);
         let handover = self.e[slot].is_some_and(|x| x.handover);
         let key = self.e[slot].map_or(0, |x| x.key);
@@ -1042,12 +1069,12 @@ impl Installed {
         let mut usb_host: Option<&'static str> = None;
         // ...and where that host gives the driver a capability to its device instead of being its peer, the binding's number.
         let mut usb_by_cap: Option<(&'static str, u32)> = None;
-        if driver && checked.contract.usb.is_some() {
-            // ONE USB DEVICE, BY VENDOR AND PRODUCT. A USB device has no registers of its own: the USB host it is
+        if driver && !checked.contract.usb.is_empty() {
+            // ONE USB DEVICE, BY VENDOR AND PRODUCT, the first of those its contract names that is attached. A USB device has no registers of its own: the USB host it is
             // plugged into binds it, reports it, and serves its transfers to the one driver given that host as a peer
             // (`gs::driver::bus`). So it is started only while the host reports it attached, and no interrupt or DMA
             // arena is its to have - those are the host's.
-            let Some((vid, pid)) = checked.contract.usb else { return Err(text(format_args!("no USB device"))) };
+            let named = checked.contract.usb;
             if device_key(&checked.contract).is_some() {
                 return Err(text(format_args!("its contract names both a USB device and a PCI class or device kind - a driver drives one device")));
             }
@@ -1055,19 +1082,22 @@ impl Installed {
             if checked.contract.pci_irq || checked.contract.dma_bytes > 0 {
                 return Err(text(format_args!("it drives a USB device and asks for an interrupt or DMA memory, which are its host's - it reaches its device through the host")));
             }
-            if let Some(other) = self.e.iter().flatten().find(|x| x.name() != pkg && x.usb_named == Some((vid, pid))) {
-                return Err(text(format_args!("its USB device {:04x}:{:04x} is driven already by the installed {}", vid, pid, other.name())));
+            for (v, p) in named.iter() {
+                if let Some(other) = self.e.iter().flatten().find(|x| x.name() != pkg && x.usb_named.has((v, p))) {
+                    return Err(text(format_args!("its USB device {:04x}:{:04x} is driven already by the installed {}", v, p, other.name())));
+                }
             }
             if crate::usb_host().is_none() {
                 return Err(text(format_args!("this machine has no USB host that binds a device for a driver of its own")));
             }
-            self.usb_of(pkg, Some((vid, pid)));
+            self.usb_of(pkg, named, named.first());
             // The host that HAS its device - on a PC, `xhci` or `ehci` - not one named in advance.
-            let Some(h) = self.host_of((vid, pid)) else {
-                ctx.log_fmt(format_args!("supervisor: installed {} {} checked from disk - it starts when a USB host reports its USB device {:04x}:{:04x}",
-                    pkg, version, vid, pid));
+            let Some((h, (vid, pid))) = named.iter().find_map(|d| self.host_of(d).map(|h| (h, d))) else {
+                ctx.log_fmt(format_args!("supervisor: installed {} {} checked from disk - it starts when a USB host reports its USB device {}",
+                    pkg, version, named));
                 return Ok(((utility, app), None, (false, 0)));
             };
+            self.usb_of(pkg, named, Some((vid, pid)));
             let host = usbdev::host_name(h).unwrap_or("xhci");
             // It gives the driver a capability to the device alone, once that runs (`give_usb`), and is not its peer.
             usb_by_cap = Some((host, self.usb[h as usize].of((vid, pid)).map_or(0, |b| b.gen)));
@@ -1109,13 +1139,13 @@ impl Installed {
             req.bdf = 0;
             if req.hw_flags & godspeed_sdk::service_context::hwclass::PCI != 0 {
                 let class = req.hw_flags & 0x00FF_FFFF;
-                req.bdf = crate::pci_device_for(ctx, pkg, class, checked.contract.pci_id, false).map_err(|_| text(format_args!(
+                req.bdf = crate::pci_device_for(ctx, pkg, class, &checked.contract.pci_id, false).map_err(|_| text(format_args!(
                     "no device of its class {:06x}{} was named by hw-enumerator on this machine, so it is given none",
-                    class, crate::WithId(checked.contract.pci_id))))?;
+                    class, crate::WithId(&checked.contract.pci_id))))?;
             }
             // The EHCI kind names its device as a class does (backlog/fixed/129).
             if req.hw_flags & !hwclass::PCI_CONFINE == hwclass::EHCI {
-                req.bdf = crate::pci_device_for(ctx, pkg, crate::EHCI_CLASS, None, false).map_err(|_| text(format_args!(
+                req.bdf = crate::pci_device_for(ctx, pkg, crate::EHCI_CLASS, &check::Ids::NONE, false).map_err(|_| text(format_args!(
                     "no EHCI was named by hw-enumerator on this machine, so it is given none")))?;
             }
             // The xHCI and NIC kinds: a card on the bus where there is one, else the SoC's controller (backlog/fixed/130).
@@ -1129,7 +1159,7 @@ impl Installed {
             if let Some(other) = self.e.iter().flatten().find(|x| x.name() != pkg && x.device.is_some_and(|d| d.same(&mine))) {
                 return Err(text(format_args!("its device ({}) is driven already by the installed {}", device_text(key).as_str(), other.name())));
             }
-            stood_down = self.driver_of(ctx, key, checked.contract.pci_id, req.bdf)?;
+            stood_down = self.driver_of(ctx, key, &checked.contract.pci_id, req.bdf)?;
             held = Some(Held { from: stood_down, ..mine });
         }
         req.memory_limit = memory_limit(&checked.contract);
@@ -1184,7 +1214,7 @@ impl Installed {
                 let _ = ctx.kill(holder);
                 let budget = godspeed::driver::wait::Budget::ms(STAND_DOWN_MS);
                 if godspeed::driver::wait::until(ctx, budget, || !alive(ctx, holder)).is_err() {
-                    if usb_host.is_none() { self.device_of(pkg, None); } else { self.usb_of(pkg, None); }
+                    if usb_host.is_none() { self.device_of(pkg, None); } else { self.usb_none(pkg); }
                     return Err(text(format_args!("`{}` drives its device and did not stop within {} ms", holder, STAND_DOWN_MS)));
                 }
                 ctx.log_fmt(format_args!("supervisor: {} stood down - the installed {} drives its device until it is uninstalled",
@@ -1220,7 +1250,7 @@ impl Installed {
             Err(e) => {
                 // Not started: a device taken over goes back to its built-in driver, which the reconcile sweep restarts.
                 if let Some(holder) = stood_down {
-                    if usb_host.is_none() { self.device_of(pkg, None); } else { self.usb_of(pkg, None); }
+                    if usb_host.is_none() { self.device_of(pkg, None); } else { self.usb_none(pkg); }
                     // In front of a package that is not there: ended, so that it is started with the card.
                     if held.is_some_and(|h| h.fronted()) && alive(ctx, LINK) { let _ = ctx.kill(LINK); }
                     ctx.log_fmt(format_args!("supervisor: installed {} did not start - its device goes back to {}", pkg, holder));
@@ -1261,7 +1291,7 @@ impl Installed {
             self.give_back(ctx, task);
             return;
         }
-        if e.usb_named.is_some_and(|d| self.host_of(d).is_none()) {
+        if !e.usb_named.is_empty() && e.usb_named.iter().all(|d| self.host_of(d).is_none()) {
             // Stopped because its device left (`usb_report`), or died after it did: started again when it returns.
             ctx.log_fmt(format_args!("supervisor: installed {} ended{} - not restarted, its USB device is not attached", task, how));
             return;

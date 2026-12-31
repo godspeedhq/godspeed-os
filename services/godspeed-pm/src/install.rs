@@ -343,14 +343,15 @@ pub fn requests(ctx: &ServiceContext, r: &mut Rows, which: &str) {
         r.entry(&[C::S("console"), C::S("the screen and the keyboard while it runs"), C::S("an app is given it by its kind")]);
     }
     if checked.kind == godspeed_package::Kind::Driver {
-        let class = checked.contract.pci_class.map_or(cell(format_args!("none named")), |c| match checked.contract.pci_id {
-            Some((v, d)) => cell(format_args!("{:06x} with ID {:04x}:{:04x}, and no other", c, v, d)),
-            None => cell(format_args!("{:06x}", c)),
+        let class = checked.contract.pci_class.map_or(cell(format_args!("none named")), |c| {
+            let ids = checked.contract.pci_id;
+            if ids.is_empty() { cell(format_args!("{:06x}", c)) } else { cell(format_args!("{:06x} with ID {}, and no other", c, ids)) }
         });
-        let gives = match (checked.contract.usb, checked.contract.device_kind) {
-            (Some((v, p)), _) => cell(format_args!("the USB device {:04x}:{:04x}, through its USB host: started while it is attached", v, p)),
-            (None, Some((_, kind))) => cell(format_args!("the board's {} device: its registers, as the kernel knows them for this board", kind)),
-            (None, None) => cell(format_args!("the PCI device of class {}: its registers{}", class.as_str(),
+        let usb = checked.contract.usb;
+        let gives = match checked.contract.device_kind {
+            _ if !usb.is_empty() => cell(format_args!("the USB device {}, through its USB host: started while it is attached", usb)),
+            Some((_, kind)) => cell(format_args!("the board's {} device: its registers, as the kernel knows them for this board", kind)),
+            None => cell(format_args!("the PCI device of class {}: its registers{}", class.as_str(),
                 if checked.contract.pci_irq { " and its interrupt" } else { "" })),
         };
         r.entry(&[C::S("device"), C::S(gives.as_str()),

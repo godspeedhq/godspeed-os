@@ -207,7 +207,7 @@ spawn.
 
 | In a Linux driver | In a Godspeed driver |
 |---|---|
-| a PCI or platform match table, `probe` | the contract: `hw_pci_class`, `hw_pci_id` for one chip, and `hw_pci_bar`, or `hw_device` for an SoC block |
+| a PCI or platform match table, `probe` | the contract: `hw_pci_class`, `hw_pci_id` for one chip or a list of them, and `hw_pci_bar`, or `hw_device` for an SoC block |
 | `ioremap`, `readl`, `writel` | `gs::driver::registers`: offsets within the granted window, never an address |
 | `dma_alloc_coherent`, `kmalloc` for DMA | `gs::driver::arena`: one granted region laid out by name and alignment |
 | `request_irq` and a handler | `gs::driver::irq`: the service waits on its interrupt and re-arms it |
@@ -254,8 +254,8 @@ Three things the contract does NOT do for you, each raised by a stranger followi
   driver run there was handed it and wrote its registers into it (`docs/stranger-test.md`, run 6). A driver for one
   chip names the chip: `hw_pci_id = "10ec:8139"`, vendor and device, beside `hw_pci_class`. It is then started on that
   device or not at all. A driver for a standard interface (xHCI, HD Audio) names only the class and drives any of it.
-  One that drives several chips of a class reads which it was given: for a network card,
-  `gs::driver::device::nic_vendor_device` returns `vendor | device << 16` for the driver's own device.
+  One that drives several chips alike names each, `hw_pci_id = ["8086:10ea", "8086:10eb"]`, up to 16 on one line. It is given
+  the first of them the machine has, and `gs::driver::device::pci_id` says which. `hw_usb` takes a list the same way.
 - **It is not where bus mastering is turned on.** A driver cannot write PCI configuration space. The
   kernel enables the device's bus mastering and memory decoding when it starts a driver it grants DMA (on
   x86 the boot log says `bus-master + memory-space ENABLED for DMA driver spawn`).

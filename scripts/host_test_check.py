@@ -82,6 +82,8 @@ FILES = [
     "services/shell/src/pattern.rs",
     # What `serve` answers: a request's path decoded and held inside the folder (utilities/71_serve.md).
     "lib/servecmd/src/lib.rs",
+    # Records as JSON, YAML and TOML: what each reads back as.
+    "sdk/rust/src/record.rs",
 ]
 
 

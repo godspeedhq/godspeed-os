@@ -1123,19 +1123,20 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
 /// Serve the frame interface. A 1-byte `[3]` STATUS query gets `sreply` ([ok, mac(6), link]) back - the
 /// `net` nic-mac diagnostic. Every other request (a frame from net-stack) gets a one-byte `[1]`, so
 /// net-stack degrades rather than hangs (§26.7). Never returns.
-/// The one e1000 this driver knows, as `nic_vendor_device` reports it (device << 16 | vendor): the
+/// The one e1000 this driver knows, by vendor and device: the
 /// Intel 82540EM, QEMU's `e1000`.
-const E1000_82540EM: u32 = 0x100E_8086;
+const E1000_82540EM: (u16, u16) = (0x8086, 0x100E);
 
 /// The granted register window, if the controller behind it is the e1000 this driver knows - and,
 /// when it is not, a line naming what it is instead (backlog/fixed/80 D2). It asks the DEVICE, so it needs
 /// no ISA test: a board with a SoC MAC, an RTL8168 or the Pi 2's USB ethernet has diverged before it.
 fn known_e1000(ctx: &ServiceContext, mmio: Option<Registers>) -> Option<Registers> {
-    let vd = godspeed::driver::device::nic_vendor_device(&ctx);
-    if mmio.is_some() && vd != E1000_82540EM {
+    let id = godspeed::driver::device::pci_id(&ctx);
+    if mmio.is_some() && id != Some(E1000_82540EM) {
+        let (v, d) = id.unwrap_or_default();
         ctx.log_fmt(format_args!(
             "nic-driver: the network controller is {:04x}:{:04x}, which this driver does not know (it drives the Intel 82540EM, 8086:100e, and the Realtek RTL8168, 10ec:8168) - not driving it",
-            vd & 0xFFFF, vd >> 16));
+            v, d));
         return None;
     }
     mmio
@@ -1664,8 +1665,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
 
     // A NIC ON A BUS: ask the device. A Realtek RTL8168 (the T630, the Wyse) takes its own path; an
     // Intel e1000 (QEMU) the one below, which drives only the part it was written against.
-    let vendor_device = godspeed::driver::device::nic_vendor_device(&ctx);
-    if vendor_device == 0x8168_10EC {
+    let id = godspeed::driver::device::pci_id(&ctx);
+    if id == Some((0x10EC, 0x8168)) {
         realtek_main(ctx); // RTL8168 - a separate path that never returns
     }
 
@@ -1673,13 +1674,14 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // driven by the `dwc2` SERVICE. This backend bridges the frame IPC net-stack speaks to dwc2's own
     // ops - same request/reply contract, different transport.
     #[cfg(nic_usb_bridge)]
-    if vendor_device == 0 {
+    if id.is_none() {
         bridge_main(ctx, "dwc2");
     }
 
     // Only a WiFi card is driven here, and no card with a cable: the radio's frames are all there is to carry.
-    if vendor_device != E1000_82540EM && package(&ctx, supcmd::LINK_RADIO).is_some() {
-        ctx.log_fmt(format_args!("nic-driver: no driver here for a wired card ({:#010x}) - the network is the WiFi card's alone", vendor_device));
+    if id != Some(E1000_82540EM) && package(&ctx, supcmd::LINK_RADIO).is_some() {
+        let (v, d) = id.unwrap_or_default();
+        ctx.log_fmt(format_args!("nic-driver: no driver here for a wired card ({:04x}:{:04x}) - the network is the WiFi card's alone", v, d));
         bridge_main(ctx, "");
     }
 

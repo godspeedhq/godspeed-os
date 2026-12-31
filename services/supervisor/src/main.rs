@@ -1069,6 +1069,9 @@ fn check_builtin(ctx: &ServiceContext) {
             m.driver, m.vid, m.pid, USB_MATCH_MAX));
     }
     for b in BUILTIN {
+        if check::contract(b.2).is_ok_and(|(_, _, c)| c.usb.iter().count() > 1) {
+            ctx.log_fmt(format_args!("supervisor: built-in {} is started for the first USB device its contract names, and for no other of them", b.0));
+        }
         if let Err(why) = Row::from_contract(b) {
             ctx.log_fmt(format_args!("supervisor: built-in {} NOT STARTED - its contract: {}", b.0, why.as_str()));
         }
@@ -1222,8 +1225,8 @@ fn spawn_by_image(ctx: &ServiceContext, state: &NameCapMap, name: &str, core: u3
     state.owed.set(state.owed.get() & !owed_bit(name));
     if hw & godspeed_sdk::service_context::hwclass::PCI != 0 {
         let other_way = usb_class_contract(name).is_some();
-        let id = match &row.peers { RowPeers::Contract(c) => c.pci_id, _ => None };
-        match pci_device_for(ctx, name, hw & 0x00FF_FFFF, id, other_way) {
+        let id = match &row.peers { RowPeers::Contract(c) => c.pci_id, _ => check::Ids::NONE };
+        match pci_device_for(ctx, name, hw & 0x00FF_FFFF, &id, other_way) {
             Ok(0) => { req.hw_flags = 0; req.dma_pages = 0; }
             Ok(bdf) => req.bdf = bdf,
             Err(Unnamed::Absent) => return Some(Err(godspeed_sdk::Error::NotFound)),
@@ -1233,7 +1236,7 @@ fn spawn_by_image(ctx: &ServiceContext, state: &NameCapMap, name: &str, core: u3
     // The EHCI kind is on PCI, and names its device the same way: the one `hw-enumerator` names for the EHCI class
     // (backlog/fixed/129). The kernel took the first EHCI on the bus until 2026-12-14.
     if hw & !godspeed_sdk::service_context::hwclass::PCI_CONFINE == godspeed_sdk::service_context::hwclass::EHCI {
-        match pci_device_for(ctx, name, EHCI_CLASS, None, false) {
+        match pci_device_for(ctx, name, EHCI_CLASS, &check::Ids::NONE, false) {
             Ok(bdf) => req.bdf = bdf,
             Err(Unnamed::Absent) => return Some(Err(godspeed_sdk::Error::NotFound)),
             Err(Unnamed::Unanswered) => return owe(),
@@ -1729,7 +1732,7 @@ fn pci_class_absent(ctx: &ServiceContext, c: &check::Contract) -> Option<bool> {
     let Some(class) = c.pci_class else { return Some(true) };
     #[cfg(has_hw_enumerator)]
     {
-        ask_bdf_answer(ctx, class, c.pci_id, 0).map(|bdf| bdf == 0)
+        ask_bdf_answer(ctx, class, &c.pci_id, 0).map(|bdf| bdf == 0)
     }
     #[cfg(not(has_hw_enumerator))]
     {
@@ -1831,18 +1834,18 @@ enum Unnamed {
 }
 
 /// A contract's `hw_pci_id` as a log line says it after the class: ` with ID 10ec:8139`, or nothing.
-pub struct WithId(pub Option<(u16, u16)>);
+pub struct WithId<'a>(pub &'a check::Ids);
 
-impl core::fmt::Display for WithId {
+impl core::fmt::Display for WithId<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-        match self.0 { Some((v, d)) => write!(f, " with ID {:04x}:{:04x}", v, d), None => Ok(()) }
+        if self.0.is_empty() { Ok(()) } else { write!(f, " with ID {}", self.0) }
     }
 }
 
 /// The `hw_pci_id` of the built-in driver `name`'s contract, if it names one.
 #[cfg(has_hw_enumerator)]
-fn pci_id_of(name: &str) -> Option<(u16, u16)> {
-    rows().find(|r| r.name == name).and_then(|r| match &r.peers { RowPeers::Contract(c) => c.pci_id, _ => None })
+fn pci_id_of(name: &str) -> check::Ids {
+    rows().find(|r| r.name == name).map_or(check::Ids::NONE, |r| match &r.peers { RowPeers::Contract(c) => c.pci_id, _ => check::Ids::NONE })
 }
 
 /// The device a PCI driver `name` drives: the one `hw-enumerator` names for `class`, narrowed to the chip `id` when
@@ -1852,7 +1855,7 @@ fn pci_id_of(name: &str) -> Option<(u16, u16)> {
 ///
 /// `other_way`: its contract names a second device it can do its work through (`hw_usb_class`). Then a device that is
 /// ABSENT is `Ok(0)`, start it with no PCI device, said - never a guess at one, and never on no answer.
-fn pci_device_for(ctx: &ServiceContext, name: &str, class: u32, id: Option<(u16, u16)>, other_way: bool) -> Result<u32, Unnamed> {
+fn pci_device_for(ctx: &ServiceContext, name: &str, class: u32, id: &check::Ids, other_way: bool) -> Result<u32, Unnamed> {
     #[cfg(has_hw_enumerator)]
     let why = match ask_bdf_answer(ctx, class, id, nth_of(name)) {
         Some(0) if nth_of(name) > 0 => "every device of it that hw-enumerator reports has a driver before this one",
@@ -1905,7 +1908,7 @@ fn start_owed(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, inst: 
 pub fn kind_device_for(ctx: &ServiceContext, name: &str, class: u32) -> Option<u32> {
     #[cfg(has_hw_enumerator)]
     {
-        let answer = ask_bdf_answer(ctx, class, None, 0);
+        let answer = ask_bdf_answer(ctx, class, &check::Ids::NONE, 0);
         if answer.is_none() {
             ctx.log_fmt(format_args!(
                 "supervisor: {} not started - hw-enumerator did not say whether a device of class {:#08x} is on the bus, so the device it drives cannot be named", name, class));
@@ -1918,6 +1921,25 @@ pub fn kind_device_for(ctx: &ServiceContext, name: &str, class: u32) -> Option<u
         let _ = (ctx, name, class);
         Some(0)
     }
+}
+
+/// The `nth` device of a class: of the whole class when the contract names no ID, else of those it names, in its order.
+/// `Some(0)` for none of them, `None` when `hw-enumerator` did not say. It answers one ID at a time, so this asks once for
+/// each until one is here: a list is at most `check::IDS_MAX`, and is walked to its end only where the machine has none.
+#[cfg(has_hw_enumerator)]
+fn ask_bdf_answer(ctx: &ServiceContext, class: u32, ids: &check::Ids, nth: u8) -> Option<u32> {
+    if ids.is_empty() { return ask_one(ctx, class, None, nth); }
+    let mut left = nth;
+    for id in ids.iter() {
+        for k in 0..=nth {
+            match ask_one(ctx, class, Some(id), k)? {
+                0 => break,
+                bdf if left == 0 => return Some(bdf),
+                _ => left -= 1,
+            }
+        }
+    }
+    Some(0)
 }
 
 /// Ask `hw-enumerator` which device carries this class code, and this vendor and device ID when `id` names them, the `nth` of them from 0: `Some(bdf)`, `Some(0)` when it has none, `None` when
@@ -1946,7 +1968,7 @@ pub fn kind_device_for(ctx: &ServiceContext, name: &str, class: u32) -> Option<u
 /// discarded: the question is asked again, which takes the answer that is now waiting, up to
 /// `TRIES` times. Still no matching answer is `None` - the driver is not started - never a wrong device.
 #[cfg(has_hw_enumerator)]
-fn ask_bdf_answer(ctx: &ServiceContext, class_code: u32, id: Option<(u16, u16)>, nth: u8) -> Option<u32> {
+fn ask_one(ctx: &ServiceContext, class_code: u32, id: Option<(u16, u16)>, nth: u8) -> Option<u32> {
     use godspeed_sdk::service_context::hwclass::{BY_CLASS as OP_BY_CLASS, PREFER_OWN};
     // A driver drives a device that stands for itself, not a display's companion function: the T630
     // has two HD Audio controllers, the HDMI one at 00:01.1 beside its GPU and the analog one at
@@ -1985,9 +2007,10 @@ fn ask_bdf_answer(ctx: &ServiceContext, class_code: u32, id: Option<(u16, u16)>,
                 if answered == class_code && which == (v, d) && buf[12] == nth {
                     return Some(bdf);
                 }
+                let (wv, wd) = which;
                 ctx.log_fmt(format_args!(
-                    "supervisor: hw-enumerator's answer was for device {} of class {:#08x}{}, not {} of {:#08x}{} (a late answer to an earlier question) - discarded, asking again",
-                    buf[12], answered, WithId((which != (0, 0)).then_some(which)), nth, class_code, WithId(id)));
+                    "supervisor: hw-enumerator's answer was for device {} of class {:#08x} ID {:04x}:{:04x}, not {} of {:#08x} ID {:04x}:{:04x} (a late answer to an earlier question) - discarded, asking again",
+                    buf[12], answered, wv, wd, nth, class_code, v, d));
             }
             DeadlineOutcomeInto::Reply(n) => {
                 // Too short to name its question: the device count (4 bytes) or an unknown-op `?` (1).
@@ -2413,7 +2436,8 @@ impl UsbMatch {
 fn usb_matches() -> impl Iterator<Item = UsbMatch> {
     BUILTIN.iter().filter_map(|b| {
         let (_, _, c) = check::contract(b.2).ok()?;
-        let (vid, pid) = c.usb?;
+        // One device a built-in driver: `check_builtin` says so of one that names more.
+        let (vid, pid) = c.usb.first()?;
         let mut peers = [""; check::MAX_PEERS];
         let mut np = 0;
         for p in c.peers() {
@@ -3336,7 +3360,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         ensure_mapped(&ctx, &mut name_map, "ehci", 0xFFFF);
         // The second controller, where there is one (an Intel PC of the USB 2.0 years has two). Asked here only so that a
         // machine with one says so in a line; no answer is taken as neither, and the start is owed as any driver's is.
-        if ask_bdf_answer(&ctx, EHCI_CLASS, None, nth_of("ehci2")) == Some(0) {
+        if ask_bdf_answer(&ctx, EHCI_CLASS, &check::Ids::NONE, nth_of("ehci2")) == Some(0) {
             ctx.log("supervisor: one EHCI controller on this machine - not starting ehci2");
         } else {
             ensure_mapped(&ctx, &mut name_map, "ehci2", 0xFFFF);

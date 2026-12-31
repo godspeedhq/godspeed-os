@@ -101,7 +101,11 @@ stays in CLAUDE.md and is not a backlog item.
 - [196](196-x201-sending-a-capability-waits-and-an-answer-is-matched-by-a-byte.md) X201: a capability cannot be sent without waiting, and a request through one finds its answer by a byte
 - [197](197-x201-wifi.md) X201: WiFi
 - [199](fixed/199-x201-a-utility-that-takes-a-while.md) X201: a utility that takes a while was ended after 5 seconds: FIXED
+- [245](245-nothing-says-which-package-drives-a-device.md) Nothing says which package drives a device
+- [248](248-spawn-storm-starts-one-task-and-calls-it-the-ceiling.md) `chaos spawn-storm` starts one task and calls it the ceiling: OPEN
 - [244](244-a-storm-s-spawns-can-all-be-refused-with-no-reason-seen.md) A storm's memory-pressure spawns can all be refused, and the reason is not seen
+- [247](fixed/247-plain-hardware-did-not-fit-a-screen.md) Plain `hardware` did not fit a screen: FIXED
+- [246](fixed/246-records-had-no-toml-and-paginate-did-nothing-without-saying-so.md) Records had no TOML, and `paginate` did nothing without saying so: FIXED
 - [243](fixed/243-how-the-machine-is-doing-was-in-about-and-not-in-hardware.md) How the machine is doing was in `about`, and not in `hardware`: FIXED
 - [242](fixed/242-the-sound-test-blamed-the-driver-for-what-qemu-dropped.md) The sound test blamed the driver for sound QEMU had dropped: FIXED
 - [224](fixed/224-x201-no-random-numbers-so-no-secure-connections.md) X201: no random numbers, so no secure connections: FIXED

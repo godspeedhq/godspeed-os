@@ -135,6 +135,40 @@ impl Table {
         Value::Str { off, len: s.len() as u32 }
     }
 
+    /// [`Table::intern`] for the inside of a JSON string: each escape becomes the character it stands for.
+    fn intern_escaped(&mut self, s: &[u8]) -> Value {
+        if !s.contains(&b'\\') { return self.intern(s); }
+        let off = self.alen;
+        let mut i = 0;
+        while i < s.len() {
+            // Never longer than what it is written as, so this is room enough for the longest character.
+            if self.alen + 4 > REC_ARENA { self.overflow = true; self.alen = off; return Value::Empty; }
+            let mut add = |c: char| self.alen += c.encode_utf8(&mut self.arena[self.alen..]).len();
+            if s[i] != b'\\' || i + 1 >= s.len() { self.arena[self.alen] = s[i]; self.alen += 1; i += 1; continue; }
+            i += 2;
+            match s[i - 1] {
+                b'n' => add('\n'),
+                b'r' => add('\r'),
+                b't' => add('\t'),
+                b'b' => add('\u{8}'),
+                b'f' => add('\u{c}'),
+                b'u' => {
+                    let hex = |at: usize| s.get(at..at + 4).and_then(|h| core::str::from_utf8(h).ok()).and_then(|h| u32::from_str_radix(h, 16).ok());
+                    let mut code = hex(i);
+                    if code.is_some() { i += 4; }
+                    // A character past the first 65,536 is written as two halves.
+                    if let (Some(hi @ 0xD800..=0xDBFF), Some(b"\\u"), Some(lo @ 0xDC00..=0xDFFF)) = (code, s.get(i..i + 2), hex(i + 2)) {
+                        code = Some(0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00));
+                        i += 6;
+                    }
+                    add(code.and_then(char::from_u32).unwrap_or(char::REPLACEMENT_CHARACTER));
+                }
+                other => add(other as char),
+            }
+        }
+        Value::Str { off: off as u32, len: (self.alen - off) as u32 }
+    }
+
     /// Append a row (values in column order). Loud-bounded: extra rows set [`Table::overflow`].
     pub fn add_row(&mut self, vals: &[Value]) {
         if self.nrows >= REC_MAX_ROWS { self.overflow = true; return; }
@@ -378,29 +412,18 @@ impl Table {
         out.put(b"\n");
     }
 
-    /// Render as a JSON array of objects (`to json`). Values are plain ASCII today - a real
-    /// string-escaper is a documented follow-up.
+    /// Render as a JSON array of objects (`to json`).
     pub fn to_json(&self, out: &mut impl RecordSink) {
         out.put(b"[\n");
         for r in 0..self.nrows {
             out.put(b"  {");
             for c in 0..self.ncols {
                 if c > 0 { out.put(b", "); }
-                out.put(b"\"");
-                out.put(self.col_name(c));
-                out.put(b"\": ");
+                put_quoted(out, self.col_name(c));
+                out.put(b": ");
                 match self.rows[r][c] {
-                    Value::Int(_) | Value::Signed(_) => {
-                        let mut b = [0u8; 24];
-                        let n = fmt_cell(self, self.rows[r][c], &mut b);
-                        out.put(&b[..n]);
-                    }
                     Value::Empty => out.put(b"null"),
-                    Value::Str { .. } => {
-                        out.put(b"\"");
-                        out.put(self.cell_str(self.rows[r][c]));
-                        out.put(b"\"");
-                    }
+                    v => self.put_value(out, v),
                 }
             }
             out.put(if r + 1 < self.nrows { b"},\n" } else { b"}\n" });
@@ -408,19 +431,49 @@ impl Table {
         out.put(b"]\n");
     }
 
-    /// Render as YAML - a list of mappings (`to yaml`). String cells render in full.
+    /// Render as YAML - a list of mappings (`to yaml`). Text that YAML would read as something else is quoted: a class code of
+    /// `060000` is not the number 24576, and `no` is not `false`.
     pub fn to_yaml(&self, out: &mut impl RecordSink) {
-        let mut scratch = [0u8; 24];
         for r in 0..self.nrows {
             for c in 0..self.ncols {
                 out.put(if c == 0 { b"- " } else { b"  " });
-                out.put(self.col_name(c));
+                put_yaml(out, self.col_name(c));
                 out.put(b": ");
                 match self.rows[r][c] {
-                    Value::Str { .. } => out.put(self.cell_str(self.rows[r][c])),
-                    v => { let n = fmt_cell(self, v, &mut scratch); out.put(&scratch[..n]); }
+                    Value::Str { .. } => put_yaml(out, self.cell_str(self.rows[r][c])),
+                    v => self.put_value(out, v),
                 }
                 out.put(b"\n");
+            }
+        }
+    }
+
+    /// Render as TOML (`to toml`): each record is one `[[record]]`. TOML has no empty value, so a field with none is left out.
+    pub fn to_toml(&self, out: &mut impl RecordSink) {
+        for r in 0..self.nrows {
+            if r > 0 { out.put(b"\n"); }
+            out.put(b"[[record]]\n");
+            for c in 0..self.ncols {
+                let v = self.rows[r][c];
+                if matches!(v, Value::Empty) { continue; }
+                let name = self.col_name(c);
+                if !name.is_empty() && name.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')) { out.put(name); }
+                else { put_quoted(out, name); }
+                out.put(b" = ");
+                self.put_value(out, v);
+                out.put(b"\n");
+            }
+        }
+    }
+
+    /// A number as it is, text in quotes, nothing for an absent value.
+    fn put_value(&self, out: &mut impl RecordSink, v: Value) {
+        match v {
+            Value::Str { .. } => put_quoted(out, self.cell_str(v)),
+            v => {
+                let mut b = [0u8; 24];
+                let n = fmt_cell(self, v, &mut b);
+                out.put(&b[..n]);
             }
         }
     }
@@ -461,7 +514,7 @@ impl Table {
                         let (vs, ve, vn) = match json_string(b, i) {
                             Some(x) => x, None => return Err("unterminated string"),
                         };
-                        v = t.intern(&b[vs..ve]);
+                        v = t.intern_escaped(&b[vs..ve]);
                         i = vn;
                     } else if b[i..].starts_with(b"true") { v = Value::Int(1); i += 4; }
                     else if b[i..].starts_with(b"false") { v = Value::Int(0); i += 5; }
@@ -648,15 +701,21 @@ pub fn parse_predicate(tok: &str) -> Option<(&str, &str, &str)> {
     // are written unspaced, and mean the same with spaces round them.
     let t = tok.trim();
     if let Some(i) = t.find(" contains ") {
-        return Some((t[..i].trim(), "~", t[i + " contains ".len()..].trim()));
+        return Some((t[..i].trim(), "~", unquoted(&t[i + " contains ".len()..])));
     }
     for op in ["!=", ">=", "<=", "=="] {
-        if let Some(i) = t.find(op) { return Some((t[..i].trim(), op, t[i + op.len()..].trim())); }
+        if let Some(i) = t.find(op) { return Some((t[..i].trim(), op, unquoted(&t[i + op.len()..]))); }
     }
     for op in ["=", ">", "<"] {
-        if let Some(i) = t.find(op) { return Some((t[..i].trim(), &t[i..i + 1], t[i + 1..].trim())); }
+        if let Some(i) = t.find(op) { return Some((t[..i].trim(), &t[i..i + 1], unquoted(&t[i + 1..]))); }
     }
     None
+}
+
+/// A value typed in double quotes is what is between them: `state="no driver"` asks for the two words, not for the marks.
+fn unquoted(val: &str) -> &str {
+    let v = val.trim();
+    v.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(v)
 }
 
 // ── private helpers ───────────────────────────────────────────────────────────────────────
@@ -686,6 +745,36 @@ fn fmt_cell(t: &Table, v: Value, buf: &mut [u8; 24]) -> usize {
         Value::Signed(i) => fmt_u64(i as u64, buf),
         Value::Empty => 0,
     }
+}
+
+/// `s` in double quotes, with the escapes that JSON, TOML and YAML all read the same way.
+fn put_quoted(out: &mut impl RecordSink, s: &[u8]) {
+    out.put(b"\"");
+    let mut from = 0;
+    for (i, &b) in s.iter().enumerate() {
+        if b >= 0x20 && b != 0x7f && b != b'"' && b != b'\\' { continue; }
+        out.put(&s[from..i]);
+        from = i + 1;
+        match b {
+            b'"' => out.put(b"\\\""),
+            b'\\' => out.put(b"\\\\"),
+            _ => {
+                let hex = |n: u8| b"0123456789abcdef"[n as usize];
+                out.put(&[b'\\', b'u', b'0', b'0', hex(b >> 4), hex(b & 15)]);
+            }
+        }
+    }
+    out.put(&s[from..]);
+    out.put(b"\"");
+}
+
+/// `s` for YAML: as it is when nothing in it could be read as anything but text, in quotes otherwise.
+fn put_yaml(out: &mut impl RecordSink, s: &[u8]) {
+    const WORDS: [&[u8]; 9] = [b"true", b"false", b"null", b"yes", b"no", b"on", b"off", b"y", b"n"];
+    let plain = s.first().is_some_and(|b| b.is_ascii_alphabetic() || *b == b'/') && s.last() != Some(&b' ')
+        && s.iter().all(|b| b.is_ascii_alphanumeric() || b" _./()+,-".contains(b))
+        && !WORDS.iter().any(|w| s.eq_ignore_ascii_case(w));
+    if plain { out.put(s) } else { put_quoted(out, s) }
 }
 
 /// `x` in decimal at the front of `buf`; returns the length.
@@ -779,7 +868,7 @@ fn json_ws(b: &[u8], mut i: usize) -> usize {
 }
 
 /// At a `"`, scan to the closing quote (a `\`-escaped char is skipped). Returns (content start,
-/// content end, index past the closing quote). Escapes are passed through literally.
+/// content end, index past the closing quote). The escapes are still in the content.
 fn json_string(b: &[u8], i: usize) -> Option<(usize, usize, usize)> {
     if i >= b.len() || b[i] != b'"' { return None; }
     let start = i + 1;
@@ -790,4 +879,65 @@ fn json_string(b: &[u8], i: usize) -> Option<(usize, usize, usize)> {
         j += 1;
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    impl RecordSink for Vec<u8> {
+        fn put(&mut self, bytes: &[u8]) { self.extend_from_slice(bytes); }
+    }
+
+    fn text(f: impl Fn(&mut Vec<u8>)) -> String {
+        let mut v = Vec::new();
+        f(&mut v);
+        String::from_utf8(v).unwrap()
+    }
+
+    fn sample() -> Table {
+        let mut t = Table::new(&["id", "name", "n"]);
+        let row = [t.intern(b"060000"), t.intern(b"a \"b\" \\ c\n"), Value::Int(7)];
+        t.add_row(&row);
+        let row = [t.intern(b"no"), t.intern(b"plain text"), Value::Empty];
+        t.add_row(&row);
+        t
+    }
+
+    #[test]
+    fn text_stays_text_in_every_format() {
+        let t = sample();
+        assert_eq!(text(|o| t.to_json(o)),
+            "[\n  {\"id\": \"060000\", \"name\": \"a \\\"b\\\" \\\\ c\\u000a\", \"n\": 7},\n  {\"id\": \"no\", \"name\": \"plain text\", \"n\": null}\n]\n");
+        assert_eq!(text(|o| t.to_yaml(o)),
+            "- id: \"060000\"\n  name: \"a \\\"b\\\" \\\\ c\\u000a\"\n  \"n\": 7\n- id: \"no\"\n  name: plain text\n  \"n\": \n");
+        assert_eq!(text(|o| t.to_toml(o)),
+            "[[record]]\nid = \"060000\"\nname = \"a \\\"b\\\" \\\\ c\\u000a\"\nn = 7\n\n[[record]]\nid = \"no\"\nname = \"plain text\"\n");
+    }
+
+    #[test]
+    fn json_comes_back_as_it_went() {
+        let t = sample();
+        let once = text(|o| t.to_json(o));
+        let back = Table::from_json(once.as_bytes()).ok().unwrap();
+        assert_eq!(back.cell_bytes(0, 1), b"a \"b\" \\ c\n");
+        assert_eq!(text(|o| back.to_json(o)), once);
+        let t = Table::from_json(br#"[{"a": "\u00e9 \ud83d\ude00 \/ \ud83d"}]"#).ok().unwrap();
+        assert_eq!(t.cell_bytes(0, 0), "\u{e9} \u{1f600} / \u{fffd}".as_bytes());
+    }
+
+    #[test]
+    fn a_value_may_be_in_quotes() {
+        for (typed, val) in [("state=\"no driver\"", "no driver"), ("state = no driver", "no driver"), ("state!=\"up\"", "up"),
+                             ("state contains \"no d\"", "no d"), ("state=\"", "\""), ("state=\"\"", "")] {
+            assert_eq!(parse_predicate(typed).unwrap().2, val, "{typed}");
+        }
+    }
+
+    #[test]
+    fn an_escaped_text_too_long_is_said_and_not_cut() {
+        let long = format!("[{{\"a\": \"\\n{}\"}}]", "x".repeat(REC_ARENA));
+        let t = Table::from_json(long.as_bytes()).ok().unwrap();
+        assert!(t.overflow() && t.cell_bytes(0, 0).is_empty());
+    }
 }

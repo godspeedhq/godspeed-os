@@ -87,6 +87,60 @@ fn text(args: core::fmt::Arguments<'_>) -> Text {
     t
 }
 
+/// The most devices one contract names. They are looked for one at a time as the driver starts, and are one line of the contract.
+pub const IDS_MAX: usize = 16;
+
+/// The devices a contract names, by maker and part (`hw_pci_id`, `hw_usb`): one, or a list of them that one driver drives
+/// alike. The driver is given ONE: the first of them, in the contract's order, that the machine has.
+#[derive(Clone, Copy)]
+pub struct Ids { id: [(u16, u16); IDS_MAX], n: usize }
+
+impl Ids {
+    pub const NONE: Ids = Ids { id: [(0, 0); IDS_MAX], n: 0 };
+    pub fn is_empty(&self) -> bool { self.n == 0 }
+    pub fn iter(&self) -> impl Iterator<Item = (u16, u16)> + '_ { self.id[..self.n].iter().copied() }
+    pub fn has(&self, id: (u16, u16)) -> bool { self.iter().any(|x| x == id) }
+    pub fn first(&self) -> Option<(u16, u16)> { self.iter().next() }
+
+    /// The value of `key`, on line `n`: one ID, or a list of them.
+    fn read(n: usize, key: &str, value: Val<'_>) -> Result<Ids, Text> {
+        Self::of(value).ok_or_else(|| text(format_args!(
+            "contract.toml line {}: {} is the maker and the part, four hex digits each (\"10ec:8139\"), or a list of up to {} different ones", n, key, IDS_MAX)))
+    }
+
+    /// `None` for one that is not an ID, an empty list, the same ID twice, or more than fit.
+    fn of(value: Val<'_>) -> Option<Ids> {
+        let mut out = Ids::NONE;
+        let mut add = |s: &str| -> Option<()> {
+            let (v, d) = s.split_once(':')?;
+            if v.len() != 4 || d.len() != 4 { return None; }
+            let id = (u16::from_str_radix(v, 16).ok()?, u16::from_str_radix(d, 16).ok()?);
+            // Vendor 0 is no vendor, and 0000:0000 is how `hw-enumerator` is asked for any device of the class.
+            if id.0 == 0 || out.has(id) { return None; }
+            *out.id.get_mut(out.n)? = id;
+            out.n += 1;
+            Some(())
+        };
+        match value {
+            Val::Str(s) => add(s)?,
+            Val::Strings(inner) => strings(inner).try_for_each(add)?,
+            _ => return None,
+        }
+        (!out.is_empty()).then_some(out)
+    }
+}
+
+/// `10ec:8139`, `10ec:8139 or 10ec:8138`, and past three how many more: a sentence is bounded, and never cut in an ID.
+impl core::fmt::Display for Ids {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        for (i, (v, d)) in self.iter().take(3).enumerate() {
+            write!(f, "{}{:04x}:{:04x}", if i > 0 { " or " } else { "" }, v, d)?;
+        }
+        if self.n > 3 { write!(f, " or {} more", self.n - 3)?; }
+        Ok(())
+    }
+}
+
 /// What a contract requests that installing it needs to know.
 pub struct Contract {
     peers: [[u8; PEER_MAX]; MAX_PEERS],
@@ -98,9 +152,9 @@ pub struct Contract {
     pub memory_limit: u64,
     /// `hw_pci_class`: the device a driver drives, as the 24-bit PCI class code; `None` for anything else.
     pub pci_class: Option<u32>,
-    /// `hw_pci_id`: WHICH device of that class, by vendor and device ID; `None` for the first of the class. It narrows
+    /// `hw_pci_id`: WHICH device of that class, by vendor and device ID, or a list; none for the first of the class. It narrows
     /// `hw_pci_class` and never stands alone (backlog/fixed/127).
-    pub pci_id: Option<(u16, u16)>,
+    pub pci_id: Ids,
     /// `hw_pci_bar`: which BAR holds its registers - an index, or 7 for "the first memory BAR" (`auto`).
     pub pci_bar: u32,
     /// `hw_pci_irq`: it asks for an interrupt.
@@ -114,8 +168,8 @@ pub struct Contract {
     pub device_kind: Option<(u32, &'static str)>,
     /// `hw_clock_hz`: the clock rate the kernel starts with a fixed kind's grant (the audio PWM); 0 for none.
     pub clock_hz: u32,
-    /// `hw_usb`: the USB device a driver drives, as (vendor, product); `None` for anything else.
-    pub usb: Option<(u16, u16)>,
+    /// `hw_usb`: the USB device a driver drives, as (vendor, product), or a list; none for anything else.
+    pub usb: Ids,
     /// `handover`: it can hand its state to a newer version of itself and end (`gs::handover`).
     pub handover: bool,
     /// `machine_facts`: it answers what it knows of the machine (`gs::driver::machine`), so `hardware status` asks it.
@@ -250,7 +304,7 @@ fn place(out: &mut Contract, n: usize, c: u64, strict: bool) -> Result<(), Text>
 /// A key this does not read grants nothing, whoever wrote the contract.
 pub fn contract(c: &str) -> Result<(&str, &str, Contract), Text> {
     let mut out = Contract { peers: [[0; PEER_MAX]; MAX_PEERS], lens: [0; MAX_PEERS], np: 0, receives: false, memory_limit: 0,
-                             pci_class: None, pci_id: None, pci_bar: 7, pci_irq: false, dma_bytes: 0, usb: None, handover: false, machine_facts: false, net_frames: false, pci_cfg: false, resource_mint: false, console_push: false, usb_class: None, confine: true,
+                             pci_class: None, pci_id: Ids::NONE, pci_bar: 7, pci_irq: false, dma_bytes: 0, usb: Ids::NONE, handover: false, machine_facts: false, net_frames: false, pci_cfg: false, resource_mint: false, console_push: false, usb_class: None, confine: true,
                              placement: None, device_kind: None, clock_hz: 0 };
     let (mut name, mut version) = (None, None);
     let mut table = "";
@@ -275,15 +329,8 @@ pub fn contract(c: &str) -> Result<(&str, &str, Contract), Text> {
                 out.pci_class = Some(u32::from_str_radix(s, 16)
                     .map_err(|_| text(format_args!("contract.toml line {}: hw_pci_class is six hex digits", n)))?);
             }
-            Line::Pair("hw_pci_id", Val::Str(s)) if table == "capabilities" => {
-                let bad = || text(format_args!("contract.toml line {}: hw_pci_id is the vendor and device, four hex digits each: \"10ec:8139\"", n));
-                let (v, d) = s.split_once(':').ok_or_else(bad)?;
-                if v.len() != 4 || d.len() != 4 { return Err(bad()); }
-                let id = (u16::from_str_radix(v, 16).map_err(|_| bad())?, u16::from_str_radix(d, 16).map_err(|_| bad())?);
-                // Vendor 0 is no vendor, and 0000:0000 is how `hw-enumerator` is asked for any device of the class.
-                if id.0 == 0 { return Err(bad()); }
-                out.pci_id = Some(id);
-            }
+            Line::Pair("hw_pci_id", v) if table == "capabilities" => out.pci_id = Ids::read(n, "hw_pci_id", v)?,
+            Line::Pair("hw_usb", v) if table == "capabilities" => out.usb = Ids::read(n, "hw_usb", v)?,
             Line::Pair("hw_pci_bar", Val::Int(b)) if table == "capabilities" && b <= 5 => out.pci_bar = b as u32,
             Line::Pair("hw_pci_bar", Val::Str("auto")) if table == "capabilities" => out.pci_bar = 7,
             Line::Pair("hw_pci_irq", Val::Bool(b)) if table == "capabilities" => out.pci_irq = b,
@@ -294,12 +341,6 @@ pub fn contract(c: &str) -> Result<(&str, &str, Contract), Text> {
             Line::Pair("hw_device", Val::Str(s)) if table == "capabilities" => {
                 out.device_kind = Some(device_kind(s).ok_or_else(|| text(format_args!(
                     "contract.toml line {}: hw_device `{}` is not a device kind a driver is given", n, s)))?);
-            }
-            Line::Pair("hw_usb", Val::Str(s)) if table == "capabilities" => {
-                let bad = || text(format_args!("contract.toml line {}: hw_usb is the vendor and product, four hex digits each: \"0403:6001\"", n));
-                let (v, p) = s.split_once(':').ok_or_else(bad)?;
-                if v.len() != 4 || p.len() != 4 { return Err(bad()); }
-                out.usb = Some((u16::from_str_radix(v, 16).map_err(|_| bad())?, u16::from_str_radix(p, 16).map_err(|_| bad())?));
             }
             Line::Pair("hw_dma", Val::Str(s)) if table == "capabilities" => {
                 out.dma_bytes = size_of(s).ok_or_else(|| text(format_args!("contract.toml line {}: `{}` is not a size", n, s)))?;
@@ -330,10 +371,10 @@ pub fn contract(c: &str) -> Result<(&str, &str, Contract), Text> {
     // The ID says WHICH device of a class; the class is what the kernel checks the named device against, so an ID alone
     // is refused. Beside a device kind it is refused too: on a system-on-chip the kind is what is given, and the ID
     // would be dropped without a word (26.7).
-    if out.pci_id.is_some() && out.pci_class.is_none() {
+    if !out.pci_id.is_empty() && out.pci_class.is_none() {
         return Err(text(format_args!("its contract names hw_pci_id and no hw_pci_class - the ID says which device of a class")));
     }
-    if out.pci_id.is_some() && out.device_kind.is_some() {
+    if !out.pci_id.is_empty() && out.device_kind.is_some() {
         return Err(text(format_args!("its contract names both hw_pci_id and hw_device - a device on the board has no PCI ID")));
     }
     match (name, version) {
@@ -567,7 +608,7 @@ pub fn package(ctx: &ServiceContext, publisher: &str, name: &str, version: &str,
         return Err(text(format_args!("its contract says net_frames, answering for a network card - that is a driver's, and it needs ipc_receive to be asked on")));
     }
     // `nic-driver` is put in front of a card on the bus. A USB one would be carried by nobody, and not known for what it is.
-    if requested.net_frames && requested.usb.is_some() {
+    if requested.net_frames && !requested.usb.is_empty() {
         return Err(text(format_args!("its contract says net_frames and names a USB device - a package can carry the network only from a card that is not on USB")));
     }
     if requested.usb_class.is_some() {

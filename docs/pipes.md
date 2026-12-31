@@ -157,7 +157,7 @@ the pipeline (§3.12) - it never silently passes garbage through:
 
 ```
 about | to json   → "to: input is text, not records (parse with 'from json' first)"
-dir | to xml        → "to: unknown format (try: to json | to yaml)"
+dir | to xml        → "to: unknown format (try: to json | to yaml | to toml | to grid)"
 status | match x   → "match: this is a record stream - use 'where'/'select'/'sort', or 'to json'"
 ```
 

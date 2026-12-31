@@ -68,6 +68,9 @@ When either fails the stream is simply printed, exactly as an unsinked pipe prin
 is a no-op rather than an error on purpose: a pipeline copied out of an interactive session
 into a script should not start failing because of a word that only ever concerned a screen.
 
+**Output that already fits is printed, not paged,** and the last line says so: `paginate: 32 lines - all of it fits on this screen,
+so there is nothing to scroll`. A screen of 39 lines holds a table of 32 records, and without that line the word seemed to do nothing.
+
 ## 4. Records keep their column header
 
 A record stream (`dir`, `status`, `caps`, `find`, `trace deps`) pages with its **column

@@ -37,11 +37,11 @@ before `LAYOUT_RELEASE`; the suite says so).
 | `kind-chip-0.1.0.gsp` | `osdev test driver-packages` | names one chip, the RTL8139 (`hw_pci_id = "10ec:8139"`), on a machine that has an e1000 first, and reads its MAC, read-only |
 | `kind-nochip-0.1.0.gsp` | `osdev test driver-packages` | the same package naming the RTL8168 (`10ec:8168`), which QEMU has not got: it must not be started |
 | `kind-bykind-0.1.0.gsp` | `osdev test driver-packages` | asks for its device by kind (`hw_device = "nic"`), not by class, says which card it was given and touches nothing |
-| `kind-frames-0.1.0.gsp` | `osdev test driver-packages`, `osdev test net-speed` | drives the e1000 whole and answers for it (`net_frames`), so `nic-driver` stands in front of it; its source is `kind-frames/` beside it |
+| `kind-frames-0.1.0.gsp` | `osdev test driver-packages`, `osdev test net-speed` | names two chips and is given the one that is here; drives the e1000 whole and answers for it (`net_frames`), so `nic-driver` stands in front of it; its source is `kind-frames/` beside it |
 | `kind-frames-0.0.9.gsp` | `osdev test driver-packages` | the same, asking for 560 KiB of device memory: more than the card is given at boot, so it is refused |
 | `peer-nic-0.1.0.gsp` | `osdev test driver-packages` | a service that may send to `nic-driver` and does nothing: the operator is asked whether it may see the network |
 | `peer-frames-0.1.0.gsp` | `osdev test driver-packages` | a service that may send to `godspeed/kind-frames`, which it requires: refused while that one carries the network |
-| `kind-usb-0.1.0.gsp` | `osdev test driver-packages` | drives QEMU's FTDI serial adapter (`0403:6001`) through its host with `gs::driver::bus` |
+| `kind-usb-0.1.0.gsp` | `osdev test driver-packages` | names two devices, and drives the one that is here, QEMU's FTDI serial adapter (`0403:6001`), through its host with `gs::driver::bus` |
 | `kind-stick-0.1.0.gsp` | `osdev test driver-packages` | a SCSI INQUIRY to QEMU's USB stick (`46f4:0001`) through `ehci`, asked for and then told of (`notify_bulk_in`) |
 | `kind-uas-0.1.0.gsp` | `osdev test driver-packages` | a second device on the same `ehci` (`46f4:0003`): reads its product name, then asks who it is every second, so that it says when it loses its device |
 | `usb-thief-0.1.0.gsp` | `osdev test driver-packages` | a service that may send to `ehci` and `xhci` and was given no device: it asks each for its device two ways, and must be refused every time |

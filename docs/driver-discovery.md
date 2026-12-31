@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Finding a driver for the hardware in front of you
 
-**Status: PROPOSED 2026-12-31. Nothing here is built, and nothing is to be built until the operator approves it.**
+**Status: APPROVED 2026-12-31, step 1 of section 13 in progress (`backlog/245`). Nothing else here is built.**
 
 A machine should be able to say which of its devices have no driver, find the packages that drive them, and install them, with or without a network. Support for
 hardware should grow by packages other people write, not by the system growing.
@@ -49,7 +49,7 @@ The ThinkPad X201's drivers were made this way, as packages, from the published 
 |---|---|---|
 | compatibility metadata in the package | the contract, and nothing beside it | A second list can disagree with the one that grants the device. The contract is what the supervisor enforces |
 | ACPI and device tree identifiers | not now | The system finds no device by either. A device on no bus is named by kind (`hw_device`), and an identifier nothing can look up is dead weight |
-| subsystem IDs, revisions, machine models | in the inventory, not in matching | No driver has needed one yet. The inventory keeps them, so a rule can be added when one does (CLAUDE.md 26.2) |
+| subsystem IDs, revisions, machine models | not in matching | No driver has needed one yet. None is in the inventory, so a rule can be added when one does (CLAUDE.md 26.2) |
 | `driver install missing` | the list, then `godspeed install a,b` | A driver may reach all of memory, or see all traffic. "Install whatever is missing" asks somebody to approve what they have not read |
 | a choice made when several match | shown, never chosen | The rule already kept when two registries offer one name |
 | a `driver` utility | `godspeed drivers` | A driver is a package. Two package managers would be two of everything |
@@ -68,13 +68,24 @@ devices/kind/keyboard_controller.toml
 ```
 
 ```toml
-format = 1
-driver = "example/intel-82577 x86_64,aarch64,riscv64"
-driver = "other/e1000e x86_64"
+format       = 1
+id           = "8086:10ea"
+manufacturer = "Intel"
+name         = "82577LM Gigabit Network Connection"
+kind         = "network card"
+
+[[driver]]
+package     = "example/intel-82577"
+description = "Wired network, up to 1000 Mbit/s"
+arch        = ["x86_64", "aarch64", "riscv64"]
+shown_on    = 1
 ```
 
+- **The hardware's name and maker come from the public PCI and USB ID lists**, not from contributors, who could name one chip two ways. A chip on neither list has its
+  ID alone. The description is the driver's, from its manifest.
+- **A part on no bus has no ID.** It goes by the fixed name its drivers already use (`hw_device`), such as `keyboard_controller`.
 - **The registry writes them**, from the contract and the manifest it has just checked, when a release is finalised. Nobody edits one, and all can be made again.
-- **The architectures are in the line**, taken from the manifest, which already lists a binary for each. So a Pi is never offered a driver that has only a PC's.
+- **The architectures are the driver's**, not a level above it, since one driver is often built for all four. They are taken from the manifest, which already lists a binary for each. So a Pi is never offered a driver that has only a PC's.
 - **It is a hint, and grants nothing.** The contract is read again after the fetch, and the supervisor grants from that. A false line can only make the system offer a
   package, which the operator then sees by name and publisher.
 - **Drivers that name only a class are not in a chip's file.** They are listed by class (`devices/pci-class/040300`), and only when asked for.
@@ -111,8 +122,14 @@ The sizes are worked out, not measured. Step 2 makes a registry of a million mad
 
 The registry's formats change once, for all of this and for withdrawing a release (section 8), before anybody outside the project depends on them.
 
-**The contract's change:** `hw_pci_id` and `hw_usb` also accept a list, of at most 16. The supervisor already looks a device up by its ID; it would try each. One package
-is still given one device.
+**The contract's change (built 2026-12-31):** `hw_pci_id` and `hw_usb` also accept a list, of at most 16, on one line. The
+supervisor asks for each in turn and gives the driver the first this machine has. One package is still given one device,
+and `gs::driver::device::pci_id` tells it which.
+
+**Nobody writes a manifest.** An author writes the contract, which `godspeed new driver` starts for them, and `godspeed package`
+makes the manifest from it. So a device's ID is written once, in the signed contract, and the registry reads it from there: a
+second copy in the manifest could disagree with the first. `godspeed check` and `gdcs check` hold the list to these rules
+before a package reaches the registry.
 
 ## 5. Matching
 
@@ -137,16 +154,20 @@ system has no way to see. `hardware` cannot list what is on no bus it reads, and
 
 ## 6. The inventory
 
-`hardware inventory` prints it, and `hardware inventory to <file>` saves it. It is short text in the shape of the registry's own files, so it needs no new reader (a mock):
+`hardware inventory` answers in records, as `status` and `dir` do, so it can be filtered and written as JSON, YAML or TOML. `hardware inventory | to json | write <file>` keeps
+it, and JSON is what is carried: the shell reads it back (`from json`), and so does every tool on another computer. Built 2026-12-31, and
+described in `utilities/58_hardware.md` 2b. One entry, from the ThinkPad X201, as TOML:
 
 ```toml
-format = 1
-arch = "x86_64"
-os = "0.36.0"
-device = "pci 00:19.0 8086:10ea 020000 rev 06 sub 17aa:2153 running example/intel-82577 0.3.0"
-device = "pci 00:16.0 8086:3b64 078000 rev 06 sub 17aa:215f no-driver"
-device = "usb 147e:2016 ff0000 no-driver"
-unseen = "devices on no bus this system reads"
+[[record]]
+bus = "pci"
+at = "00:02.0"
+id = "8086:0046"
+class = "030000"
+manufacturer = "Intel"
+kind = "display (VGA)"
+driver = "godspeed/ironlake-display"
+state = "running"
 ```
 
 It holds no serial number, network address, disk name, machine name or user name. It is a claim by whoever carries it, so it is read as untrusted: bounded, strict, and
@@ -155,7 +176,7 @@ used only to choose what to offer.
 ## 7. The commands
 
 ```text
-hardware inventory [to <file>]                  what this machine has, for a program to read
+hardware inventory                              what this machine has, for a program to read
 godspeed drivers                                packages for this machine's devices that have no driver
 godspeed drivers <device>                       every package for one device, whatever drives it now
 godspeed drivers for <file>                     the same, for the machine that wrote the file
@@ -226,7 +247,7 @@ GDCS's result and a report from real hardware are **shown, not required**: requi
 | a claim for a chip never tried | shown as `claimed` | the reader's |
 | the registry is down | installed drivers are not affected; `godspeed drivers` says it cannot ask | |
 | power lost while installing | the package's folder is unfinished and is not started; install again | `godspeed-pm`, `fs` |
-| an incomplete inventory | the devices listed are matched; `unseen` says the list is not everything | `hardware` |
+| an incomplete inventory | the devices listed are matched; the machine's own record says what is missing | `hardware` |
 | a new system release cannot start a driver | said at boot with the reason; the built-in drives the device, if there is one | supervisor |
 
 To be checked while building, rather than believed: the power-loss row, by cutting power during an install in QEMU.

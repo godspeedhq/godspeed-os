@@ -1022,13 +1022,13 @@ pub fn run(image_path: &Path, smp: u32) {
     send(&mut write_half, b"hardware\r");
     match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(15)) {
         Some(r) => {
-            check!(r.contains("cpu") && r.contains("core 0") && r.contains("memory") && r.contains("system RAM"),
+            check!(r.contains("cpu") && r.contains(" cores") && r.contains("memory") && r.contains("system RAM"),
                    "hardware: the overview has the cpu and memory sections");
-            check!(r.contains("pci") && r.contains("DEVICE") && r.contains("DRIVER"),
-                   "hardware: the PCI bus is read from hw-enumerator, in the shared columns");
+            check!(r.contains("pci") && r.lines().filter(|l| l.contains("DEVICE") && l.contains("DRIVER")).count() == 1 && !r.contains("IRQ line"),
+                   "hardware: the PCI bus is read from hw-enumerator, and everything is under one heading");
             check!(r.contains("device(s) with a driver"), "hardware: the overview ends with its device count");
-            check!(r.lines().any(|l| l.contains("host bridge") && l.contains("not needed")) && !r.lines().any(|l| l.contains("bridge") && l.contains("no driver")),
-                   "hardware: a bridge is not shown as wanting a driver");
+            check!(r.contains("that need no driver - hardware pci lists them") && !r.contains("host bridge") && !r.lines().any(|l| l.contains("bridge") && l.contains("no driver")),
+                   "hardware: a bridge is counted, and not shown as wanting a driver");
             check!(!r.contains("the supervisor did not answer"), "hardware: the supervisor answered which service drives which device");
             // A device of a class this system HAS a driver for is never shown driverless. The Wyse showed
             // its xHCI controller as "no driver" while `xhci` ran: the supervisor answered from its main
@@ -1133,6 +1133,32 @@ pub fn run(image_path: &Path, smp: u32) {
         Some(r) => check!(r.contains("GodspeedOS hardware report") && r.contains("authority  nic-driver"),
                           "hardware report: the overview and each driven device in full"),
         None => { println!("shell-test: FAIL - timed out after `hardware report`"); fail += 1; }
+    }
+    // `hardware inventory` (docs/driver-discovery.md 6): what a program reads, and nothing that says whose machine it is.
+    send(&mut write_half, b"hardware inventory\r");
+    match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(30)) {
+        Some(r) => {
+            check!(r.lines().any(|l| l.starts_with("machine") && l.contains("x86_64") && l.contains("GodspeedOS ") && l.contains("all listed")),
+                   "hardware inventory: the machine first, its architecture as a manifest names it, and nothing left out");
+            check!(r.lines().any(|l| l.starts_with("pci") && l.contains("8086:100e") && l.contains("020000") && l.contains("nic-driver")),
+                   "hardware inventory: a device by its ID and class, and what drives it");
+            check!(r.contains("not needed") && !r.contains("52:54:00"),
+                   "hardware inventory: a bridge needs no driver, and no network address is in it");
+        }
+        None => { println!("shell-test: FAIL - timed out after `hardware inventory`"); fail += 3; }
+    }
+    for (cmd, wants, what) in [
+        ("hardware inventory | where id=8086:100e | to toml", &["[[record]]", "id = \"8086:100e\"", "class = \"020000\"", "manufacturer = \"Intel\""][..], "hardware inventory: records, as TOML, a class code still text"),
+        ("hardware inventory | where id=8086:100e | to yaml", &["- bus: pci", "class: \"020000\""][..], "to yaml: text that looks like a number is quoted"),
+        ("hardware inventory | where bus=machine | to json", &["\"id\": \"x86_64\"", "\"at\": null"][..], "hardware inventory: the machine's own record, as JSON"),
+        ("hardware inventory | where state=\"not needed\" | select kind state", &["host bridge", "not needed"][..], "where: a value of two words in quotes"),
+        ("to help", &["to toml"][..], "to help: names TOML"),
+    ] {
+        send(&mut write_half, format!("{cmd}\r").as_bytes());
+        match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(30)) {
+            Some(r) => check!(wants.iter().all(|w| r.contains(w)), what),
+            None => { println!("shell-test: FAIL - timed out after `{cmd}`"); fail += 1; }
+        }
     }
     // hardware step 3 (utilities/58_hardware.md): problems, tree, firmware - still no kernel change.
     send(&mut write_half, b"hardware problems\r");
@@ -2323,10 +2349,12 @@ pub fn run(image_path: &Path, smp: u32) {
     // RAM, ~15 hogs fill memory and footprint exhaustion refuses a spawn well before 30, so the ceiling
     // is reliably hit. The headline invariant is no panic at the ceiling + the swarm fully reclaims.
     // -----------------------------------------------------------------------
+    // To the report first: a `cores` asked again above leaves prompts of its own, and one of those was read as this command's end.
     send(&mut write_half, b"chaos spawn-storm 30\r");
-    match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(120)) {
+    match collect_until(&buf, &mut cursor, b"chaos spawn-storm: report", Duration::from_secs(120))
+        .and_then(|_| collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(15))) {
         Some(r) => {
-            check!(r.contains("chaos spawn-storm:") && r.contains("verdict: PASS"), "chaos: spawn-storm - ceiling held + full reclaim, PASS");
+            check!(r.contains("verdict: PASS"), "chaos: spawn-storm - ceiling held + full reclaim, PASS");
             check!(r.contains("ceiling: HIT"), "chaos: spawn-storm - the kernel REFUSED a spawn at the ceiling (loud, no panic)");
             check!(r.contains("kernel: alive"), "chaos: spawn-storm - kernel alive (no panic under the swarm)");
             check!(r.contains("hogs left 0"), "chaos: spawn-storm - every hog reclaimed (no leak at scale)");
@@ -3840,7 +3868,7 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
     // round-trip across formats: json file → records → yaml → file → read back.
     let _ = run!(b"read /rec.json | from json | to yaml | write /rec.yaml\r", 12);
     match run!(b"read /rec.yaml\r", 10) {
-        Some(r) => check!(r.contains("name: alpha") && r.contains("n: 2"),
+        Some(r) => check!(r.contains("name: alpha") && r.contains("\"n\": 2"),
                           "from json | to yaml | write: json→records→yaml round-trip"),
         None    => { println!("files-test: FAIL - json→yaml roundtrip timeout"); fail += 1; }
     }
@@ -4920,8 +4948,8 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
     // reader then has to leave, which is worse than the problem it solves - `help` makes the same
     // call. `/docs` has two entries, so this must print and return, with no status line at all.
     match run!(b"dir /docs | paginate\r", 15) {
-        Some(r) => check!(!r.contains("[q] quit"),
-                          "paginate: output that already fits is printed, not paged"),
+        Some(r) => check!(!r.contains("[q] quit") && r.contains("fits on this screen"),
+                          "paginate: output that already fits is printed, not paged, and it says so"),
         None    => { println!("files-test: FAIL - short paginate timeout"); fail += 1; }
     }
     // ARGUMENTS ARE REFUSED, rather than quietly ignored. `paginate 20` looks like it means
@@ -13444,6 +13472,7 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     let usb = run!(b"godspeed install /kind-usb-0.1.0.gsp yes\r", 240);
     check!(usb.contains("asks for: device") && usb.contains("its USB device by a capability from its host, checked from disk"),
            "a driver of a USB device installs, and the supervisor has its host give it that device");
+    check!(usb.contains("0403:6010 or 0403:6001"), "its contract names two devices: both are said before the question, and it is given the one that is attached");
     // The line goes to the adapter's serial port once the package listens, so the adapter has it when it is asked.
     // The package can say so before the install's prompt returns, and the install's output has then been read past
     // it - waiting for it again sat out 30 s while the package's 10 s window closed (3 failures in 6 runs,

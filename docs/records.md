@@ -2,7 +2,7 @@
 
 > **Status:** Built + QEMU-verified (`osdev test shell`, `osdev test files`): the `Table` model,
 > eleven shell-side record producers (`wifi list` the eleventh; `wifi hardware`, `hardware`'s
-> tables, `ask` and the reports of `godspeed` have joined since) plus the `roster` service, `where` / `select` / `sort`, `to json` / `to yaml` / the grid, `from json`,
+> tables, `ask` and the reports of `godspeed` have joined since) plus the `roster` service, `where` / `select` / `sort`, `to json` / `to yaml` / `to toml` / the grid, `from json`,
 > the binary wire codec, and the unified byte-or-record pipeline. What is NOT built is listed under
 > *What's built vs next*. Non-normative - does not amend `CLAUDE.md`.
 
@@ -33,7 +33,7 @@ is therefore a **typed value**, with text/JSON as *renderings* of it - never the
    *service* (`examples/roster`) emits this; the shell decodes it straight into a `Table` with no
    `from json`. (JSON is still available for human/interop output via `to json`, and `from json`
    for parsing external JSON text.)
-3. **Edge renderers** - `to json`, `to yaml`, the default aligned grid (all built, in the SDK).
+3. **Edge renderers** - `to json`, `to yaml`, `to toml`, the default aligned grid (all built, in the SDK).
    These live at the *edge*: terminal output, or export for interop. A record never *is* JSON;
    JSON is one way to *print* it.
 
@@ -169,7 +169,7 @@ pair.
   render them, or put them on the wire as records (`sdk/rust/README.md`). `examples/roster` is a
   record *service*: it `encode`s a `Table`, the shell `decode`s it - `roster | where role=core`,
   no `from json`.
-- **Next:** a JSON string-escaper (values are plain ASCII today); `from yaml`; record streams
+- **Next:** `from yaml` and `from toml`; record streams
   larger than one IPC message (chunked `encode` + the streaming-pipe work); eventually
   heterogeneous records and richer interop.
 

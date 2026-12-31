@@ -26,17 +26,21 @@ pub fn board_mac(ctx: &ServiceContext) -> Option<[u8; 6]> {
     ctx.board_mac()
 }
 
-/// The PCI identity, as `vendor | device << 16`, of the device this driver was granted, or 0 when it holds
-/// none. It answers for the caller's own device and no other, so it says which chip a driver drives.
+/// The vendor and device ID of the PCI device this driver was given, any kind of device, or `None` when it holds none.
+/// A driver whose contract names several chips (`hw_pci_id`) learns here which of them it has. It answers for the
+/// caller's own device and no other. A USB driver asks its device instead ([`UsbDevice::info`](super::bus::UsbDevice::info)).
 #[cfg(not(test))]
 #[inline(always)]
-pub fn nic_vendor_device(ctx: &ServiceContext) -> u32 {
-    ctx.nic_vendor_device()
+pub fn pci_id(ctx: &ServiceContext) -> Option<(u16, u16)> {
+    match ctx.nic_vendor_device() {
+        0 => None,
+        id => Some((id as u16, (id >> 16) as u16)),
+    }
 }
 
 /// Which ethernet controller is soldered to the SoC, as the kernel's boot probe found it: one of
 /// [`soc_nic`]'s constants, `soc_nic::NONE` where there is none. The answer for a MAC on no bus, which
-/// [`nic_vendor_device`] cannot give because such a MAC has no PCI identity.
+/// [`pci_id`] cannot give because such a MAC has no PCI identity.
 #[cfg(not(test))]
 #[inline(always)]
 pub fn soc_nic(ctx: &ServiceContext) -> u32 {

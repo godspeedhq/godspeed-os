@@ -10,9 +10,17 @@ contract constraint $.capabilities.hw_mmio[] pattern="^0x[0-9a-fA-F]+\\+0x[0-9a-
 contract constraint $.capabilities.hw_pci_bar maximum=5
 contract constraint $.capabilities.hw_pci_bar minimum=0
 contract constraint $.capabilities.hw_pci_class pattern="^[0-9a-fA-F]{6}$"
+contract constraint $.capabilities.hw_pci_id maxItems=16
+contract constraint $.capabilities.hw_pci_id minItems=1
 contract constraint $.capabilities.hw_pci_id pattern="^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$"
+contract constraint $.capabilities.hw_pci_id uniqueItems=true
+contract constraint $.capabilities.hw_pci_id[] pattern="^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$"
 contract constraint $.capabilities.hw_pio[] pattern="^0x[0-9a-fA-F]+\\+0x[0-9a-fA-F]+$"
+contract constraint $.capabilities.hw_usb maxItems=16
+contract constraint $.capabilities.hw_usb minItems=1
 contract constraint $.capabilities.hw_usb pattern="^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$"
+contract constraint $.capabilities.hw_usb uniqueItems=true
+contract constraint $.capabilities.hw_usb[] pattern="^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$"
 contract constraint $.capabilities.ipc_receive[] pattern="^[a-z][a-z0-9-]*$"
 contract constraint $.capabilities.ipc_send[] pattern="^[a-z][a-z0-9-]*(/[a-z][a-z0-9-]*)?$"
 contract constraint $.name pattern="^[a-z][a-z0-9-]*$"
@@ -86,11 +94,15 @@ contract type $.capabilities.hw_mmio[] string
 contract type $.capabilities.hw_pci_bar integer
 contract type $.capabilities.hw_pci_bar string
 contract type $.capabilities.hw_pci_class string
+contract type $.capabilities.hw_pci_id array
 contract type $.capabilities.hw_pci_id string
+contract type $.capabilities.hw_pci_id[] string
 contract type $.capabilities.hw_pci_irq boolean
 contract type $.capabilities.hw_pio array
 contract type $.capabilities.hw_pio[] string
+contract type $.capabilities.hw_usb array
 contract type $.capabilities.hw_usb string
+contract type $.capabilities.hw_usb[] string
 contract type $.capabilities.hw_usb_class string
 contract type $.capabilities.ipc_receive array
 contract type $.capabilities.ipc_receive[] string
@@ -337,8 +349,8 @@ gs driver::delay fn hold(_:&ServiceContext,_:Budget)
 gs driver::delay fn hold_parked(_:&ServiceContext,_:Budget)
 gs driver::device fn board_mac(_:&ServiceContext)->Option<[u8;6]>
 gs driver::device fn emmc_base_clock_hz(_:&ServiceContext)->u32
-gs driver::device fn nic_vendor_device(_:&ServiceContext)->u32
 gs driver::device fn pci_cfg_read(_:&ServiceContext,_:u32,_:u16)->Option<u32>
+gs driver::device fn pci_id(_:&ServiceContext)->Option<(u16,u16)>
 gs driver::device fn soc(_:&ServiceContext)->u32
 gs driver::device fn soc_nic(_:&ServiceContext)->u32
 gs driver::device mod soc
@@ -803,6 +815,7 @@ gs record method Table::fn select(&mut self,_:&[&str])->bool
 gs record method Table::fn sort(&mut self,_:&str,_:bool)->bool
 gs record method Table::fn to_grid(&self,_:&mut impl RecordSink)
 gs record method Table::fn to_json(&self,_:&mut impl RecordSink)
+gs record method Table::fn to_toml(&self,_:&mut impl RecordSink)
 gs record method Table::fn to_yaml(&self,_:&mut impl RecordSink)
 gs record struct Table
 gs record trait RecordSink
@@ -1089,6 +1102,14 @@ record services/shell/src/main.rs:build_hw_firmware firmware
 record services/shell/src/main.rs:build_hw_interrupts_table device
 record services/shell/src/main.rs:build_hw_interrupts_table driver
 record services/shell/src/main.rs:build_hw_interrupts_table route
+record services/shell/src/main.rs:build_hw_inventory at
+record services/shell/src/main.rs:build_hw_inventory bus
+record services/shell/src/main.rs:build_hw_inventory class
+record services/shell/src/main.rs:build_hw_inventory driver
+record services/shell/src/main.rs:build_hw_inventory id
+record services/shell/src/main.rs:build_hw_inventory kind
+record services/shell/src/main.rs:build_hw_inventory manufacturer
+record services/shell/src/main.rs:build_hw_inventory state
 record services/shell/src/main.rs:build_hw_problems detail
 record services/shell/src/main.rs:build_hw_problems device
 record services/shell/src/main.rs:build_hw_problems problem
@@ -1341,6 +1362,7 @@ util sub hardware display
 util sub hardware events
 util sub hardware firmware
 util sub hardware interrupts
+util sub hardware inventory
 util sub hardware memory
 util sub hardware pci
 util sub hardware problems
@@ -1382,7 +1404,9 @@ util sub shutdown cancel
 util sub shutdown now
 util sub shutdown status
 util sub sort reverse
+util sub to grid
 util sub to json
+util sub to toml
 util sub to yaml
 util sub trace blocked
 util sub trace chain

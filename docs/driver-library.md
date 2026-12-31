@@ -145,7 +145,7 @@ and why; read them for the reasoning, not to find out what the library contains.
 - **`input`, `power` and `device`** (step 5, 2026-10-22) - the rest of what a driver asked the SDK for,
   each the SDK's own call wrapped. `input::push` and `input::ready` hand keystrokes to the console and say
   input is up (`CONSOLE_PUSH`); `power::set` cuts and restores the granted device's power (`DevicePower`);
-  `device::board_mac`, `nic_vendor_device`, `emmc_base_clock_hz` and `pci_cfg_read` are what the kernel
+  `device::board_mac`, `pci_id`, `emmc_base_clock_hz` and `pci_cfg_read` are what the kernel
   knows about a device that the driver cannot read for itself. `gs::program::mode` beside them is the mode
   a program was started in. All counted by `one_way_check.py`, every caller at zero.
 
@@ -916,7 +916,7 @@ grants in at step 3.
   `xhci`'s 3).
 - **`power`**: `set` (`device_power`, `wifi-driver`'s 6). It keeps the SDK's answer: `true` only on a pin
   read back at the level asked for.
-- **`device`**: `board_mac` (`dwc2`), `nic_vendor_device` (`nic-driver` 2, and the shell's `hardware` list),
+- **`device`**: `board_mac` (`dwc2`), `pci_id` (`nic-driver` 2, and the shell's `hardware` list),
   `emmc_base_clock_hz` (`wifi-driver`, and `block-driver`'s uncompiled `sdhci.rs`), `pci_cfg_read`
   (`hw-enumerator`).
 - **`gs::program::mode`** (`probe_mode`), for `pwm-audio`, `observe` and `probe`. Not a driver's: a mode is

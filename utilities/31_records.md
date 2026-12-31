@@ -19,7 +19,7 @@ real fields. The names say what they do with no POSIX heritage to learn (§ conv
 
 - **`where`** - keep the rows whose field matches a predicate.
 - **`select`** - keep only some columns, in order.
-- **`to`** - render the records to a format (`json`, `yaml`) for the terminal or export.
+- **`to`** - render the records to a format (`json`, `yaml`, `toml`) for the terminal or export.
 - **`from`** - parse text *into* records (the bridge from the byte world). `fields` does it for text that is not JSON
   (`utilities/69_fields.md`).
 
@@ -48,7 +48,7 @@ usage:
       e.g. status | where mem>0
   <records> | select <col> [col…]    project the named columns, in order
       e.g. status | select name core state
-  <records> | to <json|yaml|grid>    render to JSON / YAML / the plain table at the edge
+  <records> | to <json|yaml|toml|grid>    render to JSON / YAML / TOML / the plain table at the edge
       e.g. status | where mem>0 | to yaml
   <text>    | from <json>            parse text → records (the bridge)
       e.g. read /svc.json | from json | where core=1
@@ -60,7 +60,8 @@ usage:
 
 ### `where <col><op><val>` - the compact predicate
 The predicate is written as one word: `where mem>0`, `where state=BlockRecv`, `where name!=shell`,
-`where core>=1`. Spaces round the sign change nothing (`where mem > 0`). The parser
+`where core>=1`. Spaces round the sign change nothing (`where mem > 0`),
+and a value may be in double quotes (`where state="no driver"`). The parser
 finds the operator by **longest match** (`!=` `>=` `<=` before `=` `>` `<`):
 before it is the column, after is the value. Ops: `=` `!=` `>` `<` `>=` `<=` ` contains ` (the spaced word; `~` is NOT accepted - rule 3 rejects synonyms). The
 comparison is **numeric** when both sides parse as numbers, else **textual**. An unknown column
@@ -71,12 +72,14 @@ Keep only the named columns, in the order given (`select name core state` reorde
 unknown column is a loud error (`select: no such column (check the column names)`) and stops the
 pipeline.
 
-### `to <json|yaml|grid>` - edge renderers
-`to json` emits a JSON array of objects; `to yaml` emits a YAML list of mappings; `to grid` emits
+### `to <json|yaml|toml|grid>` - edge renderers
+`to json` emits a JSON array of objects; `to yaml` emits a YAML list of mappings; `to toml` emits one
+`[[record]]` for each, without its empty fields, since TOML has no empty value; `to grid` emits
 the plain aligned table, for a producer that draws something else on the console (`trace deps fs |
 to grid`). These live at
 the **edge** of the pipeline - terminal output or, piped to `write`, export. A record never *is*
-JSON; JSON is one way to *print* it. With no `to`, the default rendering is the aligned table grid.
+JSON; JSON is one way to *print* it. Text stays text in all three: YAML quotes what it would read as a number or a
+yes/no (`"060000"`, `"no"`), and a quote mark, a backslash or a control character is escaped. With no `to`, the default rendering is the aligned table grid.
 
 ### `sum` / `min` / `max` / `avg <col>` - reduce a numeric column
 Four more pipe-only stages collapse a record stream into one bare number: the total, smallest,
@@ -111,7 +114,7 @@ or kernel surface: these operate on data already in the pipeline.
 
 ## 5. Later (separate so it can grow)
 
-- A JSON string-escaper (values are plain ASCII today); `from yaml`; record streams larger than
+- `from yaml` and `from toml`; record streams larger than
   one IPC message (chunked `encode`). The **SDK record API** and the bounded **wire codec**
   (`encode`/`decode`, emphatically not JSON on the wire, `docs/records.md`) are **done** -
   `examples/roster` is a record-producing *service* (`roster | where role=core`, no `from json`).
