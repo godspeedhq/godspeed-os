@@ -70,6 +70,7 @@ convention is adopted only when it solves a problem here; being Unix's is not a 
 | Audio settings | `/system/services/audio-driver/` (and `pwm-audio/` on the Pis) | the driver owns the device |
 | The sticky capture | `/system/services/events/` | `events persist` belongs to `events` |
 | **Shell history** | **`/users/default/`** | it is about a person, not the machine |
+| An installed driver's or service's settings | `/system/services/<publisher>/<name>/settings` | it is given that one file, by a capability, and no other (`gs::settings`) |
 | The size of the text | `/users/default/text-size` | how somebody reads is theirs |
 | Editor recovery files | the user's folder | a person's work |
 | Temporary working files | `/system/scratch/<owner>/` | disposable |

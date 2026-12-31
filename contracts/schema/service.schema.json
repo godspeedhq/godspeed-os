@@ -65,6 +65,10 @@
           "type": "boolean",
           "description": "This driver knows something about the machine it is in - its battery, its lid, its fan, how hot it is - and answers `hardware status` (`gs::driver::machine`). A declaration, not a grant: it asks for nothing. It needs `ipc_receive`, to be asked."
         },
+        "settings": {
+          "type": "boolean",
+          "description": "This program keeps settings over a restart, in one small file of its own (`gs::settings`): /system/services/<publisher>/<name>/settings. It is given a capability to that file and to nothing else, so it needs no `fs`. A service's or a driver's, and it needs `ipc_receive`, since the file is given as a message."
+        },
         "log_write": {
           "type": "boolean",
           "description": "Permission to write the kernel log: syscall 5, straight to the 16 KiB ring buffer and the serial console. NOT routed through any service - CLAUDE.md 11.4 (amendment 2026-09-04) exists to deny exactly that, so that observing a failure never depends on a service that can fail."

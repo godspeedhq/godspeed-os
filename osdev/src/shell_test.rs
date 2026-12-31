@@ -1181,7 +1181,10 @@ pub fn run(image_path: &Path, smp: u32) {
     send(&mut write_half, b"hardware inventory\r");
     match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(30)) {
         Some(r) => {
-            check!(r.lines().any(|l| l.starts_with("machine") && l.contains("x86_64") && l.contains("GodspeedOS ") && l.contains("all listed")),
+            // In this order, and not in one line: with no disk, a line of the kernel's log can fall into the middle of any of them.
+            let at = |s: &str| r.find(s);
+            let machine = ["\nmachine", "x86_64", "GodspeedOS ", "all listed", "\npci "].map(at);
+            check!(machine.iter().all(|m| m.is_some()) && machine.is_sorted(),
                    "hardware inventory: the machine first, its architecture as a manifest names it, and nothing left out");
             check!(r.lines().any(|l| l.starts_with("pci") && l.contains("8086:100e") && l.contains("020000") && l.contains("nic-driver")),
                    "hardware inventory: a device by its ID and class, and what drives it");
@@ -13118,6 +13121,23 @@ pub fn run_kinds(image_path: &Path, persist_path: &str, smp: u32) {
     check!(String::from_utf8_lossy(&buf.lock().unwrap()).contains("kind-service: started"), "and it starts, saying so");
     let listed = run!(b"godspeed list installed\r", 60);
     check!(listed.contains("godspeed/kind-service") && listed.contains("running"), "and it is listed as running");
+
+    // ITS OWN SETTINGS (backlog/254): the service counts its starts in the one file it is given, and in nothing else.
+    macro_rules! says { ($s:expr) => { collect_until(&buf, &mut cursor, $s, Duration::from_secs(40)).is_some() }; }
+    let keeps = run!(b"godspeed install /users/default/kind-keeps-0.1.0.gsp yes\r", 240);
+    check!(keeps.contains("keeps its own") && (keeps.contains("start 1, saved") || says!(b"start 1, saved")),
+           "a service that keeps settings is given a file for them, and the install says so");
+    send(&mut write_half, b"kill godspeed/kind-keeps\r");
+    check!(says!(b"start 2, saved"), "killed and started again, it finds what it saved");
+    send(&mut write_half, b"kill fs\r");
+    check!(says!(b"given again, start 2, saved"), "`fs` killed and started again, it is given its file once more");
+    send(&mut write_half, b"kill godspeed/kind-keeps\r");
+    check!(says!(b"start 3, saved"), "and what it saved through the second `fs` is there");
+    let _ = run!(b"\r", 20);
+    let file = run!(b"read /system/services/godspeed/kind-keeps/settings\r", 40);
+    check!(file.contains("starts 3"), "the file is text that anybody at the machine can read");
+    let gone = run!(b"godspeed uninstall godspeed/kind-keeps yes\r", 120);
+    check!(gone.contains("its settings, for when it is installed again"), "uninstalled, its settings are kept, and it says where");
 
     // A UTILITY: typed by name, given its arguments, its output shown, and it ends.
     let utl = run!(b"godspeed install /kind-utility-0.1.0.gsp yes\r", 240);

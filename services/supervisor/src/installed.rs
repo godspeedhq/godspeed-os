@@ -274,6 +274,10 @@ struct Entry {
     handover: bool,
     /// Its contract declares `machine_facts`, and it can be asked: `hardware status` asks it.
     tells: bool,
+    /// Its contract declares `settings`, and it was started with a key: it is given its settings file (`gs::settings`).
+    settings: bool,
+    /// Times left to have `fs` give it that file; 0 when it was, or none is owed.
+    settings_owed: u8,
     /// The packages its contract sends to, by [`name_hash`]; 0 for none.
     asks: [u32; MAX_PEERS],
     /// The key it was started with (`gs::handover::mode`): an offer must carry it, so nobody else can make it hand over.
@@ -344,6 +348,9 @@ fn split(pkg: &str) -> Option<(&str, &str)> {
 fn version_ok(v: &str) -> bool {
     !v.is_empty() && v.len() <= 24 && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'+')
 }
+
+/// How often `fs` is asked to give a package its settings file, some two seconds apart: it mounts in less, and a machine may have no disk.
+const SETTINGS_TRIES: u8 = 15;
 
 /// Is a task called `name` running? (The supervisor's own `name_alive`, which this module does not reach.)
 fn alive(ctx: &ServiceContext, name: &str) -> bool {
@@ -493,6 +500,7 @@ impl Installed {
         if let Some(i) = self.find(pkg) {
             if let Some(mut e) = self.e[i] { 
                 e.tells = c.machine_facts && c.receives;
+                e.settings = c.settings;
                 e.asks = [0; MAX_PEERS];
                 for (a, p) in e.asks.iter_mut().zip(c.peers().filter(|p| p.contains('/'))) { *a = name_hash(p); }
                 self.e[i] = Some(e);
@@ -503,7 +511,43 @@ impl Installed {
     /// Record whether the version of `pkg` now running can hand over, and the key it was started with.
     fn note_handover(&mut self, pkg: &str, (can, key): (bool, u32)) {
         if let Some(i) = self.find(pkg) {
-            if let Some(mut e) = self.e[i] { e.handover = can; e.key = key; e.unread = false; self.e[i] = Some(e); }
+            if let Some(mut e) = self.e[i] {
+                e.handover = can;
+                e.key = key;
+                e.unread = false;
+                e.settings_owed = if e.settings && key != 0 { SETTINGS_TRIES } else { 0 };
+                self.e[i] = Some(e);
+            }
+        }
+    }
+
+    /// Is a package still owed its settings file? The supervisor then looks again before long.
+    pub fn settings_owed(&self) -> bool { self.e.iter().flatten().any(|e| e.settings_owed > 0) }
+
+    /// `fs` was started again, and what it had given is dead: every running package is owed its file once more.
+    pub fn fs_restarted(&mut self) {
+        for e in self.e.iter_mut().flatten() {
+            if e.settings && e.key != 0 { e.settings_owed = SETTINGS_TRIES; }
+        }
+    }
+
+    /// Have `fs` give each package its settings file (`gs::settings::give`), those that are owed it. A package that is not given one runs with its defaults and
+    /// says "not saved" (`backlog/255`), so this gives up, loudly, and never holds a start back.
+    pub fn give_settings(&mut self, ctx: &ServiceContext) {
+        for e in self.e.iter_mut().flatten().filter(|e| e.settings_owed > 0) {
+            if !alive(ctx, "fs") { return; }
+            e.settings_owed -= 1;
+            let pkg = *e;
+            if !alive(ctx, pkg.name()) { continue; }
+            let path = text(format_args!("/system/services/{}/settings", pkg.name()));
+            match gs::settings::give(ctx, path.as_str(), pkg.name(), pkg.key) {
+                Ok(()) => e.settings_owed = 0,
+                Err(why) if e.settings_owed == 0 || why == gs::Error::InvalidInput => {
+                    e.settings_owed = 0;
+                    ctx.log_fmt(format_args!("supervisor: installed {} was not given {} ({:?}) - it runs with its defaults and saves nothing until it is started again", pkg.name(), path.as_str(), why));
+                }
+                Err(_) => {}
+            }
         }
     }
 
@@ -898,8 +942,10 @@ impl Installed {
         let key = self.e[slot].map_or(0, |x| x.key);
         let tells = self.e[slot].is_some_and(|x| x.tells);
         let asks = self.e[slot].map_or([0; MAX_PEERS], |x| x.asks);
+        let settings = self.e[slot].is_some_and(|x| x.settings);
+        let settings_owed = self.e[slot].map_or(0, |x| x.settings_owed);
         let mut e = Entry { name: [0; NAME_MAX], nl: pkg.len(), version: [0; 24], vl: version.len(), restarts, utility, app, device,
-                            usb, usb_named, usb_gen, handover, tells, asks, key, unread: false };
+                            usb, usb_named, usb_gen, handover, tells, settings, settings_owed, asks, key, unread: false };
         e.name[..pkg.len()].copy_from_slice(pkg.as_bytes());
         e.version[..version.len()].copy_from_slice(version.as_bytes());
         self.e[slot] = Some(e);
@@ -1176,13 +1222,18 @@ impl Installed {
         // must carry it, so no client of the service can make it hand its state away (`gs::handover`).
         // No random numbers, no key, and so no handover for this start: it is recorded as unable, and an upgrade
         // stops and starts it instead. A clock-derived key would be guessable (the commit's security review).
-        let key = if checked.contract.handover { handover_key(ctx) } else { None };
+        // The settings file is given with the same key, which says to the program that it is its own (`gs::settings`). No key, no file.
+        let key = if checked.contract.handover || checked.contract.settings { handover_key(ctx) } else { None };
+        if checked.contract.settings && key.is_none() {
+            ctx.log_fmt(format_args!("supervisor: installed {} {}: no random numbers for a key, so it is not given its settings - it runs with its defaults and saves nothing", pkg, version));
+        }
         if checked.contract.handover && key.is_none() {
             ctx.log_fmt(format_args!("supervisor: installed {} {}: no random numbers for a handover key - it will be stopped and started on an upgrade, not handed over", pkg, version));
         }
-        let can_hand_over = key.is_some();
+        let can_hand_over = checked.contract.handover && key.is_some();
+        let keyed = key.is_some();
         let key = key.unwrap_or(0);
-        if can_hand_over { req.probe_mode = godspeed::handover::mode(key, successor); }
+        if keyed { req.probe_mode = godspeed::handover::mode(key, successor); }
         if successor {
             // A version that cannot take over - its contract does not declare `handover`, or there is no key - is NOT
             // started here: the caller stops the running one and starts this one instead, and says so.

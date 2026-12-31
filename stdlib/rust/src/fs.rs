@@ -739,6 +739,22 @@ impl<'a> Fs<'a> {
         Ok(crate::file::File::new(self, ctx, cap, granted))
     }
 
+    /// Open the file at `path` for somebody else: `fs` sends the capability straight to `to`, which is used up, with `note` (at most 16 bytes) after its
+    /// status. Refused, nothing was sent and `to` is still the caller's. Nothing waits: whether it arrived is not said.
+    pub(crate) fn open_for(&mut self, path: &[u8], rights: u8, to: crate::cap::Cap, note: &[u8]) -> Result<(), Error> {
+        let mut req = [0u8; 4 + PATH_MAX + 16];
+        let n = 4 + path.len() + note.len();
+        if path.len() > PATH_MAX || note.len() > 16 { return Err(Error::InvalidInput); }
+        (req[0], req[1], req[2]) = (self.next_tag(), OP_OPEN, path.len() as u8);
+        req[3..3 + path.len()].copy_from_slice(path);
+        req[3 + path.len()] = rights;
+        req[4 + path.len()..n].copy_from_slice(note);
+        let fs = crate::cap::acquire(self.ctx, "fs")?;
+        let sent = crate::ipc::try_send_granting(self.ctx, fs, to, &Message::from_bytes(&req[..n]));
+        crate::cap::remove(self.ctx, fs);
+        sent
+    }
+
     /// Rebuild the free-space bitmap from the file tree, and report what was found.
     ///
     /// Two things it reports and leaves alone: blocks that do not verify ([`Check::bad`]) and entries that

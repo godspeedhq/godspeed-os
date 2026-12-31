@@ -60,6 +60,7 @@ contract key $.capabilities.pci_cfg
 contract key $.capabilities.power_off
 contract key $.capabilities.resource_mint
 contract key $.capabilities.service_control
+contract key $.capabilities.settings
 contract key $.capabilities.spawn
 contract key $.name
 contract key $.placement
@@ -115,6 +116,7 @@ contract type $.capabilities.pci_cfg boolean
 contract type $.capabilities.power_off boolean
 contract type $.capabilities.resource_mint boolean
 contract type $.capabilities.service_control boolean
+contract type $.capabilities.settings boolean
 contract type $.capabilities.spawn array
 contract type $.capabilities.spawn[] string
 contract type $.name string
@@ -229,6 +231,7 @@ gs crate mod program
 gs crate mod random
 gs crate mod record
 gs crate mod resource
+gs crate mod settings
 gs crate mod task
 gs crate mod trace
 gs crate use error::Error
@@ -861,6 +864,18 @@ gs resource fn held(_:&ServiceContext,_:u64)->Result<bool,Error>
 gs resource fn last_badge(_:&ServiceContext)->Option<(u64,u8)>
 gs resource fn mint(_:&ServiceContext,_:u8)->Result<(u64,Cap),Error>
 gs resource fn revoke(_:&ServiceContext,_:u64)->bool
+gs settings const MAX: usize
+gs settings const WRONG_MAX: u32
+gs settings enum Given derive(Clone,Copy,Eq,PartialEq)
+gs settings fn give(_:&ServiceContext,_:&str,_:&str,_:u32)->Result<(),Error>
+gs settings method Settings::fn given(&mut self,_:&Request)->Given
+gs settings method Settings::fn new(_:&'c ServiceContext)->Settings<'c>
+gs settings method Settings::fn read<'b>(&mut self,_:&'b mut[u8;MAX])->Result<&'b str,Error>
+gs settings method Settings::fn write(&mut self,_:&str)->Result<(),Error>
+gs settings struct Settings<'c>
+gs settings variant Given::Again
+gs settings variant Given::First
+gs settings variant Given::No
 gs task const AUTHORITIES: &[(u64,&str,&str)]
 gs task const BOOT_READ_CHUNK: usize
 gs task enum ClockSource derive(Clone,Copy,Eq,PartialEq)

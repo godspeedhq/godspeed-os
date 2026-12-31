@@ -525,6 +525,9 @@ pub fn install(ctx: &ServiceContext, r: &mut Rows, which: &str, grant: &str) {
     } else {
         r.row("privilege", "none", "a package is given none");
     }
+    if checked.contract.settings {
+        r.row("settings", "keeps its own", cell(format_args!("in /system/services/{}/settings, and it is given no other file", pkg.as_str())).as_str());
+    }
     if utility {
         r.row("runs", "when typed", "for one command line; its output is shown or piped, and its status said");
     } else {
@@ -560,6 +563,10 @@ pub fn uninstall(ctx: &ServiceContext, r: &mut Rows, pkg: &str, purge: bool) {
     r.row("about", match stopped { Ok(()) => "stopped", Err(_) => "was not running" }, "and will not start at boot, or run when typed");
     if !purge {
         r.row("kept", cell(format_args!("{}{}/{}", check::DIR, pkg, version)).as_str(), "the fetched copy; `godspeed uninstall ... purge` or `godspeed remove` deletes it");
+    }
+    let settings = cell(format_args!("/system/services/{}/settings", pkg));
+    if gs::fs::Fs::new(ctx).exists(settings.as_str()) == Ok(true) {
+        r.row("kept", settings.as_str(), "its settings, for when it is installed again; `delete` it to forget them");
     }
 }
 

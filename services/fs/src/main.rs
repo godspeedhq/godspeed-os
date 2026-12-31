@@ -451,7 +451,7 @@ const RIGHT_GRANT: u8 = 1 << 4;
 // (it already holds the 28 KiB `txn_blk`), so bumping the table to 128 (let alone 256) overflows
 // fs's stack and kills it on boot. A bigger table needs `Fs` (or this table) OFF the stack first.
 const MAX_OPEN: usize = 64;
-const OPEN_PATH_MAX: usize = 96;
+const OPEN_PATH_MAX: usize = 112;
 /// The longest path `drives check` names, which is the longest the library sends (`gs::fs::PATH_MAX`).
 const PATH_MAX: usize = 120;
 #[derive(Clone, Copy)]
@@ -2115,8 +2115,8 @@ fn serve_once(ctx: &ServiceContext, vol: &mut Option<Fs>, capacity: u64, unreada
         OP_DELETE_TREE => send_res!(send, fs.delete_tree(ctx, path)),
         OP_MOVE => txn!(fs.move_path(ctx, path, tail)),
         OP_OPEN => {
-            // [op, plen, path, rights:u8] → mint a delegated resource for the file and reply
-            // [FS_OK] with the FILE CAP embedded; the client then operates the file by invoking
+            // [op, plen, path, rights:u8, note] → mint a delegated resource for the file and reply
+            // [FS_OK, note] with the FILE CAP embedded; the client then operates the file by invoking
             // that cap (§7.10). `open_file` sends its own reply (it must embed the cap), so we
             // only send FS_ERR if it failed before replying.
             let mut want = if tail.is_empty() { 0 } else { tail[0] & (RIGHT_READ | RIGHT_WRITE | OPEN_APPEND_ONLY) };
@@ -2136,7 +2136,7 @@ fn serve_once(ctx: &ServiceContext, vol: &mut Option<Fs>, capacity: u64, unreada
             }
             // A failed open says WHY, as every other refusal does - it answered a bare FS_ERR, so
             // `gs::fs::Fs::reason` was empty and the cause was in this log only (`backlog/fixed/80` V2).
-            match fs.open_file(ctx, path, want, tag, reply) {
+            match fs.open_file(ctx, path, want, tag, tail.get(1..).unwrap_or(&[]), reply) {
                 Ok(()) => *out_len = REPLY_SENT_DIRECTLY,   // the cap went with it; do not reply twice
                 Err(e) => send_res!(send, Err::<(), &str>(e)),
             }
@@ -4292,7 +4292,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     /// The client operates the file by invoking that cap (the kernel badges the request with the
     /// resource id + right; `serve_filecap` resolves it back here). Minted with `GRANT` so fs can
     /// transfer a copy; fs drops its own copy afterward (it serves via the badge, not the cap).
-    fn open_file(&mut self, ctx: &ServiceContext, path: &[u8], want: u8, tag: u8, reply: gs::cap::Cap)
+    fn open_file(&mut self, ctx: &ServiceContext, path: &[u8], want: u8, tag: u8, note: &[u8], reply: gs::cap::Cap)
         -> Result<(), &'static str> {
         let e = self.walk(ctx, path)?.ok_or("not found")?;
         if !is_file(e.itype) { return Err("not a file"); }
@@ -4328,7 +4328,13 @@ fn replay_window(_ctx: &ServiceContext) {}
                 // Note the mirror hazard, which is why this removes ONLY on failure: on success the
                 // cap is already gone, and removing it again is the stale-index bug that deleted a
                 // file cap out of a reused slot (1ecfd98e).
-                match gs::ipc::send_granting(ctx, reply, c, &Message::from_bytes(&[tag, FS_OK])) {
+                // The note is repeated, for a file opened on behalf of another program (`gs::settings::give`), which knows by it
+                // that this is its own. Never waiting: that program need not be receiving, and must not hold `fs`.
+                let mut said = [0u8; 2 + 16];
+                (said[0], said[1]) = (tag, FS_OK);
+                let n = note.len().min(16);
+                said[2..2 + n].copy_from_slice(&note[..n]);
+                match gs::ipc::try_send_granting(ctx, reply, c, &Message::from_bytes(&said[..2 + n])) {
                     Ok(()) => true,
                     Err(e) => {
                         gs::cap::remove(ctx, c);

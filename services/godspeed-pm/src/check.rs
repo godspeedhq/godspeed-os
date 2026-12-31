@@ -173,6 +173,8 @@ pub struct Contract {
     pub handover: bool,
     /// `machine_facts`: it answers what it knows of the machine (`gs::driver::machine`), so `hardware status` asks it.
     pub machine_facts: bool,
+    /// `settings`: it keeps settings of its own, in one file that it is given (`gs::settings`).
+    pub settings: bool,
     /// `net_frames`: it answers for a network card (`gs::driver::net`), so the system's `nic-driver` stands in front of it.
     pub net_frames: bool,
     /// `pci_cfg`: it asks to read ANY PCI device's configuration space. SYSTEM-ONLY (operator, 2026-12-04): that is
@@ -303,7 +305,7 @@ fn place(out: &mut Contract, n: usize, c: u64, strict: bool) -> Result<(), Text>
 /// A key this does not read grants nothing, whoever wrote the contract.
 pub fn contract(c: &str) -> Result<(&str, &str, Contract), Text> {
     let mut out = Contract { peers: [[0; PEER_MAX]; MAX_PEERS], lens: [0; MAX_PEERS], np: 0, receives: false, memory_limit: 0,
-                             pci_class: None, pci_id: Ids::NONE, pci_bar: 7, pci_irq: false, dma_bytes: 0, usb: Ids::NONE, handover: false, machine_facts: false, net_frames: false, pci_cfg: false, resource_mint: false, console_push: false, usb_class: None, confine: true,
+                             pci_class: None, pci_id: Ids::NONE, pci_bar: 7, pci_irq: false, dma_bytes: 0, usb: Ids::NONE, handover: false, machine_facts: false, settings: false, net_frames: false, pci_cfg: false, resource_mint: false, console_push: false, usb_class: None, confine: true,
                              placement: None, device_kind: None, clock_hz: 0 };
     let (mut name, mut version) = (None, None);
     let mut table = "";
@@ -346,6 +348,7 @@ pub fn contract(c: &str) -> Result<(&str, &str, Contract), Text> {
             }
             Line::Pair("handover", Val::Bool(b)) if table == "capabilities" => out.handover = b,
             Line::Pair("machine_facts", Val::Bool(b)) if table == "capabilities" => out.machine_facts = b,
+            Line::Pair("settings", Val::Bool(b)) if table == "capabilities" => out.settings = b,
             Line::Pair("net_frames", Val::Bool(b)) if table == "capabilities" => out.net_frames = b,
             Line::Pair("pci_cfg", Val::Bool(b)) if table == "capabilities" => out.pci_cfg = b,
             Line::Pair("resource_mint", Val::Bool(b)) if table == "capabilities" => out.resource_mint = b,
@@ -656,6 +659,10 @@ pub fn package(ctx: &ServiceContext, publisher: &str, name: &str, version: &str,
     // by its user. Refused here, in the check every start and every `godspeed verify` runs, so a package that
     // declares it out of place is never started at all rather than started and handed over badly; `godspeed check`
     // in the CLI refuses it before it is built.
+    // SETTINGS ARE A DRIVER'S OR A SERVICE'S, which runs on and is given its file as a message.
+    if requested.settings && !(matches!(man.kind, Kind::Service | Kind::Driver) && requested.receives) {
+        return Err(text(format_args!("its contract declares `settings`, which only a service or a driver with `ipc_receive` is given")));
+    }
     if man.kind != Kind::Service && requested.handover {
         return Err(text(format_args!("it is {} and its contract declares `handover` - only a service is replaced live; this one is stopped and started on an upgrade",
             match man.kind { Kind::Driver => "a driver", Kind::App => "an app", Kind::Utility => "a utility", _ => "not a service" })));

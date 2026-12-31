@@ -21933,7 +21933,15 @@ fn drain_stage(ctx: &ShellCtx, svc: &str, peers: &[&str], input: Option<&[u8]>, 
     // starts it: that takes longer than the 2 s a built-in stage's spawn is given, so it is asked with a longer
     // wait that watches for `q` (`spawn_watched`). Asked with 2 s, the shell gave up on a utility that then
     // started, and every later run of it was refused as already running.
-    let spawned = if grace_ms > 0 { spawn_watched(ctx, svc, peers, UTILITY_START_SECS) } else {
+    // It runs before the supervisor's answer is read, so what it says first may come before that: its progress, its output, its end.
+    let mut ended = false;
+    let spawned = if grace_ms > 0 {
+        spawn_watched(ctx, svc, peers, UTILITY_START_SECS, &mut |p| match (progress, p.strip_prefix(PROGRESS_FRAME)) {
+            _ if p == [PIPE_EOT] => ended = true,
+            (Some(show), Some(line)) => show(line),
+            _ => out.push(p),
+        })
+    } else {
         match ctx.spawn_via_supervisor(svc, 0xFFFF, peers) {
             Ok(cap) => { if let Some(c) = cap { gs::cap::remove(ctx, gs::cap::Cap::from(c)); } true }
             Err(_) => false,
@@ -21945,7 +21953,7 @@ fn drain_stage(ctx: &ShellCtx, svc: &str, peers: &[&str], input: Option<&[u8]>, 
     }
     // One `[q] quit` for the whole stage: the registration wait below and the drain after it share it.
     let noticed = core::cell::Cell::new(false);
-    if let Some(inp) = input {
+    if let Some(inp) = input.filter(|_| !ended) {
         // Filter/sink: resolve the service's input endpoint (it must register) and feed it.
         match lookup_sink(ctx, svc, &noticed, keep.unwrap_or(&|_| {})) {
             Sink::Found(h) => {
@@ -21987,7 +21995,7 @@ fn drain_stage(ctx: &ShellCtx, svc: &str, peers: &[&str], input: Option<&[u8]>, 
     // output) must not hang the prompt forever with the keyboard dead. Timeout => it died mid-stream;
     // Aborted => the user pressed q. Both stop the drain loudly (§26.7) rather than blocking.
     // A stage that sends 512 messages and no EOT ends as `NoEot` too: the shell stopped it.
-    let mut how = Drained::NoEot;
+    let mut how = if ended { Drained::Eot } else { Drained::NoEot };
     // PROGRESS FRAMES come first, if the stage sends any (`godspeed fetch`): each is `PROGRESS_FRAME` and a
     // line, handed to `progress`. They are read only until the answer's first byte, so nothing in an answer
     // can be taken for one.
@@ -21999,7 +22007,7 @@ fn drain_stage(ctx: &ShellCtx, svc: &str, peers: &[&str], input: Option<&[u8]>, 
     // earlier command (`ping`'s, on the T630) was taken for `godspeed fetch`'s answer and refused as bad
     // magic (2026-10-19). Set aside and counted, never shown as the answer.
     let mut stray = 0u32;
-    for _ in 0..512 {
+    for _ in 0..if ended { 0 } else { 512 } {
         // A STAGE THAT DIED IS NOT WAITED FOR. This waited the whole bound for a program that could no longer answer:
         // two minutes for each `godspeed` command whose package manager had crashed, which reads as a hang
         // (`backlog/fixed/169`). What it sent before it died is in the queue already, so one look after seeing it gone is
@@ -22066,11 +22074,20 @@ const UTILITY_START_SECS: i64 = 30;
 
 /// Ask the supervisor to start `svc` wired to `peers`, waiting up to `secs` with `[q]` watched. True when it said
 /// it started; the capability it hands back is released, since the stage is reached by name.
-fn spawn_watched(ctx: &ShellCtx, svc: &str, peers: &[&str], secs: i64) -> bool {
+///
+/// What `svc` itself sends meanwhile goes to `early`: it is running by then, and sends to the same endpoint. Taken for the supervisor's answer, a
+/// utility's first word was read as "refused", and its end mark, seconds later, as the end of the next command (`backlog/fixed/260`).
+fn spawn_watched(ctx: &ShellCtx, svc: &str, peers: &[&str], secs: i64, early: &mut dyn FnMut(&[u8])) -> bool {
     use godspeed_supcmd::supcmd;
     let mut buf = [0u8; supcmd::MAX];
     let Some(n) = supcmd::encode(&mut buf, supcmd::SPAWN, 0xFFFF, svc, peers) else { return false };
-    let reply = gs::call::request_watched(ctx, "supervisor", &Message::from_bytes(&buf[..n]), secs, ctx);
+    let reply = gs::call::request_watched_sifted(ctx, "supervisor", &Message::from_bytes(&buf[..n]), secs, ctx, &mut |m| {
+        // A status is below the end mark, and a program sends text, a table, the end mark, or a progress frame, whose first byte is a status's.
+        let p = m.payload_bytes();
+        let answer = p.first().is_some_and(|&b| b < PIPE_EOT) && !p.starts_with(PROGRESS_FRAME);
+        if !answer { early(m.payload_bytes()); }
+        answer
+    });
     if let Some(c) = gs::ipc::take_sent_cap(ctx) { gs::cap::remove(ctx, c); }
     match reply {
         Ok(r) if r.payload_bytes().first() == Some(&supcmd::OK) => true,
@@ -22140,7 +22157,7 @@ mod installed_state {
 fn run_app(ctx: &ShellCtx, task: &str, args: &str) -> Result<(), ShellError> {
     use godspeed_supcmd::{death, supcmd};
     if ctx.needs_screen(task) { return Err(ShellError::Denied); }
-    if !spawn_watched(ctx, task, &["shell"], UTILITY_START_SECS) {
+    if !spawn_watched(ctx, task, &["shell"], UTILITY_START_SECS, &mut |_| {}) {
         term::println_fmt(ctx, format_args!("{}: could not be started", task));
         return Err(ShellError::Unknown);
     }

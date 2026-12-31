@@ -92,6 +92,7 @@ pub mod driver;
 #[cfg(not(test))] pub mod program;
 #[cfg(not(test))] pub mod app;
 #[cfg(not(test))] pub mod handover;
+#[cfg(not(test))] pub mod settings;
 
 pub use error::Error;
 

@@ -132,6 +132,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [257](fixed/257-the-screen-shows-a-question-mark-for-an-arrow.md) The screen shows a question mark for an arrow: FIXED
 - [258](258-the-screen-shows-plain-ascii-and-one-style.md) The screen shows plain ASCII, and one style: OPEN
 - [259](fixed/259-the-scrollback-is-small.md) The scrollback is small: FIXED
+- [260](fixed/260-a-utility-that-speaks-at-once-is-taken-for-refused.md) A utility that speaks at once is taken for refused: FIXED
 - [204](fixed/204-x201-a-package-that-needs-a-usb-driver-was-not-started-at-boot.md) X201: a package that needs a USB device's driver was not started at boot: FIXED
 - [206](fixed/206-a-small-register-window-began-at-its-page.md) a register window smaller than a page began at the start of the page
 - [207](fixed/207-x201-memory-sticks.md) X201: which memory is in the slots

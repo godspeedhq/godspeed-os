@@ -1,12 +1,12 @@
 # 254. An installed driver has nowhere to keep a setting
 
-**Status: OPEN - the design below is proposed, 2026-12-31. Nothing is built.**
+**Status: OPEN - built 2026-12-31 and seen in QEMU (`osdev test kinds`); not yet seen on the X201.**
 
 The volume survives a restart: `audio-driver` is built in and writes `/system/services/audio-driver/settings`. The margin, the rotation and the mirroring of a
 display do not (`backlog/fixed/252`), nor does its brightness. `ironlake-display` is a package, and a package has nowhere to write but the whole disk: asking for `fs` gives it every file,
 the trust record among them (CLAUDE.md 14.1). A screen's driver is not to be trusted with that for the sake of three numbers.
 
-## Proposed: one file, as a capability
+## One file, as a capability
 
 A file is already a capability (CLAUDE.md 7.10), and the supervisor already installs capabilities in what it starts.
 
@@ -26,9 +26,14 @@ the supervisor gives to both goes with it, so that no other program can pass a f
 
 Decided 2026-12-31, for every setting (`backlog/255`): a driver works all the same, with its defaults, and does not save. It reads its file when it next starts and `fs` answers.
 
-- **`fs` started again.** The capability to the file dies with it. The driver goes on with what it holds, a change is answered "not saved", and its next start gives it a new
-  capability. The supervisor need not replace one in a running driver.
-- **Boot order.** A driver that starts before the disk is there has its defaults until it next starts. Drivers that keep settings should therefore start after `fs`.
-- **The supervisor waits for `fs`** with a bound when it opens the file, and starts the driver without one when it runs out.
+- **`fs` started again.** The capability to the file dies with it, and the supervisor has the new `fs` give the file once more. The program goes on with what it holds.
+- **Boot order does not matter.** The file comes as a message, so a program starts at once with its defaults and is given it when `fs` answers. The supervisor asks up to 15 times,
+  about two seconds apart, never waits in between, and then says that it gave up.
+- **A change made before the file came** is newer than what the file says. The program keeps it, and adds the rest from the file.
+
+## What it does not do
+
+- The file is written in place, one block of it. Power lost in the middle of a write leaves it damaged: the program then has its defaults, and the next write mends it.
+- What `fs` sends is not confirmed. A program that is not receiving, with a full queue, does not get its file until it is next started.
 
 Open: whether this is the first step of the folder capabilities of `docs/filesystem-layout.md` 8, or is replaced by them.

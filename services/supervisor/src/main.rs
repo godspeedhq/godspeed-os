@@ -1430,6 +1430,8 @@ struct NameCapMap {
     /// where it was when this supervisor started that driver, `None` for one it did not start.
     usb_at: core::cell::Cell<Option<(u8, u32)>>,
     usb_started: core::cell::Cell<Option<(u8, u32)>>,
+    /// `fs` was started again, and the files it had given to installed packages are to be given once more (`Installed::fs_restarted`).
+    fs_again: core::cell::Cell<bool>,
     /// Which built-ins start from an image on the disk, on a development image (`replace.rs`).
     #[cfg(development)]
     replaced: replace::Replaced,
@@ -1530,6 +1532,7 @@ impl NameCapMap {
             radio_given: core::cell::Cell::new(check::Text::new()),
             usb_at: core::cell::Cell::new(None),
             usb_started: core::cell::Cell::new(None),
+            fs_again: core::cell::Cell::new(false),
             #[cfg(development)]
             replaced: replace::Replaced::new(),
         }
@@ -2904,7 +2907,7 @@ fn live_slot(ctx: &ServiceContext, name: &str) -> Option<u32> {
 /// Respawn one managed service WIRED to its peers (block-driver before fs before shell; nic before net).
 fn respawn_managed(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, name: &str) -> bool {
     match name {
-        "fs"        => spawn_wired(ctx, map, "fs", &["block-driver"]),
+        "fs"        => { map.fs_again.set(true); spawn_wired(ctx, map, "fs", &["block-driver"]) }
         "shell"     => spawn_wired(ctx, map, "shell", &["fs"]),
         "net-stack" => spawn_wired(ctx, map, "net-stack", &["nic-driver"]),
         "counter"   => spawn_wired(ctx, map, "counter", &["fs"]),
@@ -3468,6 +3471,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // respawned supervisor adopts the ones still running rather than starting a second (`installed.rs`).
     let mut inst = installed::Installed::new(&ctx);
     inst.boot(&ctx);
+    inst.give_settings(&ctx);
     // The installed list was read, so `fs` answers (or never will): the same moment serves the replacements' record.
     #[cfg(development)]
     if !inst.boot_pending() { name_map.replaced.settle(&ctx); }
@@ -3492,7 +3496,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         // list is asked for again; once read, this blocks as it always did.
         // So is it while a storage driver waits on an answer `hw-enumerator` could not give (`storage_recheck`), or
         // any driver on being told its device (`start_owed`).
-        let msg = if inst.boot_pending() || usb.storage_unsure.get() || name_map.owed.get() != 0 { gs::ipc::recv_within(&ctx, 2) }
+        let msg = if inst.boot_pending() || usb.storage_unsure.get() || name_map.owed.get() != 0 || inst.settings_owed() { gs::ipc::recv_within(&ctx, 2) }
                   else { Some(gs::ipc::recv(&ctx)) };
         if let Some(msg) = msg {
             // Read at once, before anything else is received: the next message replaces it.
@@ -3531,6 +3535,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         // gone from observe after a storm" bug). Cheap when nothing is dead.
         reconcile(&ctx, &mut name_map, &usb, &mut inst, &mut events);
         start_owed(&ctx, &mut name_map, &usb, &inst);
+        if name_map.fs_again.take() { inst.fs_restarted(); }
+        inst.give_settings(&ctx);
         storage_recheck(&ctx, &usb);
         tell_radio_of_dongle(&ctx, &name_map, &usb, &inst, &mut told_radio);
         name_map.release_handoff(&ctx);
