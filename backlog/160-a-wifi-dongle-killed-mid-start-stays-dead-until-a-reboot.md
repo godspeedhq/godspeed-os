@@ -108,3 +108,7 @@ case to look at. A normal boot is not affected: it takes a second kill while the
 In two of four restarts over the network, with the dongle joined when the machine went down, its first firmware block was refused six times over and its socket was
 switched off. No kill was needed. It happened on an image from before `backlog/191`'s last step and on one with it. `hardware 0bda:8176 on` did not bring it back ("did not answer, so
 it stays off"); `kill dwc2` did, both times, in under 20 s and without touching the plug: the whole bus is started again.
+
+**Then two more, on purpose, each with WiFi carrying the network when the machine went down: both left it dead.** The same restarts with the cable carrying it were meant as
+the comparison and none was made, because the dongle could not be brought back for them. So `kill dwc2` is not a sure recovery: of seven that day on a dead dongle, three brought it
+back and four did not. Everything read from the chip before the download is the same on a good start and a bad one, down to the time each step takes.

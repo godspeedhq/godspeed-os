@@ -37,7 +37,8 @@ interpret, so there is no second word on it. On a machine without one a driver's
 - **The keyboard's light**, which is a write.
 - **Events.** The driver has to ask whether the lid has closed. It is not told.
 
-Allowing 0x81 for some registers would mean that the kernel follows which register a byte is for. That is a decision of its own.
+Allowing 0x81 for some registers would mean that the kernel follows which register a byte is for. That was built and tried for the light on 2026-12-31, with
+0x84 for the Fn keys, and not kept: on the X201 the firmware does the light by its key, and no event ever came (`backlog/230`).
 
 ## 4. The firmware uses the chip too
 
