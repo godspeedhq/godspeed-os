@@ -20,9 +20,8 @@
 //! registers milestone 1 read inside `dwc2` (`docs/wifi.md`), now through two services, and decode
 //! `SYS_CFG` from Linux's `rtl8xxxu` (26.14). Then R1: the efuse and the power-on (`rtl8188.rs`).
 //!
-//! **Told, not polled (U1b).** The service asks the host once at start whether a dongle is bound, then
-//! blocks; `dwc2` sends `usbfn::NOTE_RADIO` when a dongle is bound or removed (on `xhci` and `ehci` this service is started afresh), and only then is it asked
-//! again. The waits inside a bring-up are polls of the chip's own status bits, which it reports only when
+//! **Told, not polled (U1b).** The supervisor starts this service when a host reports the dongle and stops it when it leaves;
+//! a dongle bound afresh is a new instance of this service. The waits inside a bring-up are polls of the chip's own status bits, which it reports only when
 //! read; frames come the way the binding does - the host told by its interrupt, and `NOTE_BULK_IN` to us
 //! (R3b, `rx.rs`).
 //!
@@ -30,8 +29,7 @@
 //! `Station` (`station.rs`) under `godspeed_wifi::serve`, the loop the Pi 4's and the VisionFive's radios
 //! run under in `wifi-driver`: `wifi scan`, `wifi list` and `wifi status` are that loop's, and the sweep is
 //! this dongle's (channels 1 to 13, a probe request on each since R5a). With no dongle, or one whose bring-up stopped, the same
-//! loop answers `radio down` and says why. The host's notices reach `rx.rs` through the loop's `Host`;
-//! `NOTE_RADIO` ends it, and the binding is asked again.
+//! loop answers `radio down` and says why. The host's notices reach `rx.rs` through the loop's `Host`.
 
 use godspeed as gs;
 use core::cell::RefCell;
@@ -118,11 +116,7 @@ const SYS_CFG_TYPE_92C: u32 = 1 << 27;
 /// What the host says about the radio: `Some((vid, pid, gen))` when one is bound, `None` when none is or the
 /// host did not answer - the second said once by the caller. `gen` names the binding (`usbfn::OP_INFO`): the
 /// same dongle bound afresh - replugged, or enumerated again by a host that restarted, which resets the
-/// chip - reads differently, so comparing this is how a binding the station was not brought up on is seen.
-///
-/// A notice the host sent in place of an answer - to an instance with no reply mailbox, which awaits its replies
-/// on its own endpoint (docs/wifi-usb.md 19, 20) - is named back by `gs::driver::bus` with `OP_SYNC`, so it never
-/// puts every answer after it one behind (R9's first power cycle); a host that keeps doing so is said.
+/// chip - reads differently.
 pub(crate) fn bound(ctx: &Usb) -> Result<Option<(u16, u16, u32)>, &'static str> {
     match dev(ctx)?.info() {
         Ok(b) => Ok(Some((b.vid, b.pid, b.gen))),
@@ -465,7 +459,7 @@ fn firmware(ctx: &Usb, gen: u32) -> bool {
 #[no_mangle]
 pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     gs::trace::as_name(&ctx, "wifi-usb");
-    ctx.log("wifi-usb: starting - the USB WiFi dongle's driver; asks its USB host once whether a dongle is bound, then waits to be told");
+    ctx.log("wifi-usb: starting - the USB WiFi dongle's driver; asks its USB host for the dongle it was started for");
     // What was last said, so each change is said once: none yet, bound (vid, pid, gen), gone, or a host fault.
     let mut said: Option<Result<Option<(u16, u16, u32)>, &'static str>> = None;
     // The dongle as a station, once a bring-up has made one; `None` while there is no dongle or its
@@ -512,18 +506,10 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             }
             said = Some(now);
         }
-        // The shell's `wifi` and the host's notices, until the host says the binding changed (U1b's
-        // `NOTE_RADIO`, which ends the loop) - no timer. A dongle that is bound but did not come up is
+        // The shell's `wifi` and the host's notices - no timer. A dongle that is bound but did not come up is
         // answered as one whose bring-up stopped; no dongle, as no radio.
         let why = if matches!(now, Ok(Some(_))) { wire::DOWN_BRINGUP } else { wire::DOWN_NO_RADIO };
-        heard.serving = now;
         godspeed_wifi::serve::serve(
             &ctx, "wifi-usb", dongle.as_mut().map(|d| d as &mut dyn Station), &mut heard, why, crypto_ok, &mut rxq);
-        // The loop ended on a binding notice. With no station up, the binding is read and brought up
-        // again even if the host names the same IDs - `rx.rs` says why (a host that bound the dongle
-        // while its bring-up was stopped).
-        if dongle.is_none() {
-            said = None;
-        }
     }
 }

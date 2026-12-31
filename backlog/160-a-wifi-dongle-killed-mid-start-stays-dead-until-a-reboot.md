@@ -102,3 +102,9 @@ where only a reboot helps:
 
 Nothing tried in software revives it, so what remains is not to hang it. A bring-up killed after the firmware starts is the
 case to look at. A normal boot is not affected: it takes a second kill while the driver is still starting.
+
+## A warm restart does it too (Raspberry Pi 2, 2026-12-31)
+
+In two of three restarts over the network, with the dongle joined when the machine went down, its first firmware block was refused six times over and its socket was
+switched off. No kill was needed. It happened on an image from before `backlog/191`'s last step and on one with it. `hardware 0bda:8176 on` did not bring it back ("did not answer, so
+it stays off"); `kill dwc2` did, both times, in under 20 s and without touching the plug: the whole bus is started again.

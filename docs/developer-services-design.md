@@ -1256,8 +1256,8 @@ rest is `feat/driver-packages` (2026-10-23):
 - **A USB device**: `hw_usb = "0403:6001"`, by vendor and product, instead of a PCI class. A USB device has no
   registers of its own, so the package is the CLIENT of the host that binds it: `xhci` and `dwc2` bind, beside the
   WiFi dongle, any device whose first interface is vendor-specific (class 0xFF), and `ehci` up to eight, of any class but a hub, a HID or a disk (since 2026-12-30;
-  `docs/usb-device-drivers.md` 4c), and each reports it as the dongle is reported (`usbdev`, naming the host); the supervisor starts the package when its device is reported, with that host as its peer (on `ehci` and `xhci`, with a
-  capability to the one device instead, `docs/usb-device-capability-design.md`) and an endpoint for the host's answers, stops it (kept installed) when the device leaves, and does not restart it
+  `docs/usb-device-drivers.md` 4c), and each reports it as the dongle is reported (`usbdev`, naming the host); the supervisor starts the package when its device is reported, with a
+  capability to that one device from its host (`docs/usb-device-capability-design.md`) and an endpoint for the host's answers, stops it (kept installed) when the device leaves, and does not restart it
   while it is gone. The package reaches the device through `gs::driver::bus` (`UsbDevice`: identity and where it is, control
   transfers and once-only ones, bulk OUT, bulk IN, interrupt IN on `ehci`, and a replug request, which `xhci` and `ehci` refuse), over the function protocol `wifi-usb` already speaks, whose numbers moved to the
   SDK (`godspeed_sdk::usbfn`) so a package can use them. The open question above is answered by that precedent:

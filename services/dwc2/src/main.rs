@@ -154,61 +154,25 @@ fn notify(ctx: &ServiceContext, args: ::core::fmt::Arguments) {
     gs::driver::input::notice_shown(&ctx);
 }
 
-/// Answer a request `dispatch` could not route (an empty payload) with `STATUS_ERR`, instead of consuming
-/// the message and going quiet. A BLOCK request with no disk no longer comes here: `dispatch` answers it
-/// `STATUS_NO_DISK` (`backlog/fixed/57`). The history below is why this exists at all.
-///
-/// `recv_timeout` CONSUMES. The two call sites below used to take a message and then drop it whenever
-/// `disk` was None, so a client blocked in request/reply waited forever for an answer that was never
-/// coming. `block-driver` asks for capacity as the very first thing it does, so with no stick in the
-/// machine it hung before printing a single line - and `fs` hung behind it - which reads as a dead
-/// service rather than an empty drive bay.
-///
-/// The net path in `dispatch` already got this right ("a net request with no NIC bound is answered,
-/// not ignored"). This is the same rule for storage: a missing dependency must RETURN, loudly, never
-/// hang. A short/failed reply is exactly what `sectors_now` treats as "no disk", which is the truth.
-fn answer_no_disk(ctx: &ServiceContext, capless: &mut bool) {
-    match gs::ipc::take_sent_cap(ctx) {
-        Some(reply) => {
-            // STATUS_ERR, and one byte only: shorter than any real reply, so a reader that checks
-            // the status and a reader that checks the length both take their error path.
-            let _ = gs::ipc::reply(
-                ctx, reply, &gs::ipc::Message::from_bytes(&[crate::msc::STATUS_ERR]));
-        }
-        None => {
-            if !*capless {
-                *capless = true;
-                ctx.log("dwc2-svc: request had no reply cap - dropping (cannot answer without one)");
-            }
-        }
-    }
-}
-
 /// Answer one request on a dwc2 granted NO hardware window or arena, which has nothing to serve it with.
 ///
 /// The fallback loop used to count such a message and drop it - its reply capability with it - so a
 /// client waited out its whole deadline against a clean log (backlog/fixed/80 D6). Each is answered here as
 /// `dispatch` answers it with nothing bound, routed by op the same way: the supervisor's report ask
-/// with an absent device, a radio op `ST_NO_DEVICE` (an `OP_SYNC` only gives its capability back, as
-/// `rtl::serve` does), a net op the empty `[0]`, and a block op `STATUS_NO_DISK` - no disk can be bound to
+/// with an absent device, a radio op `ST_NO_DEVICE`, a net op the empty `[0]`, and a block op `STATUS_NO_DISK` - no disk can be bound to
 /// a host with no hardware, and a flush answered `STATUS_ERR` would read as the drive refusing it
 /// (`backlog/fixed/57`).
-fn answer_ungranted(ctx: &ServiceContext, msg: &gs::ipc::Message, capless: &mut bool) {
-    let p = msg.payload_bytes();
+fn answer_ungranted(ctx: &ServiceContext, from: &gs::ipc::Request, capless: &mut bool) {
+    let p = from.msg.payload_bytes();
     let Some(&op) = p.first() else { return };
     if p == [godspeed_usb::usbdev::ASK] {
         rtl::report_device(ctx, None);
         rtl::report_storage(ctx, false);
         return;
     }
-    let Some(reply) = gs::ipc::take_sent_cap(ctx) else {
-        if !*capless {
-            *capless = true;
-            ctx.log("dwc2-svc: request had no reply cap - dropping (cannot answer without one)");
-        }
-        return;
-    };
-    if op == godspeed_wifi::usbfn::OP_SYNC {
+    let Some(reply) = from.reply else { return no_reply_cap(ctx, capless) };
+    // Nothing is bound here, so no device was given to anybody: a driver sent to be given one is given back.
+    if from.badge.is_some() || godspeed_usb::usbdev::decode_driver(p).is_some() {
         gs::cap::remove(ctx, reply);
     } else if godspeed_wifi::usbfn::is_request(op) {
         let _ = gs::ipc::reply(ctx, reply,
@@ -220,18 +184,26 @@ fn answer_ungranted(ctx: &ServiceContext, msg: &gs::ipc::Message, capless: &mut 
     }
 }
 
+/// A request that cannot be answered, said once.
+fn no_reply_cap(ctx: &ServiceContext, capless: &mut bool) {
+    if !::core::mem::replace(capless, true) {
+        ctx.log("dwc2-svc: request had no reply cap - dropping (cannot answer without one)");
+    }
+}
+
 /// The supervisor's two messages to this host that carry no request to answer. True when `msg` was one and is dealt with.
 ///
 /// `usbdev::ASK` also owes the device list again (`listed`), and still goes to `dispatch`, which sends the other two
 /// reports. `devlist::SWITCH` is put in `switch` for the main loop, and only for a sender the kernel says held
 /// `service_control`: the storage, network and radio clients of this endpoint may not switch each other's devices off.
-fn host_message(ctx: &ServiceContext, msg: &gs::ipc::Message, listed: &mut Option<godspeed_usb::devlist::List>,
+fn host_message(ctx: &ServiceContext, from: &gs::ipc::Request, listed: &mut Option<godspeed_usb::devlist::List>,
                 switch: &mut Option<godspeed_usb::devlist::Switch>) -> bool {
     use godspeed_usb::{devlist, usbdev};
-    let p = msg.payload_bytes();
+    // A driver's request to its device is not this host's to read (`rtl::serve`).
+    if from.badge.is_some() { return false; }
+    let p = from.msg.payload_bytes();
     if p == [usbdev::ASK] { *listed = None; }
     let Some(s) = devlist::decode_switch(p) else { return false };
-    let from = gs::ipc::Request::of(ctx, gs::ipc::Message::from_bytes(p));
     // The supervisor sends none; one that came all the same is given back, or each would keep a slot of this task's table.
     if let Some(c) = from.reply { gs::cap::remove(ctx, c); }
     if from.controls {
@@ -255,44 +227,35 @@ fn device_kind(keyboard: bool, disk: bool, nic: bool, radio: bool, port: u8, vid
 
 /// Route one request to the radio, frame or block server.
 ///
-/// ONE endpoint carries three protocols, so the opcode decides. The reply cap is taken HERE, once, so
-/// no server can take it twice or forget to - and a request with none is dropped loudly, because
-/// it cannot be answered and silence would leave the client to time out against a clean log.
+/// ONE endpoint carries three protocols, so the opcode decides, but for a request through a device's capability, which the
+/// kernel stamps. A request with no reply capability is dropped loudly, because it cannot be answered and silence would leave
+/// the client to time out against a clean log. True when a server answered it.
 #[allow(clippy::too_many_arguments)]
 fn dispatch(
     ctx: &ServiceContext, m: &godspeed::driver::Registers, d: &Parts,
     disk: Option<&mut (msc::Disk, chan::Target, u64)>, nic: Option<&mut (net::Nic, chan::Target)>,
     radio: Option<&mut rtl::Radio>,
-    msg: &gs::ipc::Message, capless: &mut bool,
+    from: &gs::ipc::Request, capless: &mut bool, refused: &mut bool,
 ) -> bool {
+    let msg = &from.msg;
     let p = msg.payload_bytes();
-    if p.is_empty() {
-        return false;
-    }
     // The supervisor asking for this host's device report again (`usbdev::ASK`): no reply capability, by
     // design - the answer is the report itself, sent the way every report is (rtl.rs).
-    if p == [godspeed_usb::usbdev::ASK] {
+    if from.badge.is_none() && p == [godspeed_usb::usbdev::ASK] {
         rtl::report_device(ctx, radio.as_deref());
         rtl::report_storage(ctx, disk.is_some());
         return true;
     }
-    // Taken through `gs`, and answered through it: every server below replies with `gs::ipc::reply`,
-    // which gives the one-shot capability back as part of answering.
-    let reply = match gs::ipc::take_sent_cap(ctx) {
-        Some(c) => c,
-        None => {
-            if !*capless {
-                *capless = true;
-                ctx.log("dwc2-svc: request had no reply cap - dropping (cannot answer without one)");
-            }
-            return true;
-        }
-    };
     // The radio's function protocol FIRST: its ops (0x20 up) are above the net ops' floor, so the net
     // test below would take them.
-    if godspeed_wifi::usbfn::is_request(p[0]) {
-        rtl::serve(ctx, m, d, radio, msg, reply);
-        return true;
+    if rtl::serve(ctx, m, d, radio, from, refused) { return true; }
+    // Answered through `gs`: every server below replies with `gs::ipc::reply`, which gives the one-shot capability back as
+    // part of answering.
+    let Some(reply) = from.reply else { no_reply_cap(ctx, capless); return true };
+    // An empty request names no server: one byte, shorter than any real answer.
+    if p.is_empty() {
+        let _ = gs::ipc::reply(ctx, reply, &gs::ipc::Message::from_bytes(&[crate::msc::STATUS_ERR]));
+        return false;
     }
     if p[0] >= net::OP_NET_INFO {
         if let Some((n, nt)) = nic {
@@ -306,7 +269,7 @@ fn dispatch(
     match disk {
         Some((dk, dt, sectors)) => msc::serve(ctx, m, d, dt, dk, msg, *sectors, reply, capless),
         // A BLOCK request with no disk bound: one byte, `STATUS_NO_DISK` (`backlog/fixed/57`), on the cap this
-        // function already took - not `answer_no_disk`'s `STATUS_ERR`, so a flush here reads as "no
+        // function was given - not `STATUS_ERR`, so a flush here reads as "no
         // device reached" rather than as a stick refusing it. Only block requests reach here now - before, a diskless dwc2 answered
         // EVERY request this way, net and radio included, because the no-disk paths never routed by
         // op: `wifi-usb`'s first QEMU boot got a disk error back to its INFO (2026-10-05).
@@ -391,6 +354,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // THE RADIO, bound by VID:PID and served to `wifi-usb` over `godspeed_wifi::usbfn` (rtl.rs): who it is
     // and its receive, and the port it came from so a removal can drop it.
     let mut radio: Option<rtl::Radio> = None;
+    // Whether a request without a device's capability was said to be refused (`grant::refuse`).
+    let mut refused = false;
     let mut radio_port: u8 = 0;
     // Every device on the sockets, whoever drives it, for `hardware usb` (`devlist`); and the list as last sent, `None`
     // when it is owed.
@@ -612,9 +577,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             }
         }
     }
-    // The boot enumeration is over: the supervisor and the radio's driver are told what it found, the
+    // The boot enumeration is over: the supervisor is told what it found, the
     // dongle or nothing (rtl.rs). Once, here, rather than at the bind as well: the bind is part of this.
-    rtl::announce(&ctx, radio.as_ref());
+    rtl::report_device(&ctx, radio.as_ref());
     // ...and whether it found a disk, which the supervisor grants `block-driver` this host for (`usbdev::STORAGE`).
     rtl::report_storage(&ctx, disk.is_some());
 
@@ -747,8 +712,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                         ctx.log("dwc2-svc: no-disk drain hit its bound - a sender is enqueuing as fast as we retire");
                         break;
                     }
-                    let msg = match irq.take(&ctx) {
-                        Some(Woke::Request(msg)) => msg,
+                    let from = match irq.take(&ctx) {
+                        Some(Woke::Request(msg)) => gs::ipc::Request::of(&ctx, msg),
                         Some(_) => {
                             drained += 1;
                             usb_irq(&ctx, &irq, &m, &d, nic.as_mut(), radio.as_mut(), &mut irq_count, &mut irq_frames, &mut irq_slept);
@@ -759,9 +724,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     drained += 1;
                     // Routed by op, not answered as a block request: net and radio requests do not
                     // need a disk (see `dispatch`).
-                    if !host_message(&ctx, &msg, &mut listed, &mut switch)
-                        && !dispatch(&ctx, &m, &d, None, nic.as_mut(), radio.as_mut(), &msg, &mut capless) {
-                        answer_no_disk(&ctx, &mut capless);
+                    if !host_message(&ctx, &from, &mut listed, &mut switch) {
+                        dispatch(&ctx, &m, &d, None, nic.as_mut(), radio.as_mut(), &from, &mut capless, &mut refused);
                     }
                 }
             }
@@ -792,7 +756,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 while !t_pass.passed(&ctx, Budget::ms(PASS_BUDGET_MS)) {
                     // THE COUNT BOUND IS TESTED BEFORE TAKING, like the time bound above it. Testing it
                     // after `take` meant answering a request it had already CONSUMED - first by
-                    // dropping it (its owner waited forever), then with `answer_no_disk`'s
+                    // dropping it (its owner waited forever), then with a
                     // `STATUS_ERR`, which on a flush reads to `fs` as the DRIVE refusing the barrier
                     // while a disk was bound and no device had been asked (`backlog/fixed/57`). Declining to
                     // take leaves the request queued for the next pass, which is true.
@@ -800,8 +764,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                         ctx.log("dwc2-svc: block drain hit its bound - a sender is enqueuing as fast as we retire");
                         break;
                     }
-                    let msg = match irq.take(&ctx) {
-                        Some(Woke::Request(msg)) => msg,
+                    let from = match irq.take(&ctx) {
+                        Some(Woke::Request(msg)) => gs::ipc::Request::of(&ctx, msg),
                         Some(_) => {
                             drained += 1;
                             // The interrupt: see below.
@@ -828,8 +792,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     // Bounded: at most IRQ_RX_ROUNDS harvests, stopping early on an empty round. The radio's
                     // IN is retired there too (`usb_irq`). It is taken out by `Irq::take` above, before the
                     // request is.
-                    if !host_message(&ctx, &msg, &mut listed, &mut switch)
-                        && dispatch(&ctx, &m, &d, Some(&mut *bound_disk), nic.as_mut(), radio.as_mut(), &msg, &mut capless) {
+                    if !host_message(&ctx, &from, &mut listed, &mut switch)
+                        && dispatch(&ctx, &m, &d, Some(&mut *bound_disk), nic.as_mut(), radio.as_mut(), &from, &mut capless, &mut refused) {
                         served = served.wrapping_add(1);
                         served_this_pass += 1;
                     }
@@ -898,18 +862,19 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                             {
                                 if hvid == rtl::VID && hpid == rtl::PID {
                                     // The radio, plugged in after boot: bound as at boot, and said.
+                                    rtl::forget(&ctx, radio.take());
                                     radio_binds = godspeed_wifi::usbfn::next_gen(ctx.instance(), radio_binds);
                                     radio = Some(rtl::bind(&ctx, &m, &d, &dt, hvid, hpid, radio_binds));
                                     notify(&ctx, format_args!("usb: WiFi dongle connected (port {})", port));
                                     radio_port = port;
-                                    rtl::announce(&ctx, radio.as_ref());
+                                    rtl::report_device(&ctx, radio.as_ref());
                                 } else if radio.is_none() && rtl::vendor_specific(&ctx, &m, &d, &dt) {
                                     // Another vendor-specific device, plugged in after boot: bound for a driver of its own.
                                     radio_binds = godspeed_wifi::usbfn::next_gen(ctx.instance(), radio_binds);
                                     radio = Some(rtl::bind(&ctx, &m, &d, &dt, hvid, hpid, radio_binds));
                                     notify(&ctx, format_args!("usb: USB device {:04x}:{:04x} connected (port {})", hvid, hpid, port));
                                     radio_port = port;
-                                    rtl::announce(&ctx, radio.as_ref());
+                                    rtl::report_device(&ctx, radio.as_ref());
                                 } else if let Some(k) = hid::bind(&ctx, &m, &d, &dt, dsplt) {
                                     notify(&ctx, format_args!("usb: keyboard connected (port {}) - ready", port));
                                     kbd_port = port;
@@ -979,8 +944,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                             }
                             if radio.is_some() && radio_port == port {
                                 rtl::stop(&ctx, &m);
-                                radio = None;
-                                rtl::announce(&ctx, None);
+                                rtl::forget(&ctx, radio.take());
+                                rtl::report_device(&ctx, None);
                                 notify(&ctx, format_args!("usb: WiFi dongle removed (port {})", port));
                             }
                         }
@@ -1002,8 +967,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     if nic_port == port { nic = None; }
                     if radio.is_some() && radio_port == port {
                         rtl::stop(&ctx, &m);
-                        radio = None;
-                        rtl::announce(&ctx, None);
+                        rtl::forget(&ctx, radio.take());
+                        rtl::report_device(&ctx, None);
                     }
                     if disk_port == port {
                         if let Some((dk, _, _)) = disk.take() {
@@ -1026,8 +991,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             // still sees it pulled out and put back, and the hot-plug above binds it afresh.
             if radio.as_ref().is_some_and(|r| r.replug_asked) {
                 rtl::stop(&ctx, &m);
-                radio = None;
-                rtl::announce(&ctx, None);
+                rtl::forget(&ctx, radio.take());
+                rtl::report_device(&ctx, None);
                 let off = hub_target.is_some_and(|ht| hub::disable_port(&ctx, &m, &d, &ht, radio_port));
                 devices.set_state(radio_port.into(), godspeed_usb::devlist::OFF);
                 notify(&ctx, format_args!(
@@ -1429,20 +1394,19 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     Woke::Interrupt => {
                         usb_irq(&ctx, &irq, &m, &d, nic.as_mut(), radio.as_mut(), &mut irq_count, &mut irq_frames, &mut irq_slept);
                     }
-                    Woke::Request(msg) => if let Some(bound_disk) = disk.as_mut() {
-                        if !host_message(&ctx, &msg, &mut listed, &mut switch)
-                        && dispatch(&ctx, &m, &d, Some(&mut *bound_disk), nic.as_mut(), radio.as_mut(), &msg, &mut capless) {
+                    Woke::Request(msg) => { let from = gs::ipc::Request::of(&ctx, msg); if let Some(bound_disk) = disk.as_mut() {
+                        if !host_message(&ctx, &from, &mut listed, &mut switch)
+                        && dispatch(&ctx, &m, &d, Some(&mut *bound_disk), nic.as_mut(), radio.as_mut(), &from, &mut capless, &mut refused) {
                             served = served.wrapping_add(1);
                         }
                     } else {
                         // No disk: ANSWER anyway. Dropping it here is what hung `block-driver` before
                         // its first log line, and `fs` behind it. Routed by op, so a net or radio
                         // request gets its own answer and only a block request the no-disk one.
-                        if !host_message(&ctx, &msg, &mut listed, &mut switch)
-                        && !dispatch(&ctx, &m, &d, None, nic.as_mut(), radio.as_mut(), &msg, &mut capless) {
-                            answer_no_disk(&ctx, &mut capless);
+                        if !host_message(&ctx, &from, &mut listed, &mut switch) {
+                            dispatch(&ctx, &m, &d, None, nic.as_mut(), radio.as_mut(), &from, &mut capless, &mut refused);
                         }
-                    }
+                    } }
                 }
                 seg_sleep = seg_sleep.wrapping_add(t_sleep.elapsed_ticks(&ctx));
             }
@@ -1480,7 +1444,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             msgs = msgs.wrapping_add(1);
             if let Woke::Request(m) = woke {
                 // A REQUEST, which this loop has no hardware to serve: answered, not dropped.
-                answer_ungranted(&ctx, &m, &mut capless);
+                answer_ungranted(&ctx, &gs::ipc::Request::of(&ctx, m), &mut capless);
             } else {
                 irqs = irqs.wrapping_add(1);
                 if !first_logged {

@@ -1,15 +1,15 @@
 # A USB device is a capability
 
-**Status: BUILT for `ehci`, 2026-12-30, and for `xhci`, 2026-12-31; `dwc2` is not done.** For `backlog/191`, part of `backlog/178`. How a driver is
-started for its device is `docs/usb-device-drivers.md`. Sections 10 and 12 say what building it changed.
+**Status: BUILT for every USB host: `ehci` 2026-12-30, `xhci` and `dwc2` 2026-12-31, each tried on its hardware.** For `backlog/191`, part of `backlog/178`. How a driver is
+started for its device is `docs/usb-device-drivers.md`. Sections 10, 12 and 13 say what building it changed.
 
-## 1. What was wrong, and still is on `dwc2`
+## 1. What was wrong
 
-A USB driver is wired to its host controller's service (`xhci`, `ehci`, `dwc2`) and asks it for transfers. The host binds one device and serves it to whoever may
+A USB driver was wired to its host controller's service (`xhci`, `ehci`, `dwc2`) and asked it for transfers. The host bound one device and served it to whoever may
 send to it. Two things follow:
 
-1. A driver for a harmless device can work the device another driver was given, when both are on one host.
-2. One host carries one device with a driver of its own. The ThinkPad X201 has two controllers and several such devices.
+1. A driver for a harmless device could work the device another driver was given, when both are on one host.
+2. One host carried one device with a driver of its own. The ThinkPad X201 has two controllers and several such devices.
 
 They are one piece of work: a host with several devices has to know which one a request is about, and that is also what has to be checked.
 
@@ -38,7 +38,7 @@ Both were read in the kernel on 2026-12-30.
 
 ## 4. What it costs
 
-- **Authority.** A host gains `RESOURCE_MINT` as it is moved: `ehci` and `xhci` hold it today, and `dwc2` does not. `fs` and `net-stack` hold it too; it lets a service make capabilities for things it owns and reaches nothing else.
+- **Authority.** A host gained `RESOURCE_MINT` as it was moved, and all three hold it. `fs` and `net-stack` hold it too; it lets a service make capabilities for things it owns and reaches nothing else.
   Commandment VII pins who holds it, so `COMMANDMENTS.baseline.toml` and the model's grant table change with it.
 - **Kernel.** None: no system call, no privilege, no new rule.
 - **Speed.** A request goes through `ResourceInvoke` and a wait, where today it is one `Call`. It is to be measured with the WiFi dongle, before and after.
@@ -81,7 +81,7 @@ A device with several interfaces (a webcam) stays one device with one driver.
 ## 7. What a driver's author sees
 
 Nothing new. `UsbDevice::granted` waits, for a bounded time, for the capability instead of looking for the host, and every call after it is as it was. The built-in
-`wifi-usb` moves too: a host that still answered plain requests for it would have the same hole. On `ehci` and `xhci` it has moved
+`wifi-usb` moves too: a host that still answered plain requests for it would have the same hole. It has moved on every host
 (2026-12-30 and 31): it holds the dongle's capability and may send to no USB host.
 
 ## 8. Order of work
@@ -89,9 +89,7 @@ Nothing new. `UsbDevice::granted` waits, for a bounded time, for the capability 
 1. `ehci`, with one device, through a capability. The X201 has only this controller, and QEMU has a test for it (`osdev test driver-packages`).
 2. `ehci` with several devices (built 2026-12-30), and both controllers of the X201.
 3. `xhci` with `wifi-usb`, measured before and after on the T630 (built 2026-12-31).
-4. `dwc2` with `wifi-usb`, on the Raspberry Pi 2.
-
-Until step 4 the hole stays open on `dwc2`, and `backlog/191` stays open.
+4. `dwc2` with `wifi-usb`, on the Raspberry Pi 2 (built 2026-12-31).
 
 ## 9. The test that closes it
 
@@ -153,3 +151,26 @@ It costs no speed. The two images differ in more than this, so what made sending
 
 **When something ends, there:** `wifi-usb` killed, joined again after about 10 s, the access point having refused its first try. `xhci` killed: the dongle was bound afresh and
 its driver was on the network again within seconds. `hardware 0bda:8176 off`: the driver ended and the cable took over. `on`: joined again.
+
+## 13. `dwc2`, and what went with it
+
+`dwc2` was the last host whose driver was its peer. It binds one device for a driver of its own, as before, and now makes a capability for it like the others:
+
+- `wifi-usb` may send to no USB host on any board, and `dwc2` may no longer send to `wifi-usb`: it tells its driver through the capability the supervisor
+  brings with the request to give the device away.
+- What the last driver was sent and did not collect is dropped when the next one is given the device.
+- The Raspberry Pi 2's USB host is also its network card, so every USB driver package there was asked the network question. It no longer reaches that host, so
+  the question is asked by the contract alone, as on every other board.
+- Two messages of the protocol had `dwc2` as their only user and are gone: the notice that the binding had changed (a driver is started afresh instead), and the
+  one that named a notice taken in place of an answer (every answer now carries its request's number).
+
+**On the Raspberry Pi 2, with the RTL8188CUS dongle, 2026-12-31.** The dongle is given to `wifi-usb` and joins 3 s after `dwc2` binds it. Killed, `wifi-usb` is
+given it again at once; with `dwc2` killed the dongle is bound afresh and has joined 4 s later; switched off and on with `hardware`, it joins again. The disk and
+the cable come back with `dwc2`; the keyboard was seen to in QEMU alone. `net speed` over the dongle, the same day, with this change against the commit before it:
+
+| | download | upload |
+|---|---|---|
+| before, 3 runs, -50 dBm | 685 to 745 KiB/s | 602 to 651 KiB/s |
+| with it, 7 runs, -58 dBm | 709 to 786 KiB/s | 564 to 671 KiB/s |
+
+No difference that the runs can show. In two of the three warm restarts the dongle refused its first firmware block, once on each image: `backlog/160`.

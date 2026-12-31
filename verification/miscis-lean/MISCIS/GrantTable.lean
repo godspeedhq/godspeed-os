@@ -74,7 +74,7 @@ def pinned : Row → List ResId
   | .control => [FIRE_IRQ, INTROSPECT, SERVICE_CONTROL, SPAWN]
   | .copier => []
   | .counter => []
-  | .dwc2 => [CONSOLE_PUSH]
+  | .dwc2 => [CONSOLE_PUSH, RESOURCE_MINT]
   | .ehci => [CONSOLE_PUSH, RESOURCE_MINT]
   | .ehci2 => [CONSOLE_PUSH, RESOURCE_MINT]
   | .fs => [RESOURCE_MINT]
@@ -166,7 +166,7 @@ def peerNames : Row → List Name
   | .control => [Nm.events, Nm.supervisor]
   | .copier => [Nm.audio_driver, Nm.fs, Nm.pwm_audio]
   | .counter => [Nm.fs]
-  | .dwc2 => [Nm.events, Nm.supervisor, Nm.wifi_usb]
+  | .dwc2 => [Nm.events, Nm.supervisor]
   | .ehci => [Nm.events, Nm.supervisor]
   | .ehci2 => [Nm.events, Nm.supervisor]
   | .fs => [Nm.block_driver, Nm.events]
@@ -193,7 +193,7 @@ def peerNames : Row → List Name
   | .stdlib_hello => [Nm.fs]
   | .time => [Nm.events, Nm.fs, Nm.net_stack]
   | .wifi_driver => [Nm.fs, Nm.power]
-  | .wifi_usb => [Nm.dwc2, Nm.fs, Nm.random]
+  | .wifi_usb => [Nm.fs, Nm.random]
   | .xhci => [Nm.events, Nm.supervisor]
 
 /-- A row whose peer capabilities carry GRANT (`SPAWN_FLAG_PEERS_GRANT`). -/

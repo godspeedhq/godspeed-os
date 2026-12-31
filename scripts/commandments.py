@@ -1141,6 +1141,20 @@ def check_contract_authority(check, pins):
 # Commandment IX - thou shalt always plan for recovery, for thy service shall fail
 # --------------------------------------------------------------------------------------------------
 
+def _code_of(*path):
+    """A Rust file's code without its `//` comments, or nothing when it is not there."""
+    p = os.path.join(ROOT, *path)
+    if not os.path.exists(p):
+        return ""
+    with open(p, encoding="utf-8", errors="replace") as fh:
+        return "\n".join(ln.split("//", 1)[0] for ln in fh.read().split("\n"))
+
+
+def _radio_loop_reacquires(serve, keyfile):
+    """Does the radios' serve loop reach `fs` through `keyfile.rs`, and does that reacquire it by name?"""
+    return "keyfile::" in serve and 'gs::cap::reacquire(ctx, "fs")' in keyfile
+
+
 def check_peer_reacquire(check, pins):
     """Commandment IX: a service that sends to a peer must be able to REACQUIRE that peer.
 
@@ -1269,26 +1283,19 @@ def check_stdlib_delegates_reacquire(pins):
                 "`gs::cap::reacquire` is listed in `reacquire_api`, so a service calling it is credited "
                 "with a recovery path - and its body no longer reaches a reacquisition API. Restore it, "
                 "or remove it from `reacquire_api`."))
-    # `UsbDevice::granted` IS credited too (2026-10-23): a USB device's driver reaches its host through
-    # `gs::driver::bus`, whose every request is `call::request_within` (verified just above to reacquire on
-    # a failed send) and whose `granted` falls back to `cap::reacquire` by name. `wifi-usb` moved onto it and
-    # its own reacquire went with its hand-written request loop. Same rule: the credit stands only while
-    # `bus.rs` still routes its requests through `call::request_within` and still reacquires in `granted`.
-    bus_path = os.path.join(ROOT, "stdlib", "rust", "src", "driver", "bus.rs")
-    if "UsbDevice::granted" in (pins.get("reacquire_api", []) or []) and os.path.exists(bus_path):
-        with open(bus_path, encoding="utf-8", errors="replace") as fh:
-            bus_text = fh.read()
-        at = bus_text.find("pub fn granted(")
-        granted = bus_text[at:bus_text.find("\n    }\n", at)] if at != -1 else ""
-        at = bus_text.find("fn ask(")
-        ask = bus_text[at:bus_text.find("\n    }\n", at)] if at != -1 else ""
-        if "call::request_within" not in ask or "cap::reacquire" not in granted:
+    # `godspeed_wifi::serve::serve` IS credited too (2026-12-31): the loop every radio is served by keeps the networks'
+    # keys on `fs` through `keyfile.rs`, which reacquires `fs` by name. A service's own source shows neither. Same rule: the
+    # credit stands only while the loop goes through that file and that file reacquires.
+    # (`UsbDevice::granted` was credited from 2026-10-23 until that day, and hid this question for `wifi-usb`: a USB driver
+    # holds a capability to its device and no longer its host by name, so there is nothing to reacquire - a host that
+    # restarts binds the device afresh and the supervisor starts the driver again.)
+    if "godspeed_wifi::serve::serve" in (pins.get("reacquire_api", []) or []):
+        if not _radio_loop_reacquires(*(_code_of("lib", "wifi", "src", f) for f in ("serve.rs", "keyfile.rs"))):
             out.append(Violation(
-                "stdlib/rust/src/driver/bus.rs", 0,
-                "`UsbDevice::granted` is listed in `reacquire_api`, so a driver reaching its USB host "
-                "through `gs::driver::bus` is credited with a recovery path - and `bus.rs` no longer sends "
-                "its requests through `call::request_within`, or `granted` no longer reacquires by name. "
-                "Restore it, or remove it from `reacquire_api`."))
+                "lib/wifi/src/keyfile.rs", 0,
+                "`godspeed_wifi::serve::serve` is listed in `reacquire_api`, so a radio's driver calling it is credited "
+                "with a recovery path to `fs` - and `serve.rs` no longer keeps the keys through `keyfile.rs`, or that file no longer "
+                "reacquires `fs` by name. Restore it, or remove it from `reacquire_api`."))
     # WHICH ARM IS THE REACQUIRE IN? This used to be `"DeadlineOutcome::SendFailed" in text`, which
     # is a weaker question than it looks: it passes on a file that names the variant in a COMMENT and
     # reacquires on the deadline, and it fails a file that is entirely correct in a different shape.

@@ -1,6 +1,6 @@
 # 74. On every board image the last services spawned get no reply mailbox, and `net-stack` is always one of them
 
-**Status: CLOSED - NO LONGER REQUIRED, 2026-12-29.** The hazard is gone. A call now takes only the reply carrying its own number (CLAUDE.md 8.2, `d6f1cf6b`, 2026-12-08), so a notice can no longer be taken for an answer on a shared endpoint, and a reply has a place of its own when the queue is full. The mailboxes themselves were measured to make no difference on both radio boards. `OP_SYNC`, the repair for that hazard, is still in the USB drivers and should now have nothing to do; no board was looked at for it.
+**Status: CLOSED - NO LONGER REQUIRED, 2026-12-29.** The hazard is gone. A call now takes only the reply carrying its own number (CLAUDE.md 8.2, `d6f1cf6b`, 2026-12-08), so a notice can no longer be taken for an answer on a shared endpoint, and a reply has a place of its own when the queue is full. The mailboxes themselves were measured to make no difference on both radio boards. OP_SYNC, the repair for that hazard, is still in the USB drivers and should now have nothing to do; no board was looked at for it.
 
 **Status before 2026-12-29: OPEN, low priority - found 2026-10-04 from a VisionFive boot, confirmed in a Pi 4 log. Measured on both radio boards the same day: the mailboxes make no measurable difference (below). Options 3 and 4 are DONE
 (refusals named; a watched task's or the supervisor's respawn takes back a released mailbox,
@@ -158,9 +158,9 @@ by sender, so a notice can be taken as the answer. Boot gave `wifi-usb` a mailbo
 refused one (`71 of 96 routing slots free, reserve 72`). Since it is started on demand on the Pi 2
 (`docs/wifi-usb.md` 26) it spawns after `net-stack` and is refused one - every instance, five of five on the card
 (`docs/wifi-usb.md` 26): an instance that never held one banks nothing when it is stopped. Each still
-joined in 5 to 6 s on the `OP_SYNC` fallback.
+joined in 5 to 6 s on the OP_SYNC fallback.
 
-The first respawn after R9's power cycle stopped dead: every answer one behind. `usbfn::OP_SYNC`, a
+The first respawn after R9's power cycle stopped dead: every answer one behind. usbfn::OP_SYNC, a
 request `dwc2` never answers, now recovers it without a kernel change, and the operator's run that day
 (19 restarts of `wifi-usb`, `chaos max-carnage` 50 rounds, an unplug and replug) passed throughout.
 

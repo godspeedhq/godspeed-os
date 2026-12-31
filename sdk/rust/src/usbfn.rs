@@ -44,14 +44,10 @@ pub const OP_STREAM_IN: u8 = 0x32;
 pub const OP_STREAM_STOP: u8 = 0x33;
 /// The most one interrupt transfer carries: a high-speed endpoint's largest packet.
 pub const INTERRUPT_MAX: usize = 1024;
-/// `[op, notice]`, never answered: names a notice that arrived in place of an answer.
-pub const OP_SYNC: u8 = 0x25;
 /// Sent by the host, unanswered: a bulk IN transfer is held - ask `OP_BULK_IN`.
 pub const NOTE_BULK_IN: u8 = 0x2E;
 /// `[op]` -> `[op, status]`: reset the device's port and bind it afresh (`dwc2` takes it; `xhci` and `ehci` answer `ST_BAD_REQUEST`).
 pub const OP_REPLUG: u8 = 0x27;
-/// Sent by the host, unanswered: the binding changed - ask `OP_INFO`.
-pub const NOTE_RADIO: u8 = 0x2F;
 /// `[NOTE_DEVICE, the host's name]` with a capability: the host gives a driver its device (`docs/usb-device-capability-design.md`).
 /// With no capability it is the host asking whether the driver's queue has room, and is ignored. A request through the capability is
 /// `[tag, op, ...]`, and its answer `[tag, op, status, ...]`: the tag tells the answer from one to a request given up on.

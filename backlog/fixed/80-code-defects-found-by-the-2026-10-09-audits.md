@@ -289,7 +289,7 @@ the readers' findings, each with its evidence, and none has been reproduced by r
   build panics), and an empty message is refused on three ports (backlog/fixed/66). Fix: a status byte.
   **FIXED on `fix/backlog-80`, 2026-10-10:** op 21's reply is `[status, bytes...]` - 0 and the data, or 1 alone - and `gs::net::Net::tcp` reads it; no empty message is sent.
 - **D6. `dwc2`'s fallback loop (no MMIO/DMA grant) takes requests without answering or reclaiming their reply
-  caps**, so clients hang to their deadline. Fix: answer through `dispatch`/`answer_no_disk`.
+  caps**, so clients hang to their deadline. Fix: answer through `dispatch`/answer_no_disk.
   **FIXED on `fix/backlog-80`, 2026-10-10:** the no-grant loop answers every request, routed by type as the normal path does (no board takes that path today).
 - **D7. `xhci` misses a root-port unplug with two HIDs bound**: root-port detection is gated on
   `ndev < MAX_HID`, and the same gate covers the WiFi dongle's empty-port check and the poison clearing.

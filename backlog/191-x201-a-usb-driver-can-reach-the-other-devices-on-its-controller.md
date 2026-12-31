@@ -1,6 +1,6 @@
 # 191. X201: a USB driver can reach the device another driver was given, if both are on one controller
 
-**Status: OPEN - closed on `ehci` 2026-12-30 and on `xhci` 2026-12-31 (tried on the HP T630 with the WiFi dongle); `dwc2` still has it.** Found by a security review of `backlog/fixed/190`. Part of `backlog/178`.
+**Status: OPEN - built on every host: `ehci` 2026-12-30, `xhci` (tried on the HP T630) and `dwc2` (tried on the Raspberry Pi 2) 2026-12-31. Left: `usb-thief` run against `dwc2` on the board, which needs the operator to answer the network question it is asked.** Found by a security review of `backlog/fixed/190`. Part of `backlog/178`.
 
 ## What is wrong
 

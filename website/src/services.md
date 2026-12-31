@@ -252,10 +252,10 @@ It holds no hardware: the USB host that enumerated the dongle binds it as the ra
 `godspeed_wifi::usbfn` for that one device - who it is, its control transfers and its frames. Behind
 `dwc2` on the Pi 2 and `xhci` everywhere else, it scans, joins WPA2 and carries the machine's traffic
 through `nic-driver` when the cable is out; the supervisor starts it when the host reports the dongle and
-stops it when the dongle leaves (`docs/wifi-usb.md`). On `xhci` and `ehci` it is given a capability to the dongle
-and to nothing else; `dwc2` is still its peer.
+stops it when the dongle leaves (`docs/wifi-usb.md`). Its host gives it a capability to the dongle
+and to nothing else.
 
-**Peers:** `dwc2` where that is its USB host, and `fs` for `/system/shared/wifi/keys`.
+**Peers:** `fs` for `/system/shared/wifi/keys`.
 
 ### `power` - the machine's power policy
 

@@ -5,8 +5,7 @@
 //! each beacon also goes into it, which is all a passive scan is (R4, `station.rs`).
 //!
 //! These arrive with no reply cap, so they reach this service through the serve loop's [`Host`]: the
-//! loop answers the shell, and hands the host's notices here. `NOTE_RADIO` - the dongle bound or
-//! removed - ends the loop, so `main.rs` can bring up whatever is there now.
+//! loop answers the shell, and hands the host's notices here.
 //!
 //! **Data frames (R6).** Once the station is joined, a data frame from its access point to it (or to a
 //! group address) that the chip decrypted becomes the ethernet frame inside it and waits in the [`Link`]'s
@@ -192,9 +191,6 @@ pub struct Heard<'l> {
     seen: [[u8; 6]; NETWORKS],
     n_seen: usize,
     no_bulk_said: bool,
-    /// What the host said was bound when the serve loop was entered (`main.rs`). A `NOTE_RADIO` ends the
-    /// loop only when the host now says something else.
-    pub serving: Result<Option<(u16, u16, u32)>, &'static str>,
     /// The dongle's own address, once it is a station (R5a): a probe response addressed to it answers OUR
     /// probe request, which is the proof a frame we sent reached the air.
     pub us: [u8; 6],
@@ -237,7 +233,7 @@ impl<'l> Heard<'l> {
             host: match host { "xhci" => "xhci", "dwc2" => "dwc2", "ehci" => "ehci", "ehci2" => "ehci2", _ => "a USB host" },
             ids: None, sys_cfg: None, place: None,
             transfers: 0, frames: 0, beacons: 0, crc: 0, cut: 0, seen: [[0; 6]; NETWORKS], n_seen: 0,
-            no_bulk_said: false, serving: Ok(None), us: [0; 6], answers: 0, chip: None,
+            no_bulk_said: false, us: [0; 6], answers: 0, chip: None,
         }
     }
 }
@@ -325,46 +321,6 @@ impl Host for Heard<'_> {
             [usbfn::NOTE_BULK_IN] => {
                 collect(ctx, self, sweep);
                 Notice::Taken
-            }
-            // The binding MAY have changed: ask, and end the loop only if it did. A `NOTE_RADIO` can repeat
-            // what `OP_INFO` at start already said (an `OP_SYNC` re-send, or a notice that arrived before the
-            // start), and the first card of R4 (2026-10-06) showed what ending the loop on
-            // each costs: the loop entered three times at boot, `/system/shared/wifi/keys` loaded three times, and the
-            // auto-join tried three times - harmless while a join is refused, and three real joins once R5
-            // makes one. `main.rs` asked the same question of every notice before the loop was shared.
-            //
-            // EXCEPT WHILE THE RADIO IS DOWN. Then the same IDs are not a repeat worth ignoring: a host
-            // sends `NOTE_RADIO` when it binds the dongle, and the bring-up this loop was entered with has
-            // already stopped. Seen on the T630 on 2026-10-08: chaos killed `xhci` in the middle of the
-            // efuse read ("the service could not be reached"), the respawned `xhci` bound the same
-            // 0bda:8176 and said so, and this answered "the same as before" and stayed down until `wifi
-            // radio on` restarted it. The host that the stopped bring-up asked is gone; the one telling us
-            // now enumerated the dongle afresh (14.3: what hung off the old instance is not ours to keep).
-            // So a down radio takes the notice as a new binding and is brought up again - once per notice,
-            // a fact the host asserted, never on a timer. With a station up nothing changes, which is the
-            // case the repeated auto-join above was about.
-            [usbfn::NOTE_RADIO] => {
-                let now = crate::bound(ctx);
-                // THE SAME DONGLE, BOUND AGAIN. The IDs match and the gen does not: the host enumerated it
-                // afresh - a replug, or a host that restarted, whose enumeration reset the chip - so the
-                // firmware, the keys and the association this station holds are the old binding's (14.3).
-                // `kill all-services` on the Pi 2 killed `dwc2` and not this, and this answered "still
-                // joined" over a cold chip until it was restarted by hand.
-                if let (Ok(Some((v, p, g))), Ok(Some((sv, sp, sg)))) = (now, self.serving) {
-                    if (v, p) == (sv, sp) && g != sg {
-                        ctx.log_fmt(format_args!(
-                            "wifi-usb: {} bound the dongle afresh (binding {:#x}, was {:#x}) - the chip was reset, so it is brought up again from cold",
-                            self.host, g, sg));
-                    }
-                }
-                if now != self.serving {
-                    Notice::Changed
-                } else if self.chip.is_none() && matches!(now, Ok(Some(_))) {
-                    ctx.log("wifi-usb: the host bound the dongle while its bring-up was stopped - bringing it up again");
-                    Notice::Changed
-                } else {
-                    Notice::Taken
-                }
             }
             _ => Notice::Ignored,
         }

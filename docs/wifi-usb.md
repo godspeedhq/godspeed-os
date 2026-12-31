@@ -43,14 +43,13 @@ is due when a scan exists, not before.
 | `OP_CONTROL_ONCE` 0x22 | as `OP_CONTROL`, attempted exactly once | as `OP_CONTROL` |
 | `OP_BULK_IN` 0x23 | `[op]` | `[op, status, transfer...]` - the held bulk IN transfer, or none; the host's IN armed again (`ehci` holds one only for a driver that asked with `OP_BULK_NOTIFY`, and otherwise runs one IN of up to 20 ms when asked) |
 | `OP_BULK_OUT` 0x24 | `[op, out, transfer...]` - `out` the OUT endpoint's position in the configuration descriptor | `[op, status]` |
-| `OP_SYNC` 0x25 | `[op, notice]` - never answered: names a notice the driver took in place of an answer (section 19) | none |
-| `OP_BULK_NOTIFY` 0x2B | `[op]` | `[op, status]` - `ehci` keeps a bulk IN armed from here on and sends `NOTE_BULK_IN` when one came; `xhci` always does, and answers `ST_OK`; `dwc2` always does, and is not asked |
+| `OP_BULK_NOTIFY` 0x2B | `[op]` | `[op, status]` - `ehci` keeps a bulk IN armed from here on and sends `NOTE_BULK_IN` when one came; `xhci` and `dwc2` always do, and answer `ST_OK` |
 | `OP_REPLUG` 0x27 | `[op]` | `[op, status]` - `dwc2` switches the dongle's socket off and says so, until it is unplugged and plugged back; `xhci` and `ehci` answer `ST_BAD_REQUEST` |
 | `NOTE_BULK_IN` 0x2E | sent by the HOST to the driver, `[note]`, no reply cap: a transfer is held | none |
-| `NOTE_RADIO` 0x2F | sent by the HOST to the driver, `[note]`, no reply cap (`dwc2` alone since 2026-12-31) | none |
 
-**On `xhci` and `ehci` a request goes through the dongle's own capability** and starts with a number of the driver's choosing, returned with the answer:
-`[tag, op, ...]` and `[tag, op, status, ...]` (`docs/usb-device-capability-design.md`). `OP_SYNC` and `NOTE_RADIO` are `dwc2`'s alone.
+**A request goes through the dongle's own capability** and starts with a number of the driver's choosing, returned with the answer:
+`[tag, op, ...]` and `[tag, op, status, ...]` (`docs/usb-device-capability-design.md`).
+Two messages left with that on 2026-12-31, OP_SYNC (0x25) and NOTE_RADIO (0x2F): the sections below that name them are the record of what was built then.
 
 0x26 is not free: it is `usbdev::ASK`, the supervisor asking the host for its device report (section 26).
 
@@ -59,8 +58,7 @@ told apart from an answer. A control transfer carries at most 256 bytes either w
 transient failure itself (`dwc2` sequences transfers in software, so one bus error is not a verdict) -
 except `OP_CONTROL_ONCE`, for a transfer that must not reach the device twice: a firmware block (section 6).
 
-`NOTE_RADIO` runs the other way: the host tells the driver the binding changed, with `try_send`, and the
-driver asks `OP_INFO`. It is what lets the driver block rather than poll (section 5).
+A dongle bound afresh, or gone, is told to the supervisor, which starts or stops the driver (section 26).
 
 ## 3. The phases - each card ends at something visible
 
@@ -128,7 +126,7 @@ zeros nor all ones - the label on the dongle, if it has one, is the real check -
 
 **U1b: told, not polled - the operator's question, "is it interrupt driven?".** U1's driver asked the host
 every 2 s whether a dongle was bound. Now it asks once at start, then blocks in `recv` with no timer; the
-host sends `NOTE_RADIO` when it binds or loses the dongle, and once at the end of its own boot enumeration,
+host sends NOTE_RADIO when it binds or loses the dongle, and once at the end of its own boot enumeration,
 bound or not - on a respawn that is the only way the driver learns the dongle did not come back. The host
 sends with `try_send` and reacquires the driver's cap once if it is stale; a notice that still cannot be
 delivered is logged, except the one at enumeration's end, which on a first boot has nobody to reach yet
@@ -292,7 +290,7 @@ is a spawn row. On `xhci`'s side it is real work, because that driver was writte
 disk, and five of its properties stand in the way:
 
 1. **Nothing survives a hot-plug.** Every arrival or removal re-initialises the controller and re-enumerates
-   from scratch (`'reenum`). A radio binding is rebuilt each pass, and whether to send `NOTE_RADIO` is a
+   from scratch (`'reenum`). A radio binding is rebuilt each pass, and whether to send NOTE_RADIO is a
    comparison against the previous pass - the way `disk_was_bound` and `prev_sigs` already work.
 2. **Its control transfer has no OUT data stage** (`control`, IN or none only), and every register write
    is one. It needs TRT=2 on the setup TRB and DIR=0 on the data TRB.
@@ -618,10 +616,10 @@ on` answered "already on", and `radio off` and `powercycle` said the dongle cann
 0 failed their CRC. The keyboard worked throughout, and `fs` served `/wifi.keys`.
 
 **The fault: the loop entered three times at boot.** `/wifi.keys loaded` and the auto-join appeared three
-times. `dwc2` sends more than one `NOTE_RADIO` for one bind, and the dongle's `Host` ended the loop on each.
+times. `dwc2` sends more than one NOTE_RADIO for one bind, and the dongle's `Host` ended the loop on each.
 Before the loop was shared, `main.rs` had asked the host about every notice and ignored one that changed
 nothing; the move dropped that question. Harmless while a join is refused; three real joins once R5 makes
-one. **Fixed (R4b, built, not yet run):** `rx.rs` asks `OP_INFO` on a `NOTE_RADIO` and ends the loop only
+one. **Fixed (R4b, built, not yet run):** `rx.rs` asks `OP_INFO` on a NOTE_RADIO and ends the loop only
 if the answer differs from the binding the loop was entered for. Predicted on the next card: ONE
 `/wifi.keys loaded` and one auto-join line at boot, and a replug still bringing the dongle back.
 
@@ -1208,25 +1206,25 @@ gateway back to back.
 `kill`, a `chaos` round. Boot gives `wifi-usb` a reply mailbox, an endpoint that carries only replies.
 A respawn gets none: `spawn[ipc]: 'wifi-usb' gets no reply mailbox - 71 of 96 routing slots free, reserve
 72`, logged at both restarts. `nic-driver` and `net-stack` have none from boot. Without one, `wifi-usb`
-awaits its replies on the endpoint where `dwc2` also sends its notices (`NOTE_BULK_IN`, `NOTE_RADIO`).
+awaits its replies on the endpoint where `dwc2` also sends its notices (`NOTE_BULK_IN`, NOTE_RADIO).
 The kernel matched a call's reply by SENDER, not by request (until 2026-12-08, when it began matching the call itself: `docs/reply-design.md`). So a notice from
 `dwc2` can be taken as the reply, and the real reply then answers the next request: every answer one
 behind. That is exactly the log: `answered something other than CONTROL`, then `malformed` on every
 request after it.
 
-**The cure, with no kernel change.** `usbfn::OP_SYNC`, a request the host never answers:
+**The cure, with no kernel change.** usbfn::OP_SYNC, a request the host never answers:
 - **The driver** (`main.rs` `host`): when a request's answer is a notice, it sends `[OP_SYNC, notice]`.
   The kernel returns that call with the host's next message, which is the real answer still on its way.
-  Since nothing answers `OP_SYNC`, no reply is left owed behind it. Bounded at 4 notices for one answer.
-- **The host** (`dwc2` `rtl.rs`): it gives back `OP_SYNC`'s reply capability and owes the named notice.
-  It sends the notice again only once the driver has asked nothing for 5 ms (`DRIVER_QUIET_MS`), so the
+  Since nothing answers OP_SYNC, no reply is left owed behind it. Bounded at 4 notices for one answer.
+- **The host** (`dwc2` `rtl.rs`): it gives back OP_SYNC's reply capability and owes the named notice.
+  It sends the notice again only once the driver has asked nothing for 5 ms (DRIVER_QUIET_MS), so the
   notice reaches the serve loop, not the next request of a sequence. A swallowed `NOTE_BULK_IN` must be
   re-sent: `dwc2` holds the transfer until it is collected and arms nothing meanwhile, so a lost one would
   stop receive. Counted in the heartbeat as `taken as answers (OP_SYNC)`.
 
 **Not done, and recorded.**
 - A respawn's missing mailbox is the kernel's reserve policy (`try_register_optional`), and changing the
-  reserve is a kernel change with its own measurement. With `OP_SYNC` the driver no longer depends on it.
+  reserve is a kernel change with its own measurement. With OP_SYNC the driver no longer depends on it.
 - `nic-driver` asks `wifi-usb` on an endpoint that also carries its own clients. Its mismatched answers
   (section 17) are the same mechanism one layer up, and its existing check catches them.
 
@@ -1275,7 +1273,7 @@ Credits are pooled, not tied to the task that banked them
 (`routing::MAILBOX_CREDITS`, `backlog/not_required/74` option 4). A respawned `wifi-usb` therefore gets back the mailbox
 its boot instance had. Its replies come only there, and `dwc2`'s notices can no longer be taken as answers.
 
-**`OP_SYNC` stays.** It is now the fallback for a respawn that still finds no credit (a table that has
+**OP_SYNC stays.** It is now the fallback for a respawn that still finds no credit (a table that has
 genuinely filled), and it costs nothing while unused.
 
 **Verified in QEMU (Pi 2):** `kill time` logged `spawn[ipc]: 'time' takes back a reply mailbox a dead
@@ -1488,7 +1486,7 @@ Section 7's design, first card, on the T630 (no onboard radio, so nothing to cho
 - **Served from the poll loop** before the block server, and a dongle alone now reaches that loop, as a
   disk alone does. The three idle drains answer a radio request `ST_NO_DEVICE` instead of dropping it, so
   `wifi-usb` hears "no dongle" at once.
-- **`NOTE_RADIO` to `wifi-usb`** when the binding changes from one pass to the next. `xhci` thereby gains
+- **NOTE_RADIO to `wifi-usb`** when the binding changes from one pass to the next. `xhci` thereby gains
   a reacquisition path, and leaves `peer_reacquire_debt`.
 - `OP_BULK_IN` and `OP_BULK_OUT` answer `ST_FAILED` until U2b and U2c.
 
@@ -1505,7 +1503,7 @@ Section 7's design, first card, on the T630 (no onboard radio, so nothing to cho
 changed driver.
 
 **Not handled yet, and recorded.** Every `xhci` re-enumeration (a keyboard replug, for one) resets and
-re-addresses every device, the dongle included. `NOTE_RADIO` is sent only when the binding CHANGES, so
+re-addresses every device, the dongle included. NOTE_RADIO is sent only when the binding CHANGES, so
 `wifi-usb` is not told about a re-enumeration that rebinds the same dongle, and whether the chip's state
 survives the reset is not known. That is hot-plug, a later card.
 
@@ -1619,7 +1617,7 @@ attached` twice - `dwc2`'s boot report and its answer to the ask - and `wifi-usb
 **Expected and not a refutation: the first instance without a reply mailbox.** On the Pi 2 `wifi-usb` no
 longer spawns at boot after `fs`; it spawns from the main loop, after `net-stack`, past the reply-mailbox
 reserve with no credit banked yet (`backlog/not_required/74`). So the first instance is likely to log `spawn[ipc]:
-'wifi-usb' gets no reply mailbox` and to run on the `OP_SYNC` fallback (section 19), with `syncs` above 0.
+'wifi-usb' gets no reply mailbox` and to run on the OP_SYNC fallback (section 19), with `syncs` above 0.
 Found by the documentation audit from the spawn order. (This paragraph first said an unplug's stop
 banks a credit for the next instance. It cannot: an instance with no mailbox has none to release. The
 card refuted it, below.)
@@ -1643,7 +1641,7 @@ report the WiFi dongle to the supervisor`; a second `wifi-usb` after the supervi
 
 **Every one of the five `wifi-usb` instances ran without a reply mailbox** (`gets no reply mailbox - 70
 of 96 routing slots free, reserve 72`), as the audit expected - and none ever took one back, which is the
-part of the prediction the card refuted (above). Each still joined in 5 to 6 s on the `OP_SYNC`
+part of the prediction the card refuted (above). Each still joined in 5 to 6 s on the OP_SYNC
 fallback, so this costs nothing visible today; giving an on-demand driver a mailbox is `backlog/not_required/74`'s.
 
 ## 27. `xhci` reports the dongle too, and the Pi 4 and VisionFive carry `wifi-usb` beside their onboard radio (2026-10-06) - hardware-verified on the Pi 4: the reports, the unplug, and U2a's bring-up through its `xhci`
@@ -1883,9 +1881,9 @@ when nothing is. A failed transfer is told too, and the ask that follows repairs
 Endpoint and Set TR Dequeue to the ring's start, bounded per pass). The bulk OUT is U2c and, in this
 image, still answers `ST_FAILED`.
 
-**Missed here, and found by the audit after U2c (section 30):** an `OP_SYNC` naming `NOTE_BULK_IN` was
+**Missed here, and found by the audit after U2c (section 30):** an OP_SYNC naming `NOTE_BULK_IN` was
 dropped. `dwc2` keeps it and sends the notice again once the driver is quiet; `xhci` answered only a
-`NOTE_RADIO` one, and at once. On the Pi 4 `wifi-usb` is started on demand and has no reply mailbox, so
+NOTE_RADIO one, and at once. On the Pi 4 `wifi-usb` is started on demand and has no reply mailbox, so
 a receive notice that lands while it is mid-call is that case, and receive would stop at the first one.
 The U2b image on the operator's SD card was built before the fix.
 
@@ -1995,18 +1993,18 @@ are not being answered, and this run cannot say which. Open. As expected, `nothi
 frames` followed, because the Pi 4's bridge is `wifi-driver`'s (section 27). Carrying traffic over the
 dongle is `wifi hardware use`.
 
-## 30. `OP_SYNC` for both of `xhci`'s notices (2026-10-07) - found by an audit, hardware-verified on the Pi 4 (section 28's result)
+## 30. OP_SYNC for both of `xhci`'s notices (2026-10-07) - found by an audit, hardware-verified on the Pi 4 (section 28's result)
 
 **Gone since 2026-12-31:** `xhci` gives the dongle out as a capability, an answer carries its request's number, and a notice cannot be taken for one.
 
-**What was wrong.** `usbfn::OP_SYNC` is how a `wifi-usb` with no reply mailbox recovers a notice it took
+**What was wrong.** usbfn::OP_SYNC is how a `wifi-usb` with no reply mailbox recovers a notice it took
 in place of an answer (section 19): it names the notice, and the host gives the reply capability back and
 sends the notice again once the driver has asked nothing for a moment, so it reaches the driver's serve
-loop rather than its next call. `dwc2` does exactly that for both of its notices (`sync_bulk`,
-`sync_radio`, `DRIVER_QUIET_MS`). `xhci` was written at U2a, when its only notice was `NOTE_RADIO`, and
+loop rather than its next call. `dwc2` does exactly that for both of its notices (sync_bulk,
+sync_radio, DRIVER_QUIET_MS). `xhci` was written at U2a, when its only notice was NOTE_RADIO, and
 answered a sync for it by sending it again AT ONCE - into the driver's next call, the case the quiet
 exists for - and ignored any other. U2b added `NOTE_BULK_IN` and did not touch it, and the comment there
-still said `NOTE_RADIO` was the only notice.
+still said NOTE_RADIO was the only notice.
 
 **Why it matters on the Pi 4 in particular.** An instance the supervisor starts on demand has no reply
 mailbox (`backlog/not_required/74`), and since section 27 that is the only way `wifi-usb` starts on the Pi 4. So a
@@ -2015,9 +2013,9 @@ ordinary case, not the respawn corner section 19 met. Dropped, it stops receive 
 armed until the held transfer is collected, and the notice had been delivered, so nothing was owed.
 
 **The fix, `dwc2`'s, in `radio.rs`:** the time of the driver's last request is kept; a sync for either
-notice is recorded (`sync_bulk`, `sync_radio`) and the notice sent again by `radio::service` once the
-driver has asked nothing for 5 ms (`DRIVER_QUIET_MS`, `dwc2`'s figure); a re-sent `NOTE_BULK_IN` goes
-only while a transfer is still held or failed. With no dongle bound, a `NOTE_RADIO` sync is still told at
+notice is recorded (sync_bulk, sync_radio) and the notice sent again by `radio::service` once the
+driver has asked nothing for 5 ms (DRIVER_QUIET_MS, `dwc2`'s figure); a re-sent `NOTE_BULK_IN` goes
+only while a transfer is still held or failed. With no dongle bound, a NOTE_RADIO sync is still told at
 once, as `dwc2` does. The first three syncs are logged: `xhci: wifi-usb took NOTE_BULK_IN in place of an
 answer (OP_SYNC, N so far) - sent again once it is quiet`.
 
@@ -3199,7 +3197,7 @@ as `backlog/fixed/83`, with what the gen change does and does not have to do wit
 
 ## 53. `wifi-usb` on `gs::driver::bus` (2026-10-23) - built; hardware-verified 2026-10-24 on the VisionFive, the Pi 4 and the Pi 2 (note at the end)
 
-`wifi-usb` spoke the function protocol (section 2) by hand: its own request loop, its own `OP_SYNC` handling
+`wifi-usb` spoke the function protocol (section 2) by hand: its own request loop, its own OP_SYNC handling
 (section 19), and a decoder for each answer. A driver PACKAGE for a USB device reaches its device through
 `gs::driver::bus` (`docs/developer-services-design.md` 13.1), and the operator's rule is one way to write a driver,
 so `wifi-usb` now does the same: every register read and write, the firmware blocks, the bulk IN and OUT, the
@@ -3209,7 +3207,7 @@ it was wired to, else one it can reacquire by name (the T630's late `xhci`, U2a)
 **What is the same:** every request and its bound (2 s), the setup packets, which writes go `once` (the firmware's
 blocks, section 6), and the words of its lines for each outcome the host reports. **What changed:** where the host
 answered something that was not the protocol, or an EAPOL frame was not sent, the line now gives `bus`'s reason in
-words (an EAPOL failure gave the status number); a notice named back by `OP_SYNC` is now
+words (an EAPOL failure gave the status number); a notice named back by OP_SYNC is now
 tried 8 times before it is said, as `bus` does for every driver, where `wifi-usb` tried 4; a frame to send is copied
 once more on its way to the host (into `bus`'s request), a few hundred bytes to 1.5 KiB per frame against a USB
 transfer; and a bulk IN is copied out of the host's answer into a transfer this driver holds rather than read in

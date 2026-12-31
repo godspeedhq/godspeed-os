@@ -16,7 +16,7 @@
 //! **What is different from `xhci`, recorded rather than hidden (26.7).** This host sends `NOTE_BULK_IN` only to a driver that
 //! asked (`OP_BULK_NOTIFY`), as the WiFi dongle's does; its bulk IN is then in the schedule between requests (`Host::resume`).
 //! For any other a bulk IN is asked for, and the host waits up to `IN_WAIT` for the device to answer and says
-//! what came, nothing included - a driver asks again. It never sends `NOTE_RADIO`: a device bound afresh is a new capability.
+//! what came, nothing included - a driver asks again. A device bound afresh is a new capability.
 //! `OP_REPLUG` is refused, as `xhci` refuses it.
 //!
 //! Every transfer is the controller's own async schedule, one queue head at a time, exactly as `control` in

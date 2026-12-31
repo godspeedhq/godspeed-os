@@ -894,11 +894,12 @@ const BUILTIN: &[(&str, &[u8], &str)] = &[
 /// are the USB hosts, which decode the keyboard themselves; a contributor's USB device is served through its host and
 /// needs none. A host holds it here when it comes through the door.
 ///
-/// `RESOURCE_MINT` (operator, 2026-12-30): `ehci` and `xhci` make a capability for each device they bind, so that a USB driver holds its own device
+/// `RESOURCE_MINT` (operator, 2026-12-30): the USB hosts make a capability for each device they bind for a driver, so that a USB driver holds its own device
 /// and no other (`docs/usb-device-capability-design.md`).
 const SYSTEM_ONLY: &[(&str, u32)] = &[
     ("hw-enumerator", godspeed_sdk::service_context::privbits::PCI_CFG),
-    ("dwc2", godspeed_sdk::service_context::privbits::CONSOLE_PUSH),
+    ("dwc2", godspeed_sdk::service_context::privbits::CONSOLE_PUSH
+           | godspeed_sdk::service_context::privbits::RESOURCE_MINT),
     ("ehci", godspeed_sdk::service_context::privbits::CONSOLE_PUSH
            | godspeed_sdk::service_context::privbits::RESOURCE_MINT),
     // The same program, on the second controller: a keyboard may be plugged into either.
@@ -1132,7 +1133,7 @@ fn spawn_by_image(ctx: &ServiceContext, state: &NameCapMap, name: &str, core: u3
             // A USB host of a contract that names `hw_usb_class` is given only by `spawn_usb_class`, which knows what the
             // hosts report: by default it is NOT given, never given unasked.
             let by_report = c.usb_class.is_some();
-            for p in c.peers().filter(|p| image_holds(p) && !(by_report && STORAGE_HOSTS.contains(p)) && !state.withheld(name, p)) {
+            for p in c.peers().filter(|p| image_holds(p) && !(by_report && STORAGE_HOSTS.contains(p))) {
                 if n < contract_peers.len() { contract_peers[n] = p; n += 1; }
             }
             if fronts && n < contract_peers.len() {
@@ -1292,7 +1293,7 @@ mod replace;
 fn in_tree_usb_driver_of(vid: u16, pid: u16, host: Option<u8>) -> Option<&'static str> {
     usb_matches()
         .find(|m| m.vid == vid && m.pid == pid
-            && host.is_none_or(|h| usb_serves(m, h)))
+            && host.is_none_or(usb_serves))
         .map(|m| m.driver)
 }
 
@@ -1432,13 +1433,11 @@ struct NameCapMap {
 }
 
 impl NameCapMap {
-    /// The host that gives the built-in USB driver `name` its device by a capability, and that binding; `None` where its host is
-    /// its peer, and for every other name.
+    /// The host that gives the built-in USB driver `name` its device by a capability, and that binding; `None` where none has said,
+    /// and for every other name.
     fn usb_by_cap(&self, name: &str) -> Option<(u8, u32)> {
-        self.usb_at.get().filter(|&(h, _)| usbdev::by_capability(h) && usb_match_of(name).is_some())
+        self.usb_at.get().filter(|_| usb_match_of(name).is_some())
     }
-    /// Is peer `p` of its contract kept from `name`? A driver given its device by a capability reaches no USB host.
-    fn withheld(&self, name: &str, p: &str) -> bool { USB_HOSTS.contains(&p) && self.usb_by_cap(name).is_some() }
 }
 
 /// Write down which package `nic-driver` stands in front of ([`NameCapMap::behind`]). After every message handled, since one may
@@ -1586,7 +1585,7 @@ impl NameCapMap {
 fn spawn_wired(ctx: &ServiceContext, map: &mut NameCapMap, name: &str, peers: &[&str]) -> bool {
     let mut installs: [(&str, CapHandle); 4] = [("", CapHandle(0)); 4];
     let mut n = 0usize;
-    for &p in peers.iter().filter(|p| image_holds(p) && !map.withheld(name, p)) {
+    for &p in peers.iter().filter(|p| image_holds(p)) {
         if n >= installs.len() { break; }
         match map.get(p) {
             Some(slot) => { installs[n] = (p, CapHandle(slot)); n += 1; }
@@ -2432,10 +2431,8 @@ fn usb_match_of(name: &str) -> Option<(usize, UsbMatch)> {
     usb_matches().enumerate().find(|(_, m)| m.driver == name)
 }
 
-/// Does host `h` serve row `m`'s driver? As its peer, or by giving it the device's capability.
-fn usb_serves(m: &UsbMatch, h: u8) -> bool {
-    usbdev::host_name(h).is_some_and(|n| USB_HOSTS.contains(&n) && (usbdev::by_capability(h) || m.peers().contains(&n)))
-}
+/// Is `h` a USB host of this machine? Each gives a driver its device by a capability.
+fn usb_serves(h: u8) -> bool { usbdev::host_name(h).is_some_and(|n| USB_HOSTS.contains(&n)) }
 
 /// What `UsbState` has room for. A built-in past it is said at boot and not started for its device (`check_builtin`).
 const USB_MATCH_MAX: usize = 1;
@@ -2516,7 +2513,7 @@ impl UsbState {
     /// ...by its number, and which binding of the device it is.
     fn place_of(&self, i: usize) -> Option<(u8, u32)> {
         let m = usb_matches().nth(i)?;
-        self.by_host.iter().enumerate().find_map(|(h, d)| d.of((m.vid, m.pid)).filter(|_| usb_serves(&m, h as u8)).map(|b| (h as u8, b.gen)))
+        self.by_host.iter().enumerate().find_map(|(h, d)| d.of((m.vid, m.pid)).filter(|_| usb_serves(h as u8)).map(|b| (h as u8, b.gen)))
     }
 
     /// Is row `i`'s device known to have gone? Absent from `present`, and every running host that serves its driver has
@@ -2526,7 +2523,7 @@ impl UsbState {
     fn gone(&self, ctx: &ServiceContext, i: usize) -> bool {
         let Some(m) = usb_matches().nth(i) else { return false };
         !self.present.get(i).copied().unwrap_or(false) && self.reported.iter().enumerate().all(|(h, said)| {
-            *said || !usb_serves(&m, h as u8) || !usbdev::host_name(h as u8).is_some_and(|name| name_alive(ctx, name))
+            *said || !usb_serves(h as u8) || !usbdev::host_name(h as u8).is_some_and(|name| name_alive(ctx, name))
         })
     }
 
@@ -2635,11 +2632,10 @@ fn usb_report(ctx: &ServiceContext, map: &mut NameCapMap, usb: &mut UsbState, ev
     usb.recompute();
     map.usb_at.set(usb.place_of(0)); // one row (`USB_MATCH_MAX`)
     inst.usb_report(ctx, r);
-    // The device is on another host than its running driver was started for, or was bound afresh by one that gives a capability:
+    // The device is on another host than its running driver was started for, or was bound afresh:
     // what that driver holds reaches nothing. Ended here, and its death starts it with what is there now.
     if let (Some((_, m)), Some(at), Some(was)) = (usb_matches().enumerate().next(), map.usb_at.get(), map.usb_started.get()) {
-        let same = if usbdev::by_capability(at.0) { at == was } else { at.0 == was.0 };
-        if !same && name_alive(ctx, m.driver) && !inst.holds(m.driver) {
+        if at != was && name_alive(ctx, m.driver) && !inst.holds(m.driver) {
             match ctx.kill(m.driver) {
                 Ok(()) => ctx.log_fmt(format_args!("supervisor: {} stopped, to be given its USB device again - it is bound afresh, on {}", m.driver, usbdev::host_name(at.0).unwrap_or("?"))),
                 Err(e) => ctx.log_fmt(format_args!("supervisor: {} could not be stopped to be given its USB device again ({:?})", m.driver, e)),
@@ -2688,7 +2684,7 @@ fn usb_arrived(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, event
     let Some((i, m)) = usb_matches().enumerate().take(USB_MATCH_MAX).find(|(_, m)| m.vid == r.vid && m.pid == r.pid) else {
         ctx.log_fmt(format_args!("supervisor: USB device {:04x}:{:04x} attached on {} - no driver for it here", r.vid, r.pid, host));
         // Best effort: what is lost with it is a line on the screen, and `hardware usb` has the same.
-        if let Some(slot) = map.get(host).filter(|_| usbdev::by_capability(on)) {
+        if let Some(slot) = map.get(host) {
             let (b, n) = usbdev::encode_driver(r.gen, None);
             let _ = try_send_slot(ctx, CapHandle(slot), &Message::from_bytes(&b[..n]));
         }

@@ -1423,6 +1423,13 @@ rule in the same change, with its date added to that section's History line.
 > now makes a capability for the device it binds for a driver of its own, as `ehci` does, holds `RESOURCE_MINT` for it, and refuses a request that comes
 > without one, so a USB driver there holds its own device alone. The limitation stands for `dwc2`. No system call, no privilege bit and no kernel change.
 
+> **Amendment 2026-12-31 (backlog/191): `dwc2` gives a USB driver its own device, and the limitation is closed.** It was the last host whose driver could send to
+> it. 14.1 recorded that a USB driver there holds the host and can reach the other device that host has given a driver, the WiFi dongle among them. Every host now
+> makes a capability for the device (7.10), gives it to that device's driver, and refuses a request without one, so the recorded limitation is removed and
+> 14.1's item 5 says what a USB driver is given. `dwc2` holds `RESOURCE_MINT` for it, as `ehci` and `xhci` do; `wifi-usb` may send to no USB host, and `dwc2`
+> no longer to `wifi-usb`. The Raspberry Pi 2's USB host is also its network card, so its USB driver packages were asked the network question for reaching it;
+> they no longer do, and the question is the contract's alone on every board. No syscall, privilege or kernel change.
+
 ## 14.4 Supervisor API
 
 > **Amendment 2026-12-13 (backlog/fixed/118): the supervisor asks whether a command's sender holds `service_control`.**

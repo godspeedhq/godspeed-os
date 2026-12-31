@@ -147,7 +147,7 @@ disk bound". AHCI and SDHCI drive their device directly and cannot be in this po
 
 **Two `dwc2` paths answered `STATUS_ERR`, found by the 2026-10-12 comment audit (fixed the same day,
 below).** `answer_ungranted` (a `dwc2` granted no hardware) answered every block op `STATUS_ERR`. The
-bounded drain in the main loop answered the request it consumed at `MSG_DRAIN_MAX` with `answer_no_disk`'s
+bounded drain in the main loop answered the request it consumed at `MSG_DRAIN_MAX` with answer_no_disk's
 `STATUS_ERR` while a disk WAS bound, so a flush caught there would have read as `Refused` though no device
 was asked. The second was the one that could happen under a storm. Both wanted `STATUS_NO_DISK`, or, for
 the drain, a status that says "not attempted".

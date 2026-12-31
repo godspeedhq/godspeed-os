@@ -4,7 +4,7 @@
 //! A USB device has no register window and no DMA arena a driver could be granted: its host controller owns both,
 //! and talks to every device on its bus. So a USB device's driver is the host's CLIENT. The host binds the device
 //! (`xhci` and `dwc2` for one device each that they do not drive themselves, `ehci` for eight), the supervisor starts the driver
-//! the device's VID:PID names with that host as its peer, and the driver asks the host for the device's transfers:
+//! the device's VID:PID names, and the driver asks the host for the device's transfers:
 //! who it is, control transfers on its default endpoint, and its bulk and interrupt endpoints. That conversation is
 //! `godspeed_sdk::usbfn`; this module is it in the one shape a driver should use.
 //!
@@ -14,9 +14,9 @@
 //!
 //! What a host answers is narrow on purpose: the device it bound for this driver, and nothing else on the bus.
 //!
-//! **Two ways to reach the host, and a driver need not know which it has.** `ehci` and `xhci` give their driver a capability to the
-//! device itself, stamped by the kernel on every request, and answer nobody without one: the driver has no way to name
-//! another device, or the host. `dwc2` is still its driver's peer (`docs/usb-device-capability-design.md`).
+//! **A driver holds its device, not the host.** The host gives it a capability to the device itself, stamped by the kernel on
+//! every request, and answers nobody without one: the driver has no way to name another device, or the host
+//! (`docs/usb-device-capability-design.md`).
 
 use core::cell::{Cell, RefCell};
 
@@ -28,9 +28,7 @@ use crate::resource::{self, Held};
 
 pub use godspeed_sdk::usbfn as wire;
 
-/// The hosts that bind a device for a driver of its own. A driver is given exactly one of them as its peer, so
-/// trying each in turn finds the one it was given: the one it holds a capability to, else the one it may reacquire
-/// by name (`UsbDevice::granted`).
+/// The hosts that bind a device for a driver of its own, for a log line.
 const HOSTS: [&str; 4] = ["xhci", "dwc2", "ehci", "ehci2"];
 /// The bound on one request to the host. A control transfer takes milliseconds; a host retrying a device that does
 /// not answer can use up this bound, so a request that is not answered in it means the device is not answering.
@@ -38,9 +36,6 @@ const HOST_SECS: i64 = 2;
 /// How long a driver waits at its start for the host to give it its device. The supervisor asks the host to as soon as
 /// it has started the driver.
 const GRANT_SECS: i64 = 5;
-/// How many of the host's notices may arrive in place of an answer before that is said rather than chased
-/// (`wire::OP_SYNC`).
-const SYNC_MAX: u32 = 8;
 
 /// Why a transfer did not happen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,8 +95,8 @@ pub struct Bound {
 pub struct UsbDevice<'a> {
     ctx: &'a ServiceContext,
     host: &'static str,
-    /// The device's own capability, from a host that gives one.
-    cap: Option<CapHandle>,
+    /// The device's own capability.
+    cap: CapHandle,
     /// The last request's number, so its answer is told from one to a request given up on; and that one, while owed.
     tag: Cell<u8>,
     owed: Cell<Option<[u8; 2]>>,
@@ -110,34 +105,24 @@ pub struct UsbDevice<'a> {
     noted: Cell<bool>,
 }
 
-/// An answer: the message, and where `[op, status, ...]` starts in it.
-struct Answer(Message, usize);
+/// An answer, `[tag, op, status, ...]`: what follows the tag.
+struct Answer(Message);
 
 impl Answer {
-    fn bytes(&self) -> &[u8] { self.0.payload_bytes().get(self.1..).unwrap_or(&[]) }
+    fn bytes(&self) -> &[u8] { self.0.payload_bytes().get(1..).unwrap_or(&[]) }
 }
 
 impl<'a> UsbDevice<'a> {
+    fn over(ctx: &'a ServiceContext, host: &'static str, cap: CapHandle, held: Held) -> UsbDevice<'a> {
+        UsbDevice { ctx, host, cap, tag: Cell::new(0), owed: Cell::new(None), held: RefCell::new(held), noted: Cell::new(false) }
+    }
+
     /// The device this driver was started for, or `None` when it was given none - it was not started for a USB device,
     /// or its host did not give it one within 5 seconds. Call it first: what other messages come while it waits are
     /// kept for [`take_held`](UsbDevice::take_held).
     ///
-    /// Where the host is this driver's peer, that is how the device is reached. A host spawned after this driver is named but not yet wired, so one this driver may REACQUIRE by
-    /// name is taken next. The kernel mints a capability by name only for a peer this driver was spawned with (or for
-    /// a holder of `ACQUIRE_ANY`), so this reaches no host the driver was not given, and widens nothing.
+    /// The host's `wire::NOTE_DEVICE` carries the device's capability.
     pub fn granted(ctx: &'a ServiceContext) -> Option<UsbDevice<'a>> {
-        HOSTS.iter().copied().find(|h| crate::ipc::peer(ctx, h).is_some())
-            .or_else(|| HOSTS.iter().copied().find(|h| crate::cap::reacquire(ctx, h)))
-            .map(|host| UsbDevice::over(ctx, host, None, Held::new()))
-            .or_else(|| UsbDevice::given(ctx))
-    }
-
-    fn over(ctx: &'a ServiceContext, host: &'static str, cap: Option<CapHandle>, held: Held) -> UsbDevice<'a> {
-        UsbDevice { ctx, host, cap, tag: Cell::new(0), owed: Cell::new(None), held: RefCell::new(held), noted: Cell::new(false) }
-    }
-
-    /// Wait for the host's `wire::NOTE_DEVICE`, which carries the device's capability.
-    fn given(ctx: &'a ServiceContext) -> Option<UsbDevice<'a>> {
         let mut held = Held::new();
         let t0 = ctx.epoch_secs_monotonic();
         loop {
@@ -157,7 +142,7 @@ impl<'a> UsbDevice<'a> {
             // Whoever may send to this driver can send such a note. It cannot carry a capability to a device: the kernel
             // lets nobody but the maker of one pass it on. It can carry a useless one, so it is TRIED before it is taken, and
             // taken only when a device answers. A host that was slow is asked once more: its answer is what is wanted.
-            let dev = UsbDevice::over(ctx, host, Some(cap.handle()), held);
+            let dev = UsbDevice::over(ctx, host, cap.handle(), held);
             let answer = match dev.info() {
                 Err(UsbError::Host(crate::Error::OutcomeUnknown)) => dev.info(),
                 a => a,
@@ -295,7 +280,6 @@ impl<'a> UsbDevice<'a> {
     /// answers at once on every host, and `wire::NOTE_BULK_IN` arrives as a message when a transfer is held. Collect until it returns 0.
     /// A note can come while this library waits for an answer, and is then given by [`take_held`](UsbDevice::take_held).
     pub fn notify_bulk_in(&self) -> Result<(), UsbError> {
-        if self.cap.is_none() { return Ok(()); } // `dwc2` always tells
         let r = self.ask(&[wire::OP_BULK_NOTIFY])?;
         status(r.bytes(), wire::OP_BULK_NOTIFY)
     }
@@ -323,7 +307,7 @@ impl<'a> UsbDevice<'a> {
     /// What the stream has sent since the last call. `buf` has room for it, best 64 KiB ([`attach::MAX`](crate::attach::MAX)), and must hold at least one
     /// millisecond of the stream: 8 microframes' packets and 2 bytes for each. Nothing yet is no packets and no error.
     pub fn stream_in<'b>(&self, buf: &'b mut [u8]) -> Result<Streamed<'b>, UsbError> {
-        let Some(cap) = self.cap else { return Err(UsbError::BadRequest) };
+        let cap = self.cap;
         let tag = self.tag.get().wrapping_add(1);
         self.tag.set(tag);
         let mut said = [0u8; 11];
@@ -351,29 +335,10 @@ impl<'a> UsbDevice<'a> {
         Ok(n)
     }
 
-    /// One request, bounded. A notice the host sent in place of the answer is named back with `OP_SYNC`, so the
-    /// answer still on its way is the one returned and nothing is left owed (`wire::OP_SYNC`).
-    #[inline(never)]
-    fn ask(&self, body: &[u8]) -> Result<Answer, UsbError> {
-        if let Some(cap) = self.cap { return self.ask_through(cap, body); }
-        let ask = |m: &[u8]| crate::call::request_within(self.ctx, self.host, &Message::from_bytes(m), HOST_SECS)
-            .map_err(UsbError::Host);
-        let mut r = ask(body)?;
-        let mut syncs = 0u32;
-        while let Some(&note) = r.payload_bytes().first().filter(|&&b| b == wire::NOTE_BULK_IN || b == wire::NOTE_RADIO) {
-            if syncs == SYNC_MAX {
-                return Err(UsbError::Host(crate::Error::Malformed));
-            }
-            syncs += 1;
-            r = ask(&[wire::OP_SYNC, note])?;
-        }
-        Ok(Answer(r, 0))
-    }
-
     /// One request through the device's own capability, bounded.
     #[inline(never)]
-    fn ask_through(&self, cap: CapHandle, body: &[u8]) -> Result<Answer, UsbError> {
-        let ctx = self.ctx;
+    fn ask(&self, body: &[u8]) -> Result<Answer, UsbError> {
+        let (ctx, cap) = (self.ctx, self.cap);
         let op = body.first().copied().unwrap_or(0);
         let tag = self.tag.get().wrapping_add(1);
         self.tag.set(tag);
@@ -397,7 +362,7 @@ impl<'a> UsbDevice<'a> {
                     if r.reply.is_some() || r.badge.is_some() { self.held.borrow_mut().put(ctx, r); continue; }
                     let m = r.msg;
                     let head = m.payload_bytes().get(..2);
-                    if head == Some(&[tag, op]) { return Ok(Answer(m, 1)); }
+                    if head == Some(&[tag, op]) { return Ok(Answer(m)); }
                     // The answer to a request this driver gave up on.
                     if self.owed.get().is_some_and(|o| head == Some(&o)) { self.owed.set(None); continue; }
                     if m.payload_bytes() == [wire::NOTE_BULK_IN] { self.noted.set(true); continue; }

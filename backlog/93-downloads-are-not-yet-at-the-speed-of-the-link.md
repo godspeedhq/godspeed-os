@@ -276,7 +276,7 @@ On 2026-10-19 (item 12 has the figures since):
    1. The chip's IQ calibration (rtl8xxxu's gen-1 IQ calibration), the last of `rtl8xxxu_init_device` not
       done: it sets the transmitter's quality, which the access point hearing our acknowledgements turns on.
    2. `wifi-usb`'s reply mailbox (`backlog/not_required/74`, a kernel change, the operator's to decide): about 10,000 of the
-      host's notices taken in place of answers in three minutes, each resynchronised (`usbfn::OP_SYNC`).
+      host's notices taken in place of answers in three minutes, each resynchronised (usbfn::OP_SYNC).
    3. Receive aggregation (off by default in `rtl8xxxu`): several frames to a USB transfer.
    4. A 32 KiB window over a radio (`net-stack`), once the losses are gone.
 

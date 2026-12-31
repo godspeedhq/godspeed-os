@@ -157,12 +157,9 @@ and why; read them for the reasoning, not to find out what the library contains.
   "keyboard_controller"`, `docs/ps2-keyboard.md`).
 
 - **`bus`** (2026-10-23) - a device reached through the host of the bus it is on, for a device with no registers
-  of its own: `UsbDevice::granted` waits for the device `ehci` or `xhci` gives its driver (`docs/usb-device-capability-design.md`), or finds the USB host a driver was
-  given as its peer (`dwc2`) (or, for a host spawned after
-  it, one it may reacquire by name - a package may not, so that widens nothing), and `info`, `place`,
+  of its own: `UsbDevice::granted` waits for the device its USB host gives a driver (`docs/usb-device-capability-design.md`), and `info`, `place`,
   `control_in`, `control_out`, `control_out_once`, `bulk_out`, `bulk_in`, `interrupt_in` and, for a camera's stream, `stream_start`, `stream_in` and `stream_stop` (all four on `ehci`), and `replug` ask it for the bound
-  device's transfers over the function protocol (`gs::driver::bus::wire`), each bounded, with a host's notice named
-  back by `OP_SYNC`. One control transfer carries at most 256 bytes, and one IN on `ehci` 3584 (`wire::CONTROL_IN_MAX`), because a
+  device's transfers over the function protocol (`gs::driver::bus::wire`), each bounded. One control transfer carries at most 256 bytes, and one IN on `ehci` 3584 (`wire::CONTROL_IN_MAX`), because a
   camera's configuration descriptor is longer and USB has no way to ask for the rest. A BUS, not a class: it moves transfers and knows nothing of what the device is, so the rule
   against a `driver::usb` class API stands. Its first user was a driver package (`hw_usb`,
   `docs/developer-services-design.md` 13.1); `wifi-usb` was converted to it the same day (2026-10-23) and is the

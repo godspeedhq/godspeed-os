@@ -83,7 +83,5 @@ pub fn refuse(ctx: &ServiceContext, host: &str, op: u8, reply: Option<Cap>, said
         ctx.log_fmt(format_args!("{}: refused a USB request from a program that was given no device (said once)", host));
     }
     let Some(reply) = reply else { return };
-    // `wire::OP_SYNC` is never answered.
-    if op == wire::OP_SYNC { cap::remove(ctx, reply); return; }
     let _ = gs::ipc::reply(ctx, reply, &Message::from_bytes(&[op, wire::ST_NO_DEVICE]));
 }

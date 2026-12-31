@@ -267,8 +267,8 @@ struct Entry {
     /// The USB device its contract NAMES, kept when it gives the device back: a replug finds the package by it, and
     /// starts it again (`usb_report`).
     usb_named: Option<(u16, u16)>,
-    /// The binding its host was asked to give it (`usbdev::Bound::gen`), where the host gives each driver a capability
-    /// (`usbdev::by_capability`); 0 for none. Another binding of the same device is one it cannot reach.
+    /// The binding its host was asked to give it (`usbdev::Bound::gen`), of this device
+    /// alone; 0 for none. Another binding of the same device is one it cannot reach.
     usb_gen: u32,
     /// The running version's contract declares `handover`: it can hand its state to a successor and end.
     handover: bool,
@@ -638,7 +638,7 @@ impl Installed {
         let Some(i) = self.e.iter().position(|x| x.is_some_and(|x| x.usb_named == Some((vid, pid)))) else { return false };
         let Some(mut e) = self.e[i] else { return false };
         if alive(ctx, e.name()) {
-            if !usbdev::by_capability(host) || e.usb_gen == gen { return true; }
+            if e.usb_gen == gen { return true; }
             // Started by the supervisor before this one, so which binding it was given is not known: taken to be this one.
             // Where the host bound the device afresh in between, the driver finds it has no device.
             if e.usb_gen == 0 {
@@ -987,7 +987,7 @@ impl Installed {
                 continue;
             }
             if p == NETWORK_GRANT {
-                if !checked.sees_network() {
+                if !checked.contract.sees_network() {
                     return Err(text(format_args!("its grant lets it reach the network card, and its contract asks for nothing that does")));
                 }
                 network = true;
@@ -1010,7 +1010,7 @@ impl Installed {
             if !console { return Err(text(format_args!("it is an app, and its grant does not give it the console"))); }
             req.flags |= SPAWN_FLAG_REQ_CONSOLE;
         }
-        if checked.sees_network() && !network {
+        if checked.contract.sees_network() && !network {
             return Err(text(format_args!("it reaches the network card, and its grant does not allow that - `godspeed install {}` asks", pkg)));
         }
         // THE PACKAGE THAT ANSWERS FOR A CARD IS ASKED BY [`LINK`] ALONE. Any other would be given frames that are not its own, and
@@ -1062,16 +1062,15 @@ impl Installed {
                 return Err(text(format_args!("this machine has no USB host that binds a device for a driver of its own")));
             }
             self.usb_of(pkg, Some((vid, pid)));
-            // Its peer is the host that HAS its device - on a PC, `xhci` or `ehci` - not one named in advance.
+            // The host that HAS its device - on a PC, `xhci` or `ehci` - not one named in advance.
             let Some(h) = self.host_of((vid, pid)) else {
                 ctx.log_fmt(format_args!("supervisor: installed {} {} checked from disk - it starts when a USB host reports its USB device {:04x}:{:04x}",
                     pkg, version, vid, pid));
                 return Ok(((utility, app), None, (false, 0)));
             };
             let host = usbdev::host_name(h).unwrap_or("xhci");
-            // Or its host gives it a capability to the device alone, once it runs (`give_usb`), and is not its peer.
-            if usbdev::by_capability(h) { usb_by_cap = Some((host, self.usb[h as usize].of((vid, pid)).map_or(0, |b| b.gen))); }
-            else if np < peers.len() && !peers[..np].contains(&host) { peers[np] = host; np += 1; }
+            // It gives the driver a capability to the device alone, once that runs (`give_usb`), and is not its peer.
+            usb_by_cap = Some((host, self.usb[h as usize].of((vid, pid)).map_or(0, |b| b.gen)));
             // Its host's answers and notices arrive as messages, so it needs an endpoint of its own to receive them.
             req.flags |= SPAWN_FLAG_REQ_RECV;
             usb_host = Some(host);

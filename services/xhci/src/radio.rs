@@ -536,7 +536,7 @@ fn control(
 pub enum Served {
     /// Not a radio request; the caller's other servers look at it.
     NotOurs,
-    /// Answered (or, for `OP_SYNC`, deliberately not).
+    /// Answered.
     Done,
     /// Answered `ST_FAILED`, and the dongle's EP0 could not be repaired: the caller contains it to its port
     /// (`contain_radio`), leaving every other device as it is. The name is older than that.
@@ -697,7 +697,7 @@ pub fn answer_absent(ctx: &ServiceContext, from: &Request) -> bool {
     } else if crate::msc::is_block_op(op) {
         answer(&[crate::msc::STATUS_NO_DISK]);
         return true;
-    } else if usbfn::is_request(op) && op != usbfn::OP_SYNC {
+    } else if usbfn::is_request(op) {
         answer(&[op, usbfn::ST_NO_DEVICE]);
         return true;
     }

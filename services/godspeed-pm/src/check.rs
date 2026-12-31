@@ -169,7 +169,7 @@ impl Contract {
     /// Could it see what the machine sends and receives? A driver of a PCI device of the network class (0x02) or of a network
     /// device kind, one that says it answers for a card, and ANY package that may send to one of [`FRAME_SERVICES`], which hand
     /// frames to whoever asks. The operator is asked about it by a question of its own.
-    fn sees_network(&self) -> bool {
+    pub fn sees_network(&self) -> bool {
         use godspeed_supcmd::hwclass;
         self.net_frames || self.pci_class.is_some_and(|c| c >> 16 == 0x02)
             || self.device_kind.is_some_and(|(k, _)| k == hwclass::NIC || k == hwclass::WIFI_SDIO || k == hwclass::DWC2)
@@ -177,14 +177,6 @@ impl Contract {
     }
     pub fn peers(&self) -> impl Iterator<Item = &str> {
         (0..self.np).map(move |i| core::str::from_utf8(&self.peers[i][..self.lens[i] as usize]).unwrap_or(""))
-    }
-}
-
-impl Checked {
-    /// [`Contract::sees_network`], and what the MACHINE adds to it: a USB driver is given its host to send to, and the Pi 2's host
-    /// (`dwc2`, the one ARMv7 board's) is also that board's network card.
-    pub fn sees_network(&self) -> bool {
-        self.contract.sees_network() || (self.contract.usb.is_some() && self.arch.starts_with("armv7"))
     }
 }
 

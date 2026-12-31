@@ -24,7 +24,10 @@ ipc_receive = ["dwc2"]
 # `try_send` with the result discarded, so the sink can never slow or fail this service.
 # `supervisor` - the USB device report (`usbdev`): the WiFi dongle attached or not, so its driver is
 # started and stopped with it (docs/usb-device-drivers.md).
-ipc_send    = ["events", "wifi-usb", "supervisor"]
+ipc_send    = ["events", "supervisor"]
+# Makes a capability for the device it binds for a driver of its own, so that a USB driver holds its own device and no
+# other (`docs/usb-device-capability-design.md`).
+resource_mint = true
 # The controller by KIND: the kernel maps the block it knows for the Pi 2 and routes its interrupt (the BCM2836
 # USB line) as part of the kind, so no vector is written here - naming one would be naming authority.
 hw_device   = "dwc2"
