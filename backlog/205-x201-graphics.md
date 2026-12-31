@@ -1,6 +1,6 @@
 # 205. X201: the graphics chip, its outputs and the brightness
 
-**Status: OPEN - outputs, monitors and brightness work, 2026-12-30, and the screen was seen to dim and come back on 2026-12-31. No picture is changed yet.** Part of
+**Status: OPEN - outputs, monitors and brightness work, 2026-12-30, and the screen was seen to dim and come back on 2026-12-31. The dock's monitor shows the laptop's picture since the same day.** Part of
 `backlog/178`.
 
 The graphics chip is `8086:0046`, inside the first-generation Core processor, with its outputs in the chipset. Two packages in the X201 repository:
@@ -30,9 +30,11 @@ The percentages are what the chip's registers read back.
 Brightness was thought to need the embedded controller to accept writes, which the kernel refuses (`docs/embedded-controller.md`). It does not: this chip
 makes the signal that dims the light.
 
+The laptop's picture on the dock's monitor is `backlog/fixed/251`.
+
 ## What is left
 
-- The brightness keys. They are the embedded controller's, and which keys arrive at the keyboard driver is not known.
-- A picture on the VGA port and on the dock. The driver would have to set the outputs' clocks, the pipe and the DisplayPort link by itself, and the
-  `console` would have to draw at another size.
+- A picture on the VGA port, and on a DisplayPort monitor with no HDMI adapter, which needs the link to be agreed with the monitor first.
+- The monitor unplugged while it shows a picture: nothing notices, and the second pipe goes on. It is off again at `display mirror off`.
+- The laptop's own screen off while the dock's is on, and another picture on each.
 - The screen dark when the lid is closed.
