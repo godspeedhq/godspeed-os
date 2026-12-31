@@ -1,6 +1,6 @@
 # 252. X201: displays by number, their margin, and one that is turned
 
-**Status: OPEN - built and tried by command 2026-12-31; a turned picture has not been looked at yet.** Part of `backlog/205`.
+**Status: FIXED 2026-12-31, on the X201 with a television on its dock.** Part of `backlog/205`.
 
 `display mirror on 3` meant "leave 3% free at each edge", and reads as "on display 3". Now a display has a number, and a percent has a word of its own.
 
@@ -17,7 +17,7 @@ NO  OUTPUT    STATE  SHOWS           MONITOR        LIKES      SIZE_MM    MARGIN
 | `display mirror on 3,4,5` | refused: there is no display 4 |
 | `display mirror on 2` | refused: the driver sends nothing to VGA yet |
 | `display margin 4 on 3` | 0 to 10 percent; 12 is refused |
-| `display turn 180 on 3` | the chip reads the picture from its last point back, for display 3 alone. The registers say so |
+| `display turn 180 on 3` | the chip reads the picture from its last point back, for display 3 alone. It was seen upside down on the television |
 | `display turn 90 on 3` | refused, with the reason |
 
 A list is taken because another machine may have more. This chip has two pipes, one for each picture, and the laptop's screen has the first.

@@ -106,6 +106,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [244](244-a-storm-s-spawns-can-all-be-refused-with-no-reason-seen.md) A storm's memory-pressure spawns can all be refused, and the reason is not seen
 - [250](fixed/250-x201-a-bar-for-the-brightness-keys.md) X201: a bar for the brightness keys, and for what has a most: FIXED
 - [251](fixed/251-x201-the-laptops-picture-on-the-docks-monitor.md) X201: the laptop's picture on the dock's monitor: FIXED
+- [252](fixed/252-x201-displays-by-number-and-a-turned-one.md) X201: displays by number, their margin, and one that is turned: FIXED
 - [249](fixed/249-x201-larger-text-by-its-key.md) X201: larger text on the screen, by its own key: FIXED
 - [247](fixed/247-plain-hardware-did-not-fit-a-screen.md) Plain `hardware` did not fit a screen: FIXED
 - [246](fixed/246-records-had-no-toml-and-paginate-did-nothing-without-saying-so.md) Records had no TOML, and `paginate` did nothing without saying so: FIXED
@@ -124,7 +125,6 @@ stays in CLAUDE.md and is not a backlog item.
 - [202](fixed/202-x201-a-ninth-package-could-not-be-installed.md) X201: a ninth package could not be installed: FIXED
 - [203](fixed/203-x201-webcam.md) X201: the webcam: FIXED
 - [205](205-x201-graphics.md) X201: the graphics chip, its outputs and the brightness: OPEN
-- [252](252-x201-displays-by-number-and-a-turned-one.md) X201: displays by number, their margin, and one that is turned: OPEN
 - [204](fixed/204-x201-a-package-that-needs-a-usb-driver-was-not-started-at-boot.md) X201: a package that needs a USB device's driver was not started at boot: FIXED
 - [206](fixed/206-a-small-register-window-began-at-its-page.md) a register window smaller than a page began at the start of the page
 - [207](fixed/207-x201-memory-sticks.md) X201: which memory is in the slots
