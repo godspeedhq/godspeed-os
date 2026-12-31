@@ -987,6 +987,11 @@ record services/godspeed-pm/src/speed.rs:run waited_ms
 record services/godspeed-pm/src/upload.rs:run key
 record services/godspeed-pm/src/upload.rs:run note
 record services/godspeed-pm/src/upload.rs:run value
+record services/shell/src/generate.rs:table contents
+record services/shell/src/generate.rs:table path
+record services/shell/src/generate.rs:table result
+record services/shell/src/generate.rs:table size
+record services/shell/src/generate.rs:table wrong_at
 record services/shell/src/main.rs:build_audio_hardware_table device
 record services/shell/src/main.rs:build_audio_hardware_table driver
 record services/shell/src/main.rs:build_audio_hardware_table in_use
@@ -1170,6 +1175,7 @@ util name first
 util name fmt
 util name foreground
 util name from
+util name generate
 util name godspeed
 util name gpio
 util name hardware
@@ -1270,6 +1276,7 @@ util sub events persist
 util sub events status
 util sub fmt check
 util sub from json
+util sub generate check
 util sub godspeed check
 util sub godspeed cleanup
 util sub godspeed config

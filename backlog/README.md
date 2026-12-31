@@ -87,6 +87,8 @@ stays in CLAUDE.md and is not a backlog item.
 - [220](220-a-busy-service-keeps-a-program-off-its-core.md) A busy service keeps a program off its core
 - [221](221-a-gigabit-cable-carries-a-tenth-of-what-it-could.md) A gigabit cable carries a tenth of what it could
 - [225](225-nothing-makes-a-file-of-a-given-size.md) Nothing makes a file of a given size
+- [226](226-no-file-larger-than-116-mb-can-be-made.md) No file larger than about 116 MB can be made
+- [227](227-x201-three-beeps-over-and-over-from-the-speaker.md) X201: three beeps, over and over, from the speaker
 - [224](224-x201-no-random-numbers-so-no-secure-connections.md) X201: no random numbers, so no secure connections
 - [222](222-a-late-answer-from-the-network-driver-is-taken-for-another.md) A late answer from the network driver is taken for the answer to something else
 - [219](219-files-given-to-another-machine-go-unencrypted.md) Files given to another machine go unencrypted

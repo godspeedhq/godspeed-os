@@ -76,6 +76,8 @@ FILES = [
     "services/shell/src/inflate.rs",
     # A line of text taken apart by a drawing of it, and one text put for another (utilities/69_fields.md).
     "services/shell/src/fields.rs",
+    # The bytes `generate` writes and checks, and its line (utilities/72_generate.md).
+    "services/shell/src/pattern.rs",
     # What `serve` answers: a request's path decoded and held inside the folder (utilities/71_serve.md).
     "lib/servecmd/src/lib.rs",
 ]

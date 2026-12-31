@@ -85,6 +85,9 @@ The last row is no faster as a whole, though the disk's share fell from 179 ms o
 
 What limits it now: `serve` reads and sends by turns; a run is idle for part of its time, between 65 and 280 ms, not yet explained; and a frame is a message of its own to `nic-driver`.
 
+**Tried and dropped:** `net-stack` answering a client that spoke meanwhile before it sends the rest of a piece, on the guess that the wire stood still while `serve` fetched more. Eight files each way, the PC
+idle: 26.1 MB/s without it (15.9 to 37.7) and 25.7 with it (16.1 to 35.4). The guess was wrong. The idle time is to be found by recording when each piece is read, handed over, sent and acknowledged.
+
 ## The way, in order
 
 Each step is measured before and after on the same machine, and kept only if it is worth its code.

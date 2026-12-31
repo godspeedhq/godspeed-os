@@ -77,6 +77,8 @@ mod fields;
 mod fit;
 mod serial_lines;
 mod inflate;
+mod generate;
+mod pattern;
 mod serve;
 mod term;
 use gs::{ServiceContext, cap::{CapInfo, CapHandle}, ipc::{Message, exact::IpcError}, call::ReqOutcome, task::{ClockSource, Datetime}};
@@ -1388,6 +1390,8 @@ fn file_here(before: &[u8], piped: bool) -> Option<&'static [&'static str]> {
         (b"copy" | b"move", 0 | 1) => Some(&[]),
         (b"cd" | b"mkdir" | b"delete" | b"seal" | b"upload", 0) => Some(&[]),
         (b"serve", 0) => Some(&["secure"]),
+        (b"generate", 1) if a[0] == b"check" => Some(&[]),
+        (b"generate", _) if last == b"to" => Some(&[]),
         (b"serve", 1) if a[0] == b"secure" => Some(&[]),
         (b"run", 1) => Some(&["save"]),
         (b"find", 1) => Some(&[]),
@@ -1434,6 +1438,8 @@ const NO_PATH_CMDS: &[&str] = &[
     "paginate",
     // A drawing and two texts, never a path.
     "fields", "replace",
+    // A size first; the file it names, after `to` or `check`, is `file_here`'s.
+    "generate",
 ];
 
 /// The command-name completion list is a fixed 96-slot array filled from `UTILS` + `LIBRARY`, and
@@ -1511,6 +1517,7 @@ const SUBCMD_FIRST: &[(&str, &[&str])] = &[
     ("remote",  &["status", "on", "off", "keys", "config"]),
     ("download", &["serial"]),
     ("serve",   &["secure"]),
+    ("generate", &["check"]),
     ("assert",  &["ok", "fails", "fails-with"]),
     ("background", &["copy", "delete", "drives", "churn", "serve"]),
     ("fmt",     &["check"]),
@@ -1731,6 +1738,7 @@ const SUBCMD_TRAILING: &[(&str, &[&str])] = &[
     ("seal",   &["yes"]),
     ("upload", &["to", "post"]),
     ("serve",  &["for", "port"]),
+    ("generate", &["to", "zero", "random", "seed", "overwrite"]),
     ("download", &["to", "code"]),
     ("dir",     &["bytes"]),
     ("hardware", &["debug", "off", "on"]),
@@ -2748,6 +2756,7 @@ fn execute(ctx: &ShellCtx, line: &[u8], cwd: &mut Cwd, prev: Result<(), ShellErr
         "download" => cmd_download(ctx, cwd, s["download".len()..].trim()),
         "upload"   => cmd_upload(ctx, cwd, s["upload".len()..].trim()),
         "serve"    => serve::cmd(ctx, cwd, &args[1..argc], false),
+        "generate" => generate::cmd(ctx, cwd, &args[1..argc]),
         "ping"    => cmd_ping(ctx, s["ping".len()..].trim(), out),
         "sock"    => cmd_sock(ctx, out),
         "tcp"     => cmd_tcp(ctx, &args[..argc], out),
@@ -6301,7 +6310,7 @@ const UTILS: &[&str] = &[
     "ask",
     "godspeed",
     "download",
-    "upload", "serve",
+    "upload", "serve", "generate",
     "background", "jobs", "foreground",
     "first", "last",
     // record-pipe verbs (pipe-only stages; see docs/records.md)
@@ -6606,6 +6615,16 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
             ("who can read it", "anybody on this network, without a password, and plain http unless it is `serve secure`; nobody can write", ""),
             ("what is never served", "/ and /system, which hold this machine's keys and settings", ""),
             ("one at a time", "one serve, and one file on its way; the next request waits for it", ""),
+        ], false),
+        "generate" => help_block(ctx, "generate", "a file of any size, full of known bytes, and whether it still holds them", &[
+            ("generate <size> to <file>", "a pattern that is always the same: each byte depends on its place, so a missing, repeated, misplaced or changed part is seen", "generate 100MiB to /big.bin"),
+            ("generate <size> random [seed <number>] to <file>", "bytes that do not compress; the same seed gives the same file on every machine, and without one it says which it picked", "generate 10MiB random seed 42 to test.bin"),
+            ("generate <size> zero to <file>", "zeros, every one really written", "generate 1GiB zero to zero.bin"),
+            ("generate ... overwrite", "replace a file that is there; without it that is refused. The disk needs room for both", "generate 1024 to test.bin overwrite"),
+            ("<size>", "a number is bytes. KiB, MiB, GiB, TiB are 1024 times each; KB, MB, GB, TB are 1000", ""),
+            ("generate check <file> [seed <number>]", "read it back: good, or where the first wrong byte is (a producer - pipe it)", "generate check /big.bin"),
+            ("a file cut short", "is good as far as it goes: compare the size it shows with the one you asked for", ""),
+            ("while it runs", "a bar with the speed and the time left; [q] quits, and the unfinished file is deleted", ""),
         ], false),
         "download" => help_block(ctx, "download", "a file from a web server, saved here", &[
             ("download <link>", "saved in this folder, named from the link's last part; https:// is checked, http:// is taken and said to be unchecked", "download https://example.com/file.zip"),
@@ -6958,6 +6977,10 @@ fn sub_help(ctx: &ShellCtx, util: &str, sub: &str) -> bool {
         ], false),
         ("background", "churn") => help_block(ctx, "background churn", "write traffic, detached", &[
             ("background churn <seconds>", "sustained write traffic, detached - the prompt stays yours", "background churn 300"),
+        ], false),
+        ("generate", "check") => help_block(ctx, "generate check", "does a file still hold what `generate` wrote?", &[
+            ("generate check <file>", "the pattern, or zeros: it sees which", "generate check /big.bin"),
+            ("generate check <file> seed <number>", "a random one, by the seed it was made with", "generate check test.bin seed 42"),
         ], false),
         ("serve", "secure") => help_block(ctx, "serve secure", "the same, encrypted", &[
             ("serve secure <file or folder> [for <time>] [port <number>]", "over TLS 1.3, on port 8443; it says how to fetch it from GodspeedOS, a browser and a terminal", "serve secure photos for 2h"),
@@ -7554,6 +7577,8 @@ static HELP: &[HelpRow] = &[
     Row("edit <path>", "full-screen text editor (^S save, ^Q quit)"),
     Row("mkdir <path>[,path,...] [parents]", "create a directory or a comma-list"),
     Row("copy <src> <dst> [recursive]", "copy a file or subtree"),
+    Row("generate <size> to <file>", "a file of any size, full of known bytes"),
+    Row("generate check <file>", "does it still hold them? (a producer - pipe it)"),
     Row("background copy <src> <dst>", "start a long copy detached; the prompt comes straight back"),
     Row("background delete <path> recursive", "remove a whole subtree detached"),
     Row("background drives check", "check the volume detached; foreground replays the verdict"),
@@ -16282,7 +16307,7 @@ fn build_observe_table(ctx: &ShellCtx, arg: &str) -> Option<Table> {
 /// (search hits), `observe now`, `uptime`, `jobs` and the record views of `events` and `trace` are
 /// built in the shell, so no wire codec is needed - they pass by value like `status`.
 fn is_record_producer(name: &str) -> bool {
-    matches!(name, "status" | "dir" | "caps" | "drives" | "find" | "observe" | "uptime" | "events" | "trace" | "jobs" | "ask" | "godspeed")
+    matches!(name, "status" | "dir" | "caps" | "drives" | "find" | "observe" | "uptime" | "events" | "trace" | "jobs" | "ask" | "godspeed" | "generate")
 }
 
 /// `dir` as a record producer: directory entries as a table (`name` / `type` / `size`). Mirrors
@@ -16562,6 +16587,7 @@ fn pipe_table(ctx: &ShellCtx, cwd: &Cwd, c0: &str, arg: &str, net_list_records: 
         "about" if arg.trim() == "machine" => build_machine_table(ctx, &mut false),
         "about"   => table_of(|| build_sbom_table()),
         "jobs"    => table_of(|| build_jobs_table(ctx)),
+        "generate" => generate::table(ctx, cwd, arg),
         // `ask "<q>" | where label=verdict`: the answer's lines as records; `evidence` is a way of
         // SHOWING an answer, so in a pipe it is the same table.
         "ask"     => {
@@ -16685,7 +16711,7 @@ fn pipe_produce(ctx: &ShellCtx, cwd: &Cwd, stage: &str, s: &mut Stream) -> Resul
         let arg = split_first(stage).1;
         // An ACTION refuses here too: `godspeed install ... | count` would otherwise run it while looking like
         // a report, which is the one thing a refusal exists to prevent.
-        if c0 == "godspeed" || c0 == "drives" {
+        if c0 == "godspeed" || c0 == "drives" || c0 == "generate" {
             if let Some(why) = producer_refusal(c0, arg) {
                 term::println(ctx, why);
                 return Err(ShellError::Unknown);
@@ -21741,6 +21767,8 @@ fn producer_refusal(cmd: &str, arg: &str) -> Option<&'static str> {
         "drives" if arg.trim().is_empty() => None,
         "drives" => Some("pipe: pipe a report: drives, drives check or drives scrub"),
         "churn" if arg.split_whitespace().next() == Some("verify") => None,
+        "generate" if arg.split_whitespace().next() == Some("check") => None,
+        "generate" => Some("pipe: only 'generate check <file>' is a report - making a file is an action and cannot start a pipe"),
         "session" if arg.trim().is_empty() => None,
         "session" => Some("pipe: 'session forget' and 'session clear' are actions - the listing is the report: session | match <name>"),
         "churn" => Some("pipe: only 'churn verify' is a report - 'churn <seconds>', 'tear' and 'reset' are actions and cannot start a pipe"),

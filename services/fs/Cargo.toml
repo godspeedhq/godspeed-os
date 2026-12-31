@@ -20,6 +20,9 @@ drop-request-test = []
 # where the wrong answer is "no such file" (backlog/155). A path beginning `/torn` loses one block of its commit's
 # checkpoint, as when the driver dies there: the journal then holds the only whole copy. TEST BUILDS ONLY.
 lost-lookup-test = []
+# Every file's space is marked outside its transaction, as only a large one's is, so that the power-cut sweep reaches that route
+# with small files (`osdev test fs-tear-large`). Test builds only.
+large-file-test = []
 # Hold the commit-to-checkpoint window OPEN for a few seconds, on demand, so an operator with a
 # power cable can aim at it. The journal's recovery path is the one thing three real power cuts on
 # a Dell Wyse never reached: that window is sub-millisecond, so a hand-timed cut samples a fraction

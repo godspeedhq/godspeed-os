@@ -14615,6 +14615,165 @@ pub fn run_replace(image_path: &Path, persist_path: &str, smp: u32) {
     if fail > 0 { std::process::exit(1); }
 }
 
+/// What `generate` writes, worked out here as well: the pattern, or a seed's bytes (`services/shell/src/pattern.rs`).
+pub fn generated(seed: Option<u64>, len: usize) -> Vec<u8> {
+    const STEP: u64 = 0x9E37_79B9_7F4A_7C15;
+    fn mix(mut x: u64) -> u64 {
+        x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        x ^ (x >> 31)
+    }
+    let mut from = match seed { None => u64::from_be_bytes(*b"GODSPEED"), Some(s) => mix(s.wrapping_add(STEP)) };
+    let mut out = Vec::with_capacity(len + 8);
+    while out.len() < len {
+        out.extend_from_slice(&mix(from).to_le_bytes());
+        from = from.wrapping_add(STEP);
+    }
+    out.truncate(len);
+    out
+}
+
+/// `generate` and `generate check` at the prompt, `fs` killed in the middle of one.
+pub fn run_generate(image_path: &Path, persist_path: &str, smp: u32) {
+    let image_str = image_path.to_string_lossy().replace('\\', "/");
+    let mut pass = 0usize; let mut fail = 0usize;
+    macro_rules! check { ($ok:expr, $label:expr) => {
+        if $ok { println!("generate: PASS - {}", $label); pass += 1; }
+        else { println!("generate: FAIL - {}", $label); fail += 1; }
+    }; }
+    let disk = std::fs::canonicalize(persist_path).unwrap_or_else(|_| std::path::PathBuf::from(persist_path));
+    let disk_str = disk.to_string_lossy().replace('\\', "/");
+    let (port, ctrl_port) = (pick_free_port(), pick_free_port());
+    let mut cmd = std::process::Command::new(crate::qemu::qemu_binary());
+    cmd.args([
+        "-drive",   &format!("format=raw,file={image_str},if=ide"),
+        "-device",  "ich9-ahci,id=ahci",
+        "-drive",   &format!("id=data,format=raw,file={disk_str},if=none"),
+        "-device",  "ide-hd,drive=data,bus=ahci.0",
+        "-cpu",     "qemu64,+rdrand",
+        "-smp",     &smp.to_string(), "-m", "512M",
+        "-serial",  &format!("tcp::{port},server"),
+        "-serial",  &format!("tcp::{ctrl_port},server,nowait"),
+        "-display", "none", "-no-reboot", "-no-shutdown",
+    ]);
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => { eprintln!("generate: QEMU launch failed: {e}"); std::process::exit(1); }
+    };
+    let Some(stream) = retry_tcp_connect(port, Duration::from_secs(15)) else {
+        child.kill().ok(); eprintln!("generate: no shell serial"); std::process::exit(1);
+    };
+    let mut read_half = stream.try_clone().expect("clone");
+    let mut write_half = stream;
+    let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    {
+        let buf2 = Arc::clone(&buf);
+        thread::spawn(move || {
+            let mut tmp = [0u8; 4096];
+            loop { match read_half.read(&mut tmp) { Ok(0) | Err(_) => break, Ok(n) => buf2.lock().unwrap().extend_from_slice(&tmp[..n]) } }
+        });
+    }
+    let mut cursor = 0usize;
+    if collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(60)).is_none() {
+        child.kill().ok(); eprintln!("generate: never reached a prompt"); std::process::exit(1);
+    }
+    macro_rules! run { ($c:expr, $secs:expr) => {{
+        send(&mut write_half, format!("{}\r", $c).as_bytes());
+        // The console may break a line anywhere, so a test reads words.
+        let r = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs($secs)).unwrap_or_default();
+        r.split_whitespace().collect::<Vec<_>>().join(" ")
+    }}; }
+
+    // SIZES, on both sides of a block (508) and of a piece (3556), and each read back.
+    for (words, bytes) in [("0", 0u64), ("1", 1), ("507", 507), ("508", 508), ("509", 509), ("3555", 3555), ("3556", 3556), ("3557", 3557),
+                           ("1024", 1024), ("10KB", 10_000), ("10KiB", 10_240), ("1MB", 1_000_000), ("1MiB", 1_048_576)] {
+        let r = run!(format!("generate {words} to /s-{words}.bin"), 60);
+        check!(r.contains(&format!("({bytes} bytes), all written")) && r.contains("contents pattern"), format!("`generate {words}` writes {bytes} bytes"));
+        let r = run!(format!("generate check /s-{words}.bin"), 60);
+        check!(r.contains("good") && r.contains(&format!("({bytes} bytes)")), "and they are good");
+    }
+
+    // MADE BY ANOTHER PROGRAM, here on the host: the bytes are the same ones.
+    check!(run!("generate check /host-good.bin", 30).contains("good /host-good.bin"), "a pattern made on the host is good");
+    check!(run!("generate check /host-seed.bin seed 42", 30).contains("random seed 42, every byte"), "so is a random file, with its seed");
+    check!(run!("generate check /host-seed.bin seed 43", 30).contains("unknown /host-seed.bin"), "and not with another seed");
+    check!(run!("generate check /host-seed.bin", 30).contains("needs the seed"), "without its seed it says one is needed");
+    check!(run!("generate check /host-bad.bin", 30).contains("first wrong byte at 70001 of 100000"), "one changed bit is found where it is");
+    check!(run!("generate check /host-swap.bin", 30).contains("first wrong byte at 5080 of 100000"), "two blocks in each other's place are found");
+    check!(run!("generate check /host-text.txt", 30).contains("unknown"), "a file that is not one of these is said to be unknown");
+    let r = run!("generate check /host-bad.bin | to json", 30);
+    check!(r.contains("\"result\":") && r.contains("damaged") && r.contains("70001"), "piped, the answer is a record");
+    check!(run!("generate 5 to /p.bin | count", 30).contains("is an action"), "and making a file cannot start a pipe");
+
+    // CONTENTS.
+    check!(run!("generate 20000 random seed 7 to /r1.bin", 30).contains("random seed 7"), "random with a seed");
+    check!(run!("generate check /r1.bin seed 7", 30).contains("good"), "is good with that seed");
+    let r = run!("generate 20000 random to /r2.bin", 30);
+    let picked = r.split("random seed ").nth(1).and_then(|s| s.split(' ').next()).unwrap_or("none").to_string();
+    check!(picked.parse::<u64>().is_ok() && run!(format!("generate check /r2.bin seed {picked}"), 30).contains("good"), "random without one says which it picked, and that one is right");
+    check!(run!("generate 20000 zero to /z.bin", 30).contains("contents zeros") && run!("generate check /z.bin", 30).contains("zeros, every byte"), "zeros, and the check sees that they are");
+
+    // REFUSED, and nothing touched.
+    for (line, why) in [
+        ("generate", "usage: generate"), ("generate 5 /n.bin", "usage: generate"), ("generate 10M to /n.bin", "a size is a whole number"),
+        ("generate 1.5MiB to /n.bin", "a size is a whole number"), ("generate 99999999TiB to /n.bin", "larger than any file"),
+        ("generate 5 random seed x to /n.bin", "a seed is a whole number"), ("generate 5 to /", "is a folder"),
+        ("generate 5 to /s-1.bin", "already exists"), ("generate check /n.bin", "is not here"), ("generate 5 to /nowhere/n.bin", "no such folder"),
+        ("generate 1GiB to /n.bin", "no space"), ("generate 18446744073709551615 to /n.bin", "no space"),
+    ] {
+        check!(run!(line, 60).contains(why), format!("`{line}` says `{why}`"));
+    }
+    check!(run!("generate check /s-1.bin", 30).contains("(1 bytes)"), "the file that was there is as it was");
+    check!(!run!("dir /", 30).contains(" n.bin"), "and none of them left a file");
+    check!(run!("generate 2000 to /s-1.bin overwrite", 30).contains("all written") && run!("generate check /s-1.bin", 30).contains("(2000 bytes)"), "`overwrite` replaces it");
+    check!(run!("cd /users/default", 10).contains("/users/default") && run!("generate 600 to here.bin", 30).contains("/users/default/here.bin"), "a name is in the folder one is in");
+    check!(run!("cd /", 10).contains('/'), "back");
+
+    // STOPPED.
+    send(&mut write_half, b"generate 60MiB to /q.bin\r");
+    let drew = collect_until(&buf, &mut cursor, b"[q] quit", Duration::from_secs(30)).is_some();
+    send(&mut write_half, b"q");
+    let r = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(30)).unwrap_or_default();
+    check!(drew && r.contains("stopped") && r.contains("the unfinished file was deleted"), "q stops it, and the unfinished file is deleted");
+    check!(!run!("dir /", 30).contains(" q.bin"), "which is so");
+
+    // `fs` KILLED IN THE MIDDLE: begun again, and whole at the end.
+    send(&mut write_half, b"generate 40MiB to /k.bin\r");
+    let drew = collect_until(&buf, &mut cursor, b"[q] quit", Duration::from_secs(30)).is_some();
+    if let Some(mut ctrl) = retry_tcp_connect(ctrl_port, Duration::from_secs(10)) {
+        thread::sleep(Duration::from_millis(100));
+        send(&mut ctrl, b"\nKILL fs\n");
+        let r = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(150)).unwrap_or_default();
+        check!(drew && r.contains("fs restarted"), "fs was killed while it wrote");
+        check!(r.contains("writing it again from the beginning") && r.contains("all written"), "it says so, writes it again and finishes");
+        check!(run!("generate check /k.bin", 120).contains("good /k.bin 40.0 MiB"), "and every byte is there");
+    } else { check!(false, "the control port answers"); }
+    // LARGER THAN ONE TRANSACTION'S SPACE MAP (backlog/226): made, replaced and deleted, and the space comes back.
+    macro_rules! sound { ($label:expr) => {{
+        let r = run!("drives check", 170);
+        check!(r.contains("filesystem is consistent") && r.contains("already agreed"), $label);
+        r.split(" free (").next().and_then(|s| s.rsplit(' ').next()).and_then(|n| n.parse::<u64>().ok()).unwrap_or(0)
+    }}; }
+    let free = sound!("the volume is sound after all of it");
+    check!(run!("generate 200MiB to /big.dat", 170).contains("(209715200 bytes), all written"), "a file of 200 MiB is made");
+    check!(run!("generate check /big.dat", 170).contains("good /big.dat 200.0 MiB"), "and is good");
+    let with = sound!("and the volume is sound with it");
+    check!(free > with && free - with == 209_715_200u64.div_ceil(508), format!("it took the blocks it needs ({free} free before, {with} after)"));
+    check!(run!("generate 150MiB zero to /big.dat overwrite", 170).contains("all written") && run!("generate check /big.dat", 170).contains("good /big.dat 150.0 MiB"), "one of 150 MiB replaces it");
+    check!(run!("generate check /k.bin", 120).contains("good /k.bin 40.0 MiB"), "and the file beside it is untouched");
+    let _ = run!("delete /big.dat", 60);
+    check!(sound!("the volume is sound once it is deleted") == free, "and every block came back");
+
+    let log = String::from_utf8_lossy(&buf.lock().unwrap()).into_owned();
+    check!(!log.contains("KERNEL PANIC") && !log.contains("shell' faulted"), "nothing crashed");
+    child.kill().ok();
+    let _ = child.wait();
+    let _ = std::fs::write("build/tests/generate_serial.log", &log);
+    println!("generate: {pass} passed, {fail} failed (serial: build/tests/generate_serial.log)");
+    if fail > 0 { std::process::exit(1); }
+}
+
 /// `osdev test serve` (backlog/218): what is served is fetched by this host through a forwarded port, and read by nothing but
 /// `GET` and `HEAD`; it goes to the background and comes back; it ends on `q`, on `jobs quit` and when its time is up.
 pub fn run_serve(image_path: &Path, persist_path: &str, big: &[u8], smp: u32) {

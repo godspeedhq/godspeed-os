@@ -591,8 +591,8 @@ checkpoint ordering the protocol needs holds without any extra barrier op.
 block moves. The ordering rests on those explicit barriers, not on a flush per sector. `CLAUDE.md`
 §6.1, the 2026-07-25 amendment as amended.)*
 
-**Bounds (§26.6).** A transaction stages at most `TXN_CAP` (56) blocks - comfortably more
-than any single op needs; an op that would exceed it fails loudly rather than committing
+**Bounds (§26.6).** A transaction stages at most `TXN_CAP` (56) blocks - more than any op
+needs but the space map of a large file, which is marked outside it (6.12, "A large file's space"); an op that would exceed it fails loudly rather than committing
 partially. `delete` of a whole subtree (`delete_tree`) is the one unbounded case: it commits
 the **unlink as one atomic transaction** (after which the subtree is unreachable), then
 reclaims the subtree's blocks in **bounded per-extent transactions** - a crash mid-reclaim
@@ -795,12 +795,24 @@ second representation, chosen so the existing fast path is **byte-for-byte uncha
   **CRC32 @508** over `[0..508)` - verified on every read, loud refusal on mismatch (§3.12),
   exactly like a data or directory block. The *n*-th data block is found by walking the runs.
 
-**Allocation (`alloc_file`).** Try one contiguous run (fast path). On failure, `alloc_extents`
-grabs free runs greedily (`find_free_run` scans the bitmap; `take = len.min(need)`) until the
-request is satisfied - bounded to `EXT_MAX` runs, beyond which the write is refused loudly
-(§26.6) - then one more block holds the CRC'd extent block. A file fragmented into more than 31
-pieces is rejected, not silently mishandled. **Freeing (`free_file`)** mirrors it: a contiguous
-file frees its one run; a fragmented file frees each listed run, then the extent block.
+**Allocation (`alloc_file`).** `plan_file` first says where the file would go and marks nothing: one contiguous run
+(fast path), or else free runs taken greedily (`find_free_run`; `take = len.min(need)`), at most `EXT_MAX`, beyond which
+the write is refused loudly (§26.6), and one more block for the CRC'd extent block. So "no space" is known before
+anything has changed. **Freeing (`free_file`)** mirrors it: a contiguous file frees its one run; a fragmented file frees
+each listed run, then the extent block.
+
+**A large file's space is marked outside the transaction (2026-12-30, `backlog/226`).** A transaction stages `TXN_CAP`
+(56) blocks and one block of the bitmap stands for 4,096, so while the bitmap was always staged no file could be larger
+than about 116 MB. Now a file whose space touches more than `MAP_STAGED_MAX` (16) bitmap blocks, about 32 MB, has it
+marked straight on the disk (`mark_direct`), and the order keeps it safe:
+
+- **Made:** the space is marked used, then the transaction that names the file commits. `commit_txn` makes everything
+  before its record durable first, so a file is never named while its space can still read as free.
+- **Deleted or replaced:** the transaction that takes the name away commits, then the space is marked free.
+- **A cut in between** leaves blocks marked used that belong to nothing. `drives check` gives them back. As with the
+  journal, this holds on a disk that can be ordered (§6.8).
+
+A smaller file is made, replaced and deleted in one transaction, as before.
 
 **Where it plugs in.** The extent block is *metadata*, so it is staged in the crash-consistency
 transaction (`ext_write` via `tb_write`) and commits atomically with the record and bitmap - a

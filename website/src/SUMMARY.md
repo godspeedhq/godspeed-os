@@ -45,6 +45,7 @@
   - [`write`](utilities/write.md)
   - [`mkdir`](utilities/mkdir.md)
   - [`copy`](utilities/copy.md)
+  - [`generate`](utilities/generate.md)
   - [`move`](utilities/move.md)
   - [`rename`](utilities/rename.md)
   - [`delete`](utilities/delete.md)

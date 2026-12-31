@@ -191,6 +191,10 @@ const NAME_MAX: usize = 38; // entry: type u8 @0, name_len u8 @1, name[38] @2, s
 const JOURNAL_BLOCKS: u64 = 64; // 64 × 512 B = 32 KiB
 // One commit/header block + up to TXN_CAP data blocks must fit the journal region.
 const TXN_CAP: usize = 56; // max structural blocks one transaction may stage
+/// A file whose space is marked in more blocks of the free-space map than this has it marked outside the transaction that
+/// names it (`mark_direct`): about 32 MB of a file. Two such files and a folder that grows fit in one transaction, so a
+/// smaller file is still made, replaced or deleted in one.
+const MAP_STAGED_MAX: u64 = if cfg!(feature = "large-file-test") { 0 } else { 16 };
 const JOURNAL_MAGIC: u32 = 0x474A_3034; // "GJ04" - marks a committed transaction
 // Commit record: magic @0, n @4, n home LBAs (u64) @8, payload CRC (u32) @8+n*8, and the record's
 // own CRC32 over [0..12+n*8) at @508 (`commit_txn`, `recover`).
@@ -2853,17 +2857,24 @@ impl Fs {
 
     /// Commit on `Ok`, drop on `Err`. The single wrapper around a transactional operation.
     fn end_txn(&mut self, ctx: &ServiceContext, res: Result<(), &'static str>) -> Result<(), &'static str> {
-        match res {
+        let r = match res {
             Ok(()) => self.commit_txn(ctx),
             Err(e) => { self.abort_txn(); Err(e) }
-        }
+        };
+        // The superblock that was staged did not get there, so the next one is written whether or not it looks the same.
+        if r.is_err() { self.sb_persisted = None; }
+        r
     }
 
     /// Free an extent as its own small transaction (used by recursive delete, where the subtree
     /// is already unlinked so each batch is independently consistent).
     fn free_run_txn(&mut self, ctx: &ServiceContext, first: u64, count: u64) -> Result<(), &'static str> {
         self.begin_txn();
-        let r = self.free_run(ctx, first, count);
+        let r = if Self::is_large(&[(first, count)]) {
+            self.mark_direct(ctx, first, count, false).and_then(|()| { self.free_blocks += count; self.persist_super(ctx) })
+        } else {
+            self.free_run(ctx, first, count)
+        };
         self.end_txn(ctx, r)
     }
 
@@ -3232,6 +3243,15 @@ fn replay_window(_ctx: &ServiceContext) {}
     // ── free bitmap (read on demand; the only global structure) ───────────────
     /// Allocate a contiguous run of `n` free blocks; mark them used; update the free count.
     fn alloc_run(&mut self, ctx: &ServiceContext, n: u64) -> Result<u64, &'static str> {
+        let start = self.find_run(ctx, n)?.ok_or("no space")?;
+        self.bm_set_range(ctx, start, n, true)?;
+        self.free_blocks = self.free_blocks.saturating_sub(n);
+        self.persist_super(ctx)?;
+        Ok(start)
+    }
+
+    /// Where `n` free blocks in a row begin, the first such place, or `None`. Marks nothing.
+    fn find_run(&self, ctx: &ServiceContext, n: u64) -> Result<Option<u64>, &'static str> {
         if n == 0 { return Err("zero alloc"); }
         let mut run_start: Option<u64> = None;
         let mut run_len: u64 = 0;
@@ -3261,18 +3281,14 @@ fn replay_window(_ctx: &ServiceContext) {}
                     if run_start.is_none() { run_start = Some(idx); run_len = 0; }
                     run_len += 1;
                     if run_len == n {
-                        let Some(start) = run_start else { continue };
-                        self.bm_set_range(ctx, start, n, true)?;
-                        self.free_blocks = self.free_blocks.saturating_sub(n);
-                        self.persist_super(ctx)?;
-                        return Ok(start);
+                        return Ok(run_start);
                     }
                 }
                 within += 1;
             }
             b = base + BITS_PER_BMBLOCK;
         }
-        Err("no space")
+        Ok(None)
     }
 
     fn free_run(&mut self, ctx: &ServiceContext, first: u64, count: u64) -> Result<(), &'static str> {
@@ -3377,85 +3393,152 @@ fn replay_window(_ctx: &ServiceContext) {}
         start.map(|s| (s, len))
     }
 
-    /// Allocate `blocks` data blocks as up to `EXT_MAX` scattered runs (the fragmented path,
-    /// used only when no single contiguous run is free). Marks the bits used and decrements the
-    /// free count. Returns the number of runs filled into `out`. Loud failure if the disk lacks
-    /// the space or would need more than `EXT_MAX` runs (frees what it grabbed first).
-    fn alloc_extents(&mut self, ctx: &ServiceContext, blocks: u64, out: &mut [(u64, u64); EXT_MAX])
-        -> Result<usize, &'static str> {
-        let mut need = blocks;
-        let mut n = 0usize;
-        let mut from = self.data_start;
-        while need > 0 {
-            if n >= EXT_MAX {
-                for i in 0..n { let (s, l) = out[i]; let _ = self.bm_set_range(ctx, s, l, false); }
-                return Err("file too fragmented");
-            }
-            let (start, len) = match self.find_free_run(ctx, from) {
-                Some(r) => r,
-                None => {
-                    for i in 0..n { let (s, l) = out[i]; let _ = self.bm_set_range(ctx, s, l, false); }
-                    return Err("no space");
-                }
-            };
+    /// Where a file of `blocks` data blocks would go: one run where there is one, or else up to `EXT_MAX` scattered runs and
+    /// a block for the list of them. Marks nothing, so "no space" is known before anything has changed.
+    fn plan_file(&self, ctx: &ServiceContext, blocks: u64, out: &mut [(u64, u64); EXT_MAX])
+        -> Result<(usize, Option<u64>), &'static str> {
+        // More than the whole volume needs no look at the map, which on a large disk takes many seconds.
+        if blocks > self.total_blocks { return Err("no space"); }
+        if let Some(start) = self.find_run(ctx, blocks)? {
+            out[0] = (start, blocks);
+            return Ok((1, None));
+        }
+        let (mut need, mut n, mut from) = (blocks, 0usize, self.data_start);
+        loop {
+            let (start, len) = self.find_free_run(ctx, from).ok_or("no space")?;
+            if need == 0 { return Ok((n, Some(start))); }
+            if n == EXT_MAX { return Err("file too fragmented"); }
             let take = len.min(need);
-            self.bm_set_range(ctx, start, take, true)?;
             out[n] = (start, take);
             n += 1;
             need -= take;
-            from = start + len;
+            from = start + take;
+        }
+    }
+
+    /// Is this space marked outside the transaction (`MAP_STAGED_MAX`)?
+    fn is_large(runs: &[(u64, u64)]) -> bool {
+        runs.iter().map(|&(s, l)| if l == 0 { 0 } else { (s + l - 1) / BITS_PER_BMBLOCK - s / BITS_PER_BMBLOCK + 1 }).sum::<u64>() > MAP_STAGED_MAX
+    }
+
+    /// Mark a run of blocks used or free straight on the disk, not through the journal. A transaction holds `TXN_CAP` blocks,
+    /// which is the map of about 116 MB, so a file could not be larger than that (backlog/226).
+    ///
+    /// **When it is right:** only for space that no file names. Marked used BEFORE the transaction that names it commits:
+    /// `commit_txn` has the disk make everything before its record durable first, so a file is never named while its space can
+    /// still read as free. Marked free AFTER the transaction that took the name away. A cut in between leaves blocks that
+    /// are marked used and belong to nothing, which `drives check` gives back.
+    fn mark_direct(&self, ctx: &ServiceContext, first: u64, count: u64, used: bool) -> Result<(), &'static str> {
+        // A staged map block would be written over this one at the commit.
+        if self.txn_active && self.txn_n != 0 { return Err("the space map is already part of this change"); }
+        let end = first + count;
+        let mut b = first;
+        while b < end {
+            let at = b / BITS_PER_BMBLOCK;
+            let mut run = [[if used { 0xFF } else { 0 }; BLOCK]; WRITE_RUN_MAX];
+            let mut n = 0usize;
+            while n < WRITE_RUN_MAX && b < end {
+                let base = (at + n as u64) * BITS_PER_BMBLOCK;
+                let stop = end.min(base + BITS_PER_BMBLOCK);
+                // Other files have bits in the first and the last one. Those between are this file's whole.
+                if b != base || stop != base + BITS_PER_BMBLOCK {
+                    run[n] = self.tb_read(ctx, self.bitmap_start + at + n as u64).ok_or("bitmap read failed")?;
+                    for w in (b - base) as usize..(stop - base) as usize {
+                        if used { run[n][w / 8] |= 1 << (w % 8); } else { run[n][w / 8] &= !(1 << (w % 8)); }
+                    }
+                }
+                b = stop;
+                n += 1;
+            }
+            let t = self.blk_begin(ctx);
+            let ok = block_write_run(ctx, self.bitmap_start + at, &run[..n]);
+            self.blk_end(ctx, t);
+            if !ok { return Err("bitmap write failed"); }
+        }
+        Ok(())
+    }
+
+    /// Take the space for a file of `blocks` data blocks: one run (`ITYPE_FILE`, the fast path), or scattered runs and a
+    /// CRC'd block listing them (`ITYPE_FILE_FRAG`). Returns the record's fields `(itype, first_block, block_count)`.
+    ///
+    /// It must be the first thing its transaction changes. If the entry cannot be made afterwards, `undo_alloc` gives it back.
+    fn alloc_file(&mut self, ctx: &ServiceContext, blocks: u64) -> Result<(u8, u64, u64), &'static str> {
+        let mut runs = [(0u64, 0u64); EXT_MAX];
+        let (n, list) = self.plan_file(ctx, blocks, &mut runs)?;
+        let large = Self::is_large(&runs[..n]);
+        for i in 0..n {
+            let (s, l) = runs[i];
+            let r = if large { self.mark_direct(ctx, s, l, true) } else { self.bm_set_range(ctx, s, l, true) };
+            if let Err(why) = r {
+                if large {
+                    // Free again, this one too: it may be marked in part. What cannot be freed is said.
+                    for &(s, l) in &runs[..=i] { let r = self.mark_direct(ctx, s, l, false); self.say_leaked(ctx, r); }
+                }
+                return Err(why);
+            }
         }
         self.free_blocks = self.free_blocks.saturating_sub(blocks);
+        let Some(list) = list else {
+            self.persist_super(ctx)?;
+            return Ok((ITYPE_FILE, runs[0].0, blocks));
+        };
+        self.bm_set_range(ctx, list, 1, true)?;
+        self.free_blocks = self.free_blocks.saturating_sub(1);
+        if !self.ext_write(ctx, list, &runs, n) { return Err("extent block write failed"); }
+        // First fragmentation on this disk: record the EXTENTS incompat feature so a build that doesn't understand extent
+        // lists refuses rather than misreads (§6.15). Staged with the rest of the write; a no-op once set.
+        self.feat_incompat |= FEAT_INCOMPAT_EXTENTS;
         self.persist_super(ctx)?;
-        Ok(n)
+        Ok((ITYPE_FILE_FRAG, list, 1))
     }
 
-    /// Allocate space for a file of `blocks` data blocks, preferring one contiguous extent
-    /// (`ITYPE_FILE`, the fast path). If no contiguous run is free, fall back to a fragmented
-    /// file (`ITYPE_FILE_FRAG`): scattered data runs + a CRC'd extent block listing them.
-    /// Returns the record fields `(itype, first_block, block_count)`.
-    fn alloc_file(&mut self, ctx: &ServiceContext, blocks: u64) -> Result<(u8, u64, u64), &'static str> {
-        match self.alloc_run(ctx, blocks) {
-            Ok(first) => Ok((ITYPE_FILE, first, blocks)),
-            Err("no space") => {
-                let mut exts = [(0u64, 0u64); EXT_MAX];
-                let ne = self.alloc_extents(ctx, blocks, &mut exts)?;
-                // One more block for the extent block itself.
-                let ext_lba = match self.alloc_run(ctx, 1) {
-                    Ok(l) => l,
-                    Err(e) => {
-                        for i in 0..ne { let (s, l) = exts[i]; let _ = self.free_run(ctx, s, l); }
-                        return Err(e);
-                    }
-                };
-                if !self.ext_write(ctx, ext_lba, &exts, ne) {
-                    let _ = self.free_run(ctx, ext_lba, 1);
-                    for i in 0..ne { let (s, l) = exts[i]; let _ = self.free_run(ctx, s, l); }
-                    return Err("extent block write failed");
-                }
-                // First fragmentation on this disk: record the EXTENTS incompat feature so a build
-                // that doesn't understand extent lists refuses rather than misreads (§6.15). Staged
-                // in the same transaction as the rest of the write; a no-op once already set.
-                if self.feat_incompat & FEAT_INCOMPAT_EXTENTS == 0 {
-                    self.feat_incompat |= FEAT_INCOMPAT_EXTENTS;
-                    self.persist_super(ctx)?;
-                }
-                Ok((ITYPE_FILE_FRAG, ext_lba, 1))
-            }
-            Err(e) => Err(e),
-        }
+    /// The runs of a file's data.
+    fn runs_of(&self, ctx: &ServiceContext, e: &Entry) -> Result<([(u64, u64); EXT_MAX], usize), &'static str> {
+        if e.itype == ITYPE_FILE_FRAG { return self.ext_of(ctx, e).ok_or("extent block read failed"); }
+        let mut runs = [(0u64, 0u64); EXT_MAX];
+        runs[0] = (e.first_block, e.block_count);
+        Ok((runs, 1))
     }
 
-    /// Free a file's data blocks: a contiguous extent frees in one run; a fragmented file frees
-    /// each listed run, then the extent block itself. (Directories are freed via `free_run`.)
+    /// Give a file's space back within this transaction: its runs, and the block that lists them if they are scattered.
     fn free_file(&mut self, ctx: &ServiceContext, e: &Entry) -> Result<(), &'static str> {
-        match e.itype {
-            ITYPE_FILE_FRAG => {
-                let (exts, ne) = self.ext_of(ctx, e).ok_or("extent block read failed")?;
-                for i in 0..ne { let (s, l) = exts[i]; self.free_run(ctx, s, l)?; }
-                self.free_run(ctx, e.first_block, e.block_count) // the extent block (count = 1)
-            }
-            _ => self.free_run(ctx, e.first_block, e.block_count),
+        let (runs, n) = self.runs_of(ctx, e)?;
+        for &(s, l) in &runs[..n] { self.free_run(ctx, s, l)?; }
+        if e.itype == ITYPE_FILE_FRAG { self.free_run(ctx, e.first_block, e.block_count)?; }
+        Ok(())
+    }
+
+    /// The space of a file whose entry could not be made, back again. The change ends in a refusal whatever this does.
+    fn undo_alloc(&mut self, ctx: &ServiceContext, e: &Entry) {
+        let Ok((runs, n)) = self.runs_of(ctx, e) else { return };
+        if !Self::is_large(&runs[..n]) { let _ = self.free_file(ctx, e); return; }
+        // What was staged goes with the transaction. What was marked directly has to be marked back.
+        self.begin_txn();
+        self.sb_persisted = None;
+        for &(s, l) in &runs[..n] {
+            let r = self.mark_direct(ctx, s, l, false);
+            self.say_leaked(ctx, r);
+            self.free_blocks += l;
+        }
+        if e.itype == ITYPE_FILE_FRAG { self.free_blocks += 1; }
+    }
+
+    /// Give back the space of a file that this transaction takes the name of away, deleted or replaced. A large one is
+    /// freed after that has committed: its space must not be free while a file still names it.
+    fn retire_file(&mut self, ctx: &ServiceContext, e: &Entry) -> Result<(), &'static str> {
+        let (runs, n) = self.runs_of(ctx, e)?;
+        if !Self::is_large(&runs[..n]) { return self.free_file(ctx, e); }
+        self.commit_txn(ctx)?;
+        // The name is gone, so nothing after this is the change failing (backlog/fixed/80 V4).
+        for &(s, l) in &runs[..n] { let r = self.free_run_txn(ctx, s, l); self.say_leaked(ctx, r); }
+        if e.itype == ITYPE_FILE_FRAG { let r = self.free_run_txn(ctx, e.first_block, e.block_count); self.say_leaked(ctx, r); }
+        self.begin_txn();
+        Ok(())
+    }
+
+    fn say_leaked(&self, ctx: &ServiceContext, r: Result<(), &'static str>) {
+        if let Err(why) = r {
+            ctx.log_fmt(format_args!("fs: space that belongs to no file could not be freed ({}) - it stays counted as used until `drives check` gives it back", why));
         }
     }
 
@@ -3741,7 +3824,7 @@ fn replay_window(_ctx: &ServiceContext) {}
             Some(e) => {
                 let ne = Entry { itype, sealed: false, size: data.len() as u64, first_block: first, block_count: count, loc: e.loc };
                 self.persist_entry(ctx, &ne)?;
-                self.free_file(ctx, &e)?;
+                self.retire_file(ctx, &e)?;
             }
             // HAND THE EXTENT BACK IF THE ENTRY CANNOT BE MADE. `alloc_file` above has already
             // taken the blocks; if `dir_add` then fails - and on a full volume it fails inside
@@ -3767,7 +3850,7 @@ fn replay_window(_ctx: &ServiceContext) {}
                 Err(why) => {
                     let orphan = Entry { itype, sealed: false, size: data.len() as u64,
                                          first_block: first, block_count: count, loc: None };
-                    let _ = self.free_file(ctx, &orphan);
+                    self.undo_alloc(ctx, &orphan);
                     return Err(why);
                 }
             },
@@ -3837,14 +3920,18 @@ fn replay_window(_ctx: &ServiceContext) {}
             // that consult that record.
             if e.sealed { return Err("file is sealed - its content cannot be changed"); }
         }
-        let blocks = ((total + DATA_PAYLOAD as u64 - 1) / DATA_PAYLOAD as u64).max(1);
+        // Not `(total + 507) / 508`: near 2^64 that wraps to one block, for a file that says it is enormous.
+        let blocks = total.div_ceil(DATA_PAYLOAD as u64).max(1);
         let (itype, first, count) = self.alloc_file(ctx, blocks)?;
+        // An empty file has a block too, and nobody will write it: without this `drives check` reads whatever was there
+        // before and calls the file damaged.
+        if total == 0 && !data_write(ctx, first, &[]) { return Err("block write failed"); }
         match existing {
             Some(e) => {
                 // `sealed: false` is correct ONLY because the guard above proved it was not sealed.
                 let ne = Entry { itype, sealed: false, size: total, first_block: first, block_count: count, loc: e.loc };
-                self.persist_entry(ctx, &ne)?;
-                self.free_file(ctx, &e)
+                if let Err(why) = self.persist_entry(ctx, &ne) { self.undo_alloc(ctx, &ne); return Err(why); }
+                self.retire_file(ctx, &e)
             }
             None => {
                 // HAND THE EXTENT BACK IF THE ENTRY CANNOT BE MADE.
@@ -3877,7 +3964,7 @@ fn replay_window(_ctx: &ServiceContext) {}
                         // failed rollback must not mask the failure that caused it (26.7).
                         let orphan = Entry { itype, sealed: false, size: total,
                                              first_block: first, block_count: count, loc: None };
-                        let _ = self.free_file(ctx, &orphan);
+                        self.undo_alloc(ctx, &orphan);
                         Err(why)
                     }
                 }
@@ -4429,7 +4516,7 @@ fn replay_window(_ctx: &ServiceContext) {}
         let (parent, name) = self.walk_parent(ctx, path)?.ok_or("not found")?;
         self.dir_remove(ctx, &parent, name)?;
         self.revoke_open_by_path(ctx, path); // invalidate any open file caps to the deleted file
-        self.free_file(ctx, &e)
+        self.retire_file(ctx, &e)
     }
 
     /// `delete … recursive`: remove a file or a WHOLE subtree. Unlinks the entry from its

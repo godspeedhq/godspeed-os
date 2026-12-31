@@ -45,6 +45,7 @@ fails.
 | [`write`](utilities/write.md) | create, overwrite, append, or prepend a file |
 | [`mkdir`](utilities/mkdir.md) | create a directory |
 | [`copy`](utilities/copy.md) | copy a file or a whole subtree |
+| [`generate`](utilities/generate.md) | a file of any size, full of known bytes, and whether it still holds them |
 | [`move`](utilities/move.md) | relocate a file |
 | [`rename`](utilities/rename.md) | rename a file or directory in place |
 | [`delete`](utilities/delete.md) | remove a file, directory, or whole subtree |

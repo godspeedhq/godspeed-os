@@ -1693,7 +1693,8 @@ fn cmd_test(suite: &str) {
         "fs-compat"    => run_fs_compat_test(),
         "file-cap"     => run_fs_filecap_test(),
         "fs-ioretry"   => run_fs_ioretry_test(),
-        "fs-tear"      => run_fs_tear_test(),
+        "fs-tear"      => run_fs_tear_test(""),
+        "fs-tear-large" => run_fs_tear_test(",large-file-test"),
         "fs-full"      => run_fs_full_test(),
         "fs-window"    => run_fs_window_test(),
         "fs-churn"     => run_fs_churn_test(),
@@ -1719,6 +1720,7 @@ fn cmd_test(suite: &str) {
         "net-speed"      => run_net_speed_test(),
         "upload"         => run_upload_test(),
         "serve"          => run_serve_test(),
+        "generate"       => run_generate_test(),
         "self-hosted-registry" => run_self_hosted_registry_test(),
         "fs-metafull"    => run_fs_metafull_test(),
         "fs-unplug"      => run_python_suite("fs: pull the DISK out mid-write (§3.7)", "fs_unplug.py"),
@@ -3447,6 +3449,8 @@ fn run_fs_all_tests() {
         // checks truthfully do not. One boot.
         "fs-tear-detect",
         "fs-tear",
+        // The same sweep, with every file's space marked the way a large one's is (backlog/226).
+        "fs-tear-large",
         "fs-full",
         // The two power-cut suites. `fs-window` aims at ONE known window and proves recovery runs;
         // `fs-churn` cuts at a moment nobody chose and checks the permitted-outcome table holds
@@ -3834,8 +3838,8 @@ fn run_fs_full_test() {
     crate::shell_test::run_fs_full(&image_path, persist, 4);
 }
 
-fn run_fs_tear_test() {
-    println!("\n=== fs: TORN WRITES - every prefix of one operation's writes, booted (carnage 3.1) ===");
+fn run_fs_tear_test(also: &str) {
+    println!("\n=== fs: TORN WRITES - every prefix of one operation's writes, booted (carnage 3.1){} ===", also.replace(',', ", "));
     // TWO IMAGES, and the reason is that one of them was corrupting its own measurement.
     //
     // `write-tap` logs every sector written - eight lines of serial per sector - which is exactly
@@ -3854,12 +3858,12 @@ fn run_fs_tear_test() {
     let limine_dir = std::path::Path::new("tools/limine");
     let _ = std::fs::create_dir_all("build/tests");
 
-    build_blockdev_fs("selftest", "write-tap");
+    build_blockdev_fs(&format!("selftest{also}"), "write-tap");
     if !kernel_elf.exists() { eprintln!("kernel ELF not found"); std::process::exit(1); }
     let tapped = disk_image::create_at(kernel_elf, limine_dir, std::path::Path::new("build/os-tapped.img"));
     disk_image::install_bootloader(limine_dir, &tapped);
 
-    build_blockdev_fs("selftest", "");
+    build_blockdev_fs(&format!("selftest{also}"), "");
     let image_path = disk_image::create(kernel_elf, limine_dir);
     disk_image::install_bootloader(limine_dir, &image_path);
 
@@ -4343,6 +4347,35 @@ fn run_upload_test() {
     gsfs_layout(persist);
     std::fs::write("build/tests/upload_expected.bin", &up).expect("write the expected file");
     crate::shell_test::run_upload(&image_path, persist, "build/tests/upload_expected.bin", 2);
+}
+
+/// `osdev test generate` (`utilities/72_generate.md`): files made and checked, some of them made here. Offline.
+fn run_generate_test() {
+    println!("\n=== generate: files of a known size and known bytes ===");
+    cmd_build_bare_metal();
+    let kernel_elf = std::path::Path::new("target/x86_64-unknown-none/release/kernel");
+    if !kernel_elf.exists() { eprintln!("kernel ELF not found"); std::process::exit(1); }
+    let limine_dir = std::path::Path::new("tools/limine");
+    let image_path = disk_image::create(kernel_elf, limine_dir);
+    disk_image::install_bootloader(limine_dir, &image_path);
+    let _ = std::fs::create_dir_all("build/tests");
+    let persist = "build/tests/persist_generate.img";
+    std::fs::write(persist, vec![0u8; 512 * 1024 * 1024]).expect("create disk");
+    format_superblock(persist);
+    let pattern = crate::shell_test::generated(None, 100_000);
+    let mut bad = pattern.clone();
+    bad[70_001] ^= 1;
+    // A block in the place of its neighbour: every byte of it was once written, and it is still wrong.
+    let mut swapped = pattern.clone();
+    let (a, b) = swapped[5080..6096].split_at_mut(508);
+    a.swap_with_slice(b);
+    gsfs_add_file(persist, "host-good.bin", &pattern);
+    gsfs_add_file(persist, "host-bad.bin", &bad);
+    gsfs_add_file(persist, "host-swap.bin", &swapped);
+    gsfs_add_file(persist, "host-seed.bin", &crate::shell_test::generated(Some(42), 5_000));
+    gsfs_add_file(persist, "host-text.txt", b"not one of generate's files, and nothing like one\n");
+    gsfs_layout(persist);
+    crate::shell_test::run_generate(&image_path, persist, 2);
 }
 
 /// `osdev test serve` (backlog/218): `serve`, fetched from by this host. Offline.
