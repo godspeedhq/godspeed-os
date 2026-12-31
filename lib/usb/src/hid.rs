@@ -15,7 +15,7 @@
 
 #[cfg(not(test))]
 pub use gs::io::keys::{
-    CTRL_ALT_DEL_SIGNAL, MUTE_TOGGLE_SIGNAL, NOTICE_SIGNAL, VOLUME_DOWN_SIGNAL, VOLUME_UP_SIGNAL,
+    CTRL_ALT_DEL_SIGNAL, MUTE_TOGGLE_SIGNAL, NOTICE_SIGNAL, TEXT_LARGER_SIGNAL, TEXT_NORMAL_SIGNAL, TEXT_SMALLER_SIGNAL, VOLUME_DOWN_SIGNAL, VOLUME_UP_SIGNAL,
 };
 // Under test this file is compiled on its own (`scripts/host_test_check.py`), where the SDK cannot be linked;
 // it takes the signals from the SAME source file, so the values tested are the values shipped.
@@ -24,7 +24,7 @@ pub use gs::io::keys::{
 mod console_signal;
 #[cfg(test)]
 pub use console_signal::{
-    CTRL_ALT_DEL_SIGNAL, MUTE_TOGGLE_SIGNAL, NOTICE_SIGNAL, VOLUME_DOWN_SIGNAL, VOLUME_UP_SIGNAL,
+    CTRL_ALT_DEL_SIGNAL, MUTE_TOGGLE_SIGNAL, NOTICE_SIGNAL, TEXT_LARGER_SIGNAL, TEXT_NORMAL_SIGNAL, TEXT_SMALLER_SIGNAL, VOLUME_DOWN_SIGNAL, VOLUME_UP_SIGNAL,
 };
 
 /// Decode a HID boot-keyboard usage code to ASCII (US layout, common keys). `caps` is the host's
@@ -125,7 +125,7 @@ fn emit_key(k: u8, mods: u8, caps: bool, emit: &mut impl FnMut(u8)) -> bool {
     }
     // An audio shortcut is its signal, not the key under it: Ctrl+Alt+Up is not a cursor-up, and
     // Ctrl+Alt+M is not the Ctrl+M carriage return it would otherwise be. First, so nothing below sees it.
-    if let Some(sig) = audio_chord(k, mods) {
+    if let Some(sig) = audio_chord(k, mods).or_else(|| text_chord(k, mods)) {
         emit(sig);
         return true;
     }
@@ -289,6 +289,20 @@ pub fn audio_chord(key: u8, mods: u8) -> Option<u8> {
     }
 }
 
+/// The text-size shortcut a key press is: either Ctrl and no Alt, with + (and the = it shares a key with), - or 0, on the number pad too. `None` for
+/// every other key.
+pub fn text_chord(key: u8, mods: u8) -> Option<u8> {
+    if mods & 0x11 == 0 || mods & 0x44 != 0 {
+        return None;
+    }
+    match key {
+        0x2E | 0x57 => Some(TEXT_LARGER_SIGNAL),
+        0x2D | 0x56 => Some(TEXT_SMALLER_SIGNAL),
+        0x27 | 0x62 => Some(TEXT_NORMAL_SIGNAL),
+        _ => None,
+    }
+}
+
 /// True if a **keyboard** boot report is the Ctrl+Alt+Del chord: either Ctrl (left 0x01 / right
 /// 0x10) **and** either Alt (left 0x04 / right 0x40) held, with the Delete key down. This is the
 /// secure-attention combo - a driver checks it each poll for a keyboard device and, when true,
@@ -354,8 +368,9 @@ pub fn decode_keyboard(
                 // confirmation's answer (the Wyse `y/N` "multiple gsh>" bug).
                 // And Ctrl+Alt+M: held, it would flip the mute on and off for as long as it is down.
                 // Ctrl+Alt+Up and Down DO repeat - holding them is how the volume is swept.
+                // A size of text does not: there are four, and each writes the whole screen again.
                 if k != 0x29 && k != 0x28 && k != 0x58 && !(0x3A..=0x45).contains(&k)
-                    && audio_chord(k, mods) != Some(MUTE_TOGGLE_SIGNAL) {
+                    && audio_chord(k, mods) != Some(MUTE_TOGGLE_SIGNAL) && text_chord(k, mods).is_none() {
                     rep.arm(k, mods, *caps, now);
                 }
             } else if is_typable_code(k) {
@@ -571,6 +586,27 @@ mod tests {
         for s in [VOLUME_UP_SIGNAL, VOLUME_DOWN_SIGNAL, MUTE_TOGGLE_SIGNAL, CTRL_ALT_DEL_SIGNAL, NOTICE_SIGNAL] {
             assert!(s >= 0x80);
         }
+    }
+
+    #[test]
+    fn text_shortcuts_are_signals_and_do_not_repeat() {
+        for (key, sig) in [(0x2E, TEXT_LARGER_SIGNAL), (0x57, TEXT_LARGER_SIGNAL), (0x2D, TEXT_SMALLER_SIGNAL), (0x56, TEXT_SMALLER_SIGNAL),
+                           (0x27, TEXT_NORMAL_SIGNAL), (0x62, TEXT_NORMAL_SIGNAL)] {
+            // Either Ctrl, and with the Shift that a + needs.
+            for mods in [0x01, 0x10, 0x01 | 0x02, 0x10 | 0x20] {
+                let mut rep = KeyRepeat::new(10, 5);
+                assert_eq!(emit_mods(mods, key, &mut rep), [sig]);
+                let mut again = Vec::new();
+                rep.poll(100, |b| again.push(b));
+                assert!(again.is_empty());
+            }
+        }
+        // Without Ctrl they type, and with Alt as well they are not this.
+        let mut rep = KeyRepeat::new(0, 0);
+        assert_eq!(emit_mods(0x02, 0x2E, &mut rep), b"+");
+        assert_eq!(emit_mods(0, 0x2D, &mut rep), b"-");
+        assert_eq!(emit_mods(0, 0x27, &mut rep), b"0");
+        assert_eq!(text_chord(0x2E, 0x05), None);
     }
 
     #[test]

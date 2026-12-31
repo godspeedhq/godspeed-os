@@ -841,6 +841,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // /users/default/history (bounded, best-effort) and merges it behind the session; startup touches fs zero times.
     // See `History::load` + the up-arrow arm in `handle_csi`. nav starts at 0 (empty ring = live line).
     let mut nav = hist.len();
+    // The machine's own screen, so not a login's from another one.
+    if ctx.remote.is_none() { text_restore(ctx); }
     // The last line above the prompt is an audio shortcut's notice, so the next one overwrites it.
     let mut notice_above = false;
     // The previous command's result (the Ok/Err model), reported by `result`. Threaded as
@@ -952,7 +954,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         // shortcut writes a fresh notice rather than overwriting what is no longer the line above.
         let had_notice = notice_above;
         if !matches!(b, gs::io::keys::VOLUME_UP_SIGNAL | gs::io::keys::VOLUME_DOWN_SIGNAL
-            | gs::io::keys::MUTE_TOGGLE_SIGNAL | gs::io::keys::BRIGHTNESS_SIGNAL) {
+            | gs::io::keys::MUTE_TOGGLE_SIGNAL | gs::io::keys::BRIGHTNESS_SIGNAL | gs::io::keys::TEXT_SIZE_SIGNAL
+            | gs::io::keys::TEXT_LARGER_SIGNAL | gs::io::keys::TEXT_SMALLER_SIGNAL | gs::io::keys::TEXT_NORMAL_SIGNAL) {
             notice_above = false;
         }
 
@@ -974,9 +977,19 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             // a press while that notice is still the line above overwrites it, so holding the keys gives
             // one line that counts rather than twenty.
             // A laptop's brightness keys are the same but for who acts: the firmware already has, so the shell only asks how bright it is.
+            // The size of the text too (Ctrl with +, - or 0, and a laptop's Fn+Space): the `console` service writes the screen again at the new size, what
+            // is being typed and the last notice included, and the notice is then written over at that size.
             gs::io::keys::VOLUME_UP_SIGNAL | gs::io::keys::VOLUME_DOWN_SIGNAL
-                | gs::io::keys::MUTE_TOGGLE_SIGNAL | gs::io::keys::BRIGHTNESS_SIGNAL => {
-                let notice = if b == gs::io::keys::BRIGHTNESS_SIGNAL { brightness_notice(&ctx) } else { audio_shortcut(&ctx, b) };
+                | gs::io::keys::MUTE_TOGGLE_SIGNAL | gs::io::keys::BRIGHTNESS_SIGNAL | gs::io::keys::TEXT_SIZE_SIGNAL
+                | gs::io::keys::TEXT_LARGER_SIGNAL | gs::io::keys::TEXT_SMALLER_SIGNAL | gs::io::keys::TEXT_NORMAL_SIGNAL => {
+                let notice = match b {
+                    gs::io::keys::BRIGHTNESS_SIGNAL => brightness_notice(&ctx),
+                    gs::io::keys::TEXT_NORMAL_SIGNAL => text_notice(&ctx, 0),
+                    gs::io::keys::TEXT_LARGER_SIGNAL => text_notice(&ctx, 1),
+                    gs::io::keys::TEXT_SIZE_SIGNAL => text_notice(&ctx, 2),
+                    gs::io::keys::TEXT_SMALLER_SIGNAL => text_notice(&ctx, 3),
+                    _ => audio_shortcut(&ctx, b),
+                };
                 if notice_above {
                     term::print(ctx, "\r\x1b[2K\x1b[A\x1b[2K");
                 } else {
@@ -995,19 +1008,6 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 let _ = hardware_status(&ctx, &mut Out::Console);
                 ctx.end_command();
                 line.reprint(&ctx);
-            }
-            // A laptop's key for larger text (Fn+Space). The `console` service writes the screen again at the other size, what is being typed
-            // included, so there is nothing to draw here.
-            gs::io::keys::TEXT_SIZE_SIGNAL => {
-                const TEXT_OTHER_SIZE: [u8; 2] = [4, 2]; // `REQ_TEXT` in `services/console`
-                ctx.begin_command();
-                let done = gs::call::request_watched(ctx, "console", &Message::from_bytes(&TEXT_OTHER_SIZE), 2, ctx);
-                ctx.end_command();
-                if done.is_err() {
-                    term::print(ctx, "\r\n");
-                    term::println(ctx, "the size of the text was not changed: the screen's service did not answer");
-                    line.reprint(&ctx);
-                }
             }
             // A USB host printed a device notice over the prompt (`USB: WiFi dongle connected (xhci)`): end its
             // line and draw the prompt again under it, with what was being typed. The hosts sent an Enter for
@@ -8918,6 +8918,42 @@ fn brightness_of(ctx: &ShellCtx, who: &str) -> Option<HwText<32>> {
     let facts = Facts::read(hw_ask(ctx, who, QUESTION)?.payload_bytes()).ok()?;
     let value = facts.each().find(|(_, name, _)| *name == "screen brightness").map(|(_, _, value)| HwText::of(format_args!("{}", value)));
     value
+}
+
+/// The size of the text that was chosen last, given back to the screen when this shell starts: after the prompt is up, which waits for no disk, and with
+/// a bound on how long a slow one can hold the first key. None kept, or no disk to keep it on, leaves the size that a screen begins with.
+#[inline(never)]
+fn text_restore(ctx: &ShellCtx) {
+    let mut b = [0u8; 4];
+    let mut g = ctx.fs().patience_secs(1);
+    let n = g.read_into(TEXT_SIZE, &mut b);
+    ctx.fs_tag.set(g.tag());
+    let size = match n {
+        Ok(_) if matches!(b[0], b'1'..=b'9') => b[0] - b'0',
+        Ok(_) => return ctx.log("shell: /users/default/text-size holds no size, so the text keeps its own"),
+        Err(gs::Error::NotFound | gs::Error::NoFilesystem | gs::Error::Foreign) => return,
+        Err(e) => return ctx.log_fmt(format_args!("shell: the size of the text was not read back: {}", e.as_str())),
+    };
+    if ask_watched(ctx, "console", &Message::from_bytes(&[4, 4, size]), 1).is_none() {
+        ctx.log("shell: the size of the text was not set again: the screen's service did not answer");
+    }
+}
+
+/// Change the size of the text, keep it for the next start, and the line that says which it now is. `how` is `REQ_TEXT`'s second byte in `services/console`.
+#[inline(never)]
+fn text_notice(ctx: &ShellCtx, how: u8) -> HwText<64> {
+    const REQ_TEXT: u8 = 4;
+    ctx.begin_command();
+    let done = gs::call::request_watched(ctx, "console", &Message::from_bytes(&[REQ_TEXT, how]), 2, ctx);
+    ctx.end_command();
+    match done.as_ref().map(|m| m.payload_bytes()) {
+        Ok(&[_, _, _, _, now, of]) if of > 0 => {
+            let kept = sh_write_within(ctx, TEXT_SIZE, &[b'0' + now.min(9), b'\n'], HIST_SAVE_SECS);
+            HwText::of(format_args!("text size {} of {}  {}{}", now, of, gs::io::Bar { part: now.into(), whole: of.into() }, if kept { "" } else { "  not saved" }))
+        }
+        Ok(&[_, _, _, _, 0, 0]) => HwText::of(format_args!("text size: this machine has no screen of its own")),
+        _ => HwText::of(format_args!("text size: not changed, the screen's service did not answer")),
+    }
 }
 
 /// The line for a laptop's brightness key: how bright the screen is, read now and never taken from the key, with its bar. The driver that told it last
@@ -24223,6 +24259,8 @@ fn time_synced_secs_ago(ctx: &ShellCtx) -> Option<i64> {
 const HOME: &str = "/users/default";
 /// Command history, in the operator's folder: it is theirs, not the machine's.
 const HISTORY: &[u8] = b"/users/default/history";
+/// The size of the text, one digit: how somebody reads is theirs too, so it is beside the history.
+const TEXT_SIZE: &[u8] = b"/users/default/text-size";
 /// Room for the scratch folder/fl, a u32 and `~`.
 const FL_TEMP_MAX: usize = 48;
 

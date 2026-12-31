@@ -28,12 +28,14 @@ use noto_sans_mono_bitmap::{get_raster, get_raster_width, FontWeight, RasterHeig
 /// is computed from it. Size20 is about 9x20 px - smooth on a TV at 1:1, and upscaled by `cell_scale`
 /// on a denser panel.
 pub(crate) const FONT_WEIGHT: FontWeight = FontWeight::Regular;
-const NORMAL: RasterHeight = RasterHeight::Size20;
-/// The larger text (`Term::set_text`): the font's own larger raster, 14x32, so that its edges stay smooth. Twice the normal one would not be.
-const LARGER: RasterHeight = RasterHeight::Size32;
+/// The sizes of text (`Term::set_text`), smallest first: every raster the font has, 7x16, 9x20, 11x24 and 14x32 pixels a character. Only the font's own, so
+/// that edges stay smooth; one enlarged from another would not be.
+pub(crate) const SIZES: [RasterHeight; 4] = [RasterHeight::Size16, RasterHeight::Size20, RasterHeight::Size24, RasterHeight::Size32];
+/// The size a screen begins with.
+pub(crate) const NORMAL: usize = 1;
 
 /// The raster the console is drawing with, and its cell in raster pixels, before `cell_scale`.
-fn raster_height(s: &Fb) -> RasterHeight { if s.larger { LARGER } else { NORMAL } }
+fn raster_height(s: &Fb) -> RasterHeight { SIZES[s.text] }
 pub(crate) fn cell_w(s: &Fb) -> usize { get_raster_width(FONT_WEIGHT, raster_height(s)) }
 pub(crate) fn cell_h(s: &Fb) -> usize { raster_height(s).val() }
 

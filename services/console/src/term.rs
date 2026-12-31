@@ -168,8 +168,12 @@ impl Scrollback {
     }
 }
 
-pub(crate) const MAX_COLS: usize = 208;
-pub(crate) const MAX_ROWS: usize = 64;
+/// What the text's size is changed to.
+pub(crate) enum Text { Normal, Larger, Smaller, Other, At(usize) }
+
+/// Enough for the smallest text across a screen of 1920 by 1080.
+pub(crate) const MAX_COLS: usize = 272;
+pub(crate) const MAX_ROWS: usize = 68;
 
 /// Attribute-bitmap row stride: one bit per column, rounded up to whole bytes.
 const ATTR_STRIDE: usize = MAX_COLS.div_ceil(8);
@@ -229,7 +233,7 @@ pub(crate) struct Fb {
     pub(crate) org_y: usize,  // top edge of the text area
     pub(crate) cols: usize,   // text columns within the safe area
     pub(crate) rows: usize,   // text rows within the safe area
-    pub(crate) larger: bool,  // the larger text is on
+    pub(crate) text: usize,   // which of `render::SIZES` the text has
     pub(crate) col: usize,    // cursor column
     pub(crate) row: usize,    // cursor row
     pub(crate) fg: u32,       // foreground pixel value (already in the device's channel layout)
@@ -323,7 +327,7 @@ impl Term {
                 org_y: 0,
                 cols: 0,
                 rows: 0,
-                larger: false,
+                text: render::NORMAL,
                 col: 0,
                 row: 0,
                 fg: 0,
@@ -369,11 +373,20 @@ impl Term {
         (self.s.rows as u16, self.s.cols as u16)
     }
 
-    /// The larger text on or off, or the other one than now. Returns whether it is on. The caller flushes.
-    pub fn set_text(&mut self, larger: Option<bool>) -> bool {
-        let larger = larger.unwrap_or(!self.s.larger);
-        set_text(&mut self.s, larger);
-        self.s.larger
+    /// Change the size of the text. Returns which size it now is, from 1, and of how many: 0 of them where there is no screen. The caller flushes.
+    pub fn set_text(&mut self, to: Text) -> (usize, usize) {
+        let largest = render::SIZES.len() - 1;
+        if self.s.mem.is_none() { return (0, 0); }
+        let to = match to {
+            Text::Normal => render::NORMAL,
+            Text::Larger => (self.s.text + 1).min(largest),
+            Text::Smaller => self.s.text.saturating_sub(1),
+            Text::At(n) => n.clamp(1, largest + 1) - 1,
+            // Between the two that a single key goes between.
+            Text::Other => if self.s.text == render::NORMAL { largest } else { render::NORMAL },
+        };
+        set_text(&mut self.s, to);
+        (to + 1, largest + 1)
     }
 
     /// Write a byte sequence to the terminal.
@@ -511,12 +524,12 @@ fn measure(s: &mut Fb) {
 /// was wrapped is joined and wrapped anew, and what no longer fits goes into the scrollback like any line that leaves the top. The cursor stays on
 /// the character it was on.
 #[inline(never)]
-fn set_text(s: &mut Fb, larger: bool) {
-    if s.larger == larger || s.mem.is_none() { return; }
+fn set_text(s: &mut Fb, text: usize) {
+    if s.text == text || s.mem.is_none() { return; }
     let (grid, attr) = (s.grid, s.attr);
     let (cols, rows, row, col) = (s.cols, s.rows, s.row, s.col);
     let (reverse, visible) = (s.reverse, s.cursor_visible);
-    s.larger = larger;
+    s.text = text;
     s.cursor_visible = false;
     measure(s);
     clear(s);

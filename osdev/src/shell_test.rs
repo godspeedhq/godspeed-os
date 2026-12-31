@@ -1044,13 +1044,16 @@ pub fn run(image_path: &Path, smp: u32) {
         Some(r) => check!(r.contains(&format!("{}", smp + 1)), "hardware: two sections pipe as one table (cores + 1 rows)"),
         None => { println!("shell-test: FAIL - timed out after `hardware cpu,memory | count`"); fail += 1; }
     }
-    // The key for larger text (backlog/fixed/249), as a laptop's driver sends it, and again for the size it was.
-    for size in ["larger", "normal"] {
-        send(&mut write_half, &[0x86]);
-        match collect_until(&buf, &mut cursor, b" rows", Duration::from_secs(10)) {
-            Some(r) => check!(r.contains(&format!("console: {size} text, ")), &format!("text size: the key makes it {size}")),
-            None => { println!("shell-test: FAIL - text size: nothing said it is {size}"); fail += 1; }
+    // The size of the text: Ctrl with +, - and 0, and a laptop's one key (backlog/fixed/249, backlog/fixed/253), as the keyboards' drivers send them.
+    for (key, size, what) in [(0x88u8, 3, "Ctrl and + is one larger"), (0x88, 4, "and again"), (0x88, 4, "and stops at the largest"), (0x8A, 2, "Ctrl and 0 is the normal one"),
+                              (0x89, 1, "Ctrl and - is one smaller"), (0x89, 1, "and stops at the smallest"), (0x8A, 2, "back to normal"),
+                              (0x86, 4, "a laptop's key goes to the largest"), (0x86, 2, "and back")] {
+        send(&mut write_half, &[key]);
+        match collect_until(&buf, &mut cursor, format!("text size {size} of 4  [").as_bytes(), Duration::from_secs(10)) {
+            Some(r) => check!(r.contains(&format!("console: text {size} of 4, ")), &format!("text size: {what}")),
+            None => { println!("shell-test: FAIL - text size: {what}: not said"); fail += 1; }
         }
+        let _ = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(5));
     }
     // A laptop's brightness key, on a machine where no driver knows how bright the screen is (backlog/fixed/250).
     send(&mut write_half, &[0x87]);

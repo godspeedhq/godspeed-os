@@ -125,6 +125,12 @@ stays in CLAUDE.md and is not a backlog item.
 - [202](fixed/202-x201-a-ninth-package-could-not-be-installed.md) X201: a ninth package could not be installed: FIXED
 - [203](fixed/203-x201-webcam.md) X201: the webcam: FIXED
 - [205](205-x201-graphics.md) X201: the graphics chip, its outputs and the brightness: OPEN
+- [253](fixed/253-ctrl-plus-and-minus-change-the-size-of-the-text.md) Ctrl with + and - changes the size of the text: FIXED
+- [254](254-an-installed-driver-has-nowhere-to-keep-a-setting.md) An installed driver has nowhere to keep a setting: OPEN
+- [255](255-settings-that-are-forgotten-at-a-restart.md) Settings that are forgotten at a restart: OPEN
+- [256](256-nothing-says-which-packages-are-official.md) Nothing says which packages are official: OPEN
+- [257](257-the-screen-shows-a-question-mark-for-an-arrow.md) The screen shows a question mark for an arrow: OPEN
+- [258](258-the-screen-shows-plain-ascii-and-one-style.md) The screen shows plain ASCII, and one style: OPEN
 - [204](fixed/204-x201-a-package-that-needs-a-usb-driver-was-not-started-at-boot.md) X201: a package that needs a USB device's driver was not started at boot: FIXED
 - [206](fixed/206-a-small-register-window-began-at-its-page.md) a register window smaller than a page began at the start of the page
 - [207](fixed/207-x201-memory-sticks.md) X201: which memory is in the slots

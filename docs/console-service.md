@@ -642,10 +642,29 @@ that §10.4 records as deleted. PgUp now opens the `scrollback` utility one page
 (`utilities/54_scrollback.md`), which reads the ring through `REQ_HISTORY`; there is no scrolled
 state at the prompt for output or End to return from.)*
 
-## Two sizes of text
+## Four sizes of text
 
-The screen has a normal size (9x20 pixels a character) and a larger one (14x32), both rasters of the same font. `REQ_TEXT` (byte 4, then 0 for normal, 1 for larger, 2 for the other one) changes it, and is
-answered with the new columns and rows, as `REQ_DIMS` is. The shell asks for it when a keyboard's driver puts `TEXT_SIZE_SIGNAL` on the console stream, as a ThinkPad's Fn+Space does.
+| Size | Pixels a character | Columns on a screen of 1280 |
+|---|---|---|
+| 1 | 7x16 | 179 |
+| 2, which a screen begins with | 9x20 | 139 |
+| 3 | 11x24 | 114 |
+| 4 | 14x32 | 89 |
+
+They are all the rasters the font has. A size between them would be one enlarged, with rough edges.
+
+| Key at the prompt | |
+|---|---|
+| Ctrl and + | one size larger |
+| Ctrl and - | one size smaller |
+| Ctrl and 0 | the size a screen begins with |
+| a ThinkPad's Fn+Space | the largest, and back |
+
+A keyboard's driver puts a signal on the console stream (`TEXT_LARGER_SIGNAL` and its siblings), and the shell asks this service by `REQ_TEXT` (byte 4, then 0 normal, 1 one larger, 2 the other of normal
+and largest, 3 one smaller, 4 and a number for that size). The answer is `REQ_DIMS`'s, then which size it now is and of how many. The shell shows that above the prompt: `text size 3 of 4  [###############-----]`. It keeps the size in
+`/users/default/text-size` and asks for it again when it starts, once its prompt is up. A program that has the
+whole screen, such as `observe` or `edit`, does not act on these keys.
 
 What is on the screen is written again at the new width (`services/console/src/reflow.rs`): a wrapped line is joined and wrapped anew, what no longer fits goes to the scrollback, and the cursor stays on its
-character. The size is not kept over a restart of the service.
+character. This service keeps no size itself: started again alone, it has the normal one until the shell
+starts or a key is pressed.

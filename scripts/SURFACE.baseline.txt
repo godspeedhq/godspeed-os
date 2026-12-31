@@ -593,7 +593,10 @@ gs io::keys const CTRL_ALT_DEL_SIGNAL: u8
 gs io::keys const MUTE_TOGGLE_SIGNAL: u8
 gs io::keys const NOTICE_SIGNAL: u8
 gs io::keys const STATUS_SIGNAL: u8
+gs io::keys const TEXT_LARGER_SIGNAL: u8
+gs io::keys const TEXT_NORMAL_SIGNAL: u8
 gs io::keys const TEXT_SIZE_SIGNAL: u8
+gs io::keys const TEXT_SMALLER_SIGNAL: u8
 gs io::keys const VOLUME_DOWN_SIGNAL: u8
 gs io::keys const VOLUME_UP_SIGNAL: u8
 gs io::keys use godspeed_sdk::console_signal::BRIGHTNESS_SIGNAL
@@ -601,7 +604,10 @@ gs io::keys use godspeed_sdk::console_signal::CTRL_ALT_DEL_SIGNAL
 gs io::keys use godspeed_sdk::console_signal::MUTE_TOGGLE_SIGNAL
 gs io::keys use godspeed_sdk::console_signal::NOTICE_SIGNAL
 gs io::keys use godspeed_sdk::console_signal::STATUS_SIGNAL
+gs io::keys use godspeed_sdk::console_signal::TEXT_LARGER_SIGNAL
+gs io::keys use godspeed_sdk::console_signal::TEXT_NORMAL_SIGNAL
 gs io::keys use godspeed_sdk::console_signal::TEXT_SIZE_SIGNAL
+gs io::keys use godspeed_sdk::console_signal::TEXT_SMALLER_SIGNAL
 gs io::keys use godspeed_sdk::console_signal::VOLUME_DOWN_SIGNAL
 gs io::keys use godspeed_sdk::console_signal::VOLUME_UP_SIGNAL
 gs ipc const MAX_BYTES: usize

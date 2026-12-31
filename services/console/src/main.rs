@@ -87,7 +87,8 @@ const REQ_DIMS: u8 = 1;
 /// itself as the beginning is the same wrong answer as a truncated directory listing (§26.7).
 const REQ_HISTORY: u8 = 3;
 
-/// Request byte: the size of the text. `[REQ_TEXT, 0 normal | 1 larger | 2 the other one]`. The reply is `REQ_DIMS`'s, for the size there is now.
+/// Request byte: the size of the text. `[REQ_TEXT, 0 normal | 1 one larger | 2 the other of normal and largest | 3 one smaller | 4, N size N, from 1]`. The reply is `REQ_DIMS`'s, then
+/// which size it now is, from 1, and of how many. 0 of 0 where there is no screen.
 const REQ_TEXT: u8 = 4;
 
 /// Reply buffer for one `REQ_HISTORY`. Under the 4 KiB message ceiling (§8.5).
@@ -448,10 +449,14 @@ fn serve_request(ctx: &ServiceContext, reply_cap: gs::cap::Cap, term: &mut Term,
             [rows as u8, (rows >> 8) as u8, cols as u8, (cols >> 8) as u8]
         }
         Some(&REQ_TEXT) => {
-            let larger = term.set_text(match req.get(1) { Some(0) => Some(false), Some(1) => Some(true), _ => None });
+            let (now, of) = term.set_text(match req.get(1) { Some(0) => term::Text::Normal, Some(1) => term::Text::Larger, Some(3) => term::Text::Smaller, Some(4) => term::Text::At(req.get(2).copied().unwrap_or(0).into()), _ => term::Text::Other });
             let (rows, cols) = term.dims();
-            ctx.log_fmt(format_args!("console: {} text, {} cols x {} rows", if larger { "larger" } else { "normal" }, cols, rows));
-            [rows as u8, (rows >> 8) as u8, cols as u8, (cols >> 8) as u8]
+            ctx.log_fmt(format_args!("console: text {} of {}, {} cols x {} rows", now, of, cols, rows));
+            let reply = [rows as u8, (rows >> 8) as u8, cols as u8, (cols >> 8) as u8, now as u8, of as u8];
+            if gs::ipc::reply(ctx, reply_cap, &Message::from_bytes(&reply)).is_err() {
+                ctx.log("console: could not reply to a change of the text's size - the caller will see it as unavailable");
+            }
+            return;
         }
         Some(&REQ_HISTORY) => {
             let from = u16::from_le_bytes([req.get(1).copied().unwrap_or(0),
