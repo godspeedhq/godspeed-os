@@ -108,9 +108,11 @@ pub(crate) struct Radio {
     other_asked: Option<wait::Since>,
     /// How much the radio said it holds when last asked, in units of 32 KiB; 0 when it did not say.
     room: u8,
-    /// The operator chose the radio although the cable is in (`net use wifi`, `backlog/fixed/152`). Not remembered
-    /// over a restart of this driver or a reboot: every start is `auto`.
+    /// The operator chose the radio although the cable is in (`net use wifi`, `backlog/fixed/152`). Kept over a
+    /// restart by the radio (`keep`), and asked for at the start (`recall`).
     chosen: bool,
+    /// Times left to ask the radio what was chosen before a restart (`OP_NET_CHOICE`); 0 once it has said, or somebody has chosen again.
+    recall: u8,
     /// Whether the cable reports a link, as last given to `carries_cable`.
     cable_in: bool,
     /// Whether the chosen radio was joined at the last look, how many looks running it gave no answer, and when
@@ -143,6 +145,12 @@ const RADIO_HELD_MAX: usize = 2;
 /// unanswered before the cable takes the frames back.
 const CHOICE_RECHECK_MS: u64 = 1_000;
 const CHOICE_MISSES: u32 = 3;
+/// How often the radio is asked, a second apart, what was chosen before a restart: a radio may take a minute to come up, and a machine may have none.
+const RECALL_TRIES: u8 = 120;
+/// The radio keeps which link the operator chose, since it holds `fs` and this driver does not (`godspeed_wifi::wire::OP_NET_CHOICE`).
+const OP_NET_CHOICE: u8 = 0x14;
+/// How long the radio may take to write it: `fs`, and the disk behind it.
+const KEEP_MS: u64 = 2_000;
 
 impl Radio {
     pub(crate) fn new(name: &'static str) -> Self {
@@ -152,7 +160,7 @@ impl Radio {
             down_until: 0, backoffs: 0, gone: false,
             held: [None, None], rescued: 0, held_dropped: 0,
             other: None, other_asked: None, room: 0, default: name,
-            chosen: false, cable_in: false, joined: false, unanswered: 0, looked: None,
+            chosen: false, recall: RECALL_TRIES, cable_in: false, joined: false, unanswered: 0, looked: None,
         }
     }
 
@@ -216,7 +224,9 @@ impl Radio {
         Some(first)
     }
 
-    fn rpc(&mut self, ctx: &ServiceContext, msg: &Message) -> Option<Message> {
+    fn rpc(&mut self, ctx: &ServiceContext, msg: &Message) -> Option<Message> { self.rpc_within(ctx, msg, RADIO_MS) }
+
+    fn rpc_within(&mut self, ctx: &ServiceContext, msg: &Message, bound_ms: u64) -> Option<Message> {
         let want = msg.payload_bytes().first().copied().unwrap_or(0);
         // HELD DOWN: answer without asking. The radio stopped answering `RADIO_REACQUIRE_AFTER` times
         // running, and asking again inside the window would cost this driver the full bound per request
@@ -251,7 +261,7 @@ impl Radio {
         // wait goes on for the radio's actual answer. `take_sent_cap` reads and CLEARS the cap the
         // kernel installed for THIS message, so it must be asked here, at arrival (see `held`).
         let name = self.name;
-        let got = ctx.request_with_reply_ms_sifted(name, msg, RADIO_MS, |m| {
+        let got = ctx.request_with_reply_ms_sifted(name, msg, bound_ms, |m| {
             let Some(cap) = godspeed::ipc::take_sent_cap(ctx) else { return true; };
             let op = m.payload_bytes().first().copied().unwrap_or(0);
             if let Some(slot) = self.held.iter_mut().find(|s| s.is_none()) {
@@ -310,7 +320,7 @@ impl Radio {
                 if self.timeouts <= 3 || self.timeouts % 64 == 0 {
                     ctx.log_fmt(format_args!(
                         "nic-driver: the radio did not answer {:#04x} within {} ms (x{}, {} in a row)",
-                        want, RADIO_MS, self.timeouts, self.silent_run));
+                        want, bound_ms, self.timeouts, self.silent_run));
                 }
                 if self.silent_run >= RADIO_REACQUIRE_AFTER {
                     // Held down from here until the window ends (`down_until`); said once per entry
@@ -436,6 +446,16 @@ impl Radio {
     /// rejoins: a choice must not leave the machine with no network beside a cable that works.
     pub(crate) fn carries_cable(&mut self, ctx: &ServiceContext, cable_in: bool) -> bool {
         self.cable_in = cable_in;
+        if cable_in && self.recall > 0 && self.looked.as_ref().map_or(true, |t| t.passed(ctx, Budget::ms(CHOICE_RECHECK_MS))) {
+            self.looked = Some(wait::Since::now(ctx));
+            self.recall -= 1;
+            let said = self.rpc(ctx, &Message::from_bytes(&[OP_NET_CHOICE])).and_then(|m| m.payload_bytes().get(1).copied());
+            if matches!(said, Some(0 | 1)) { self.recall = 0; }
+            if said == Some(1) {
+                ctx.log("nic-driver: the radio was chosen before the restart (`net use wifi`) - it carries the frames once it is joined");
+                (self.chosen, self.joined, self.looked) = (true, false, None);
+            }
+        }
         if !self.chosen || !cable_in {
             return cable_in;
         }
@@ -457,10 +477,11 @@ impl Radio {
     }
 
     /// `[11]` which link, `[11, 1]` the radio (`net use wifi`), `[11, 0]` the machine chooses (`net use auto`).
-    /// Answers `[11, chosen, cable in, carrier, refused]`, the carrier as STATUS names it. The radio is refused
+    /// Answers `[11, chosen, cable in, carrier, refused, kept]`, the carrier as STATUS names it, and `kept` 1 when a change was written, so that it
+    /// holds over a restart, 0 when it was not, and 2 when there is nothing to keep. The radio is refused
     /// (1) while it is not joined, and (2) when it gives no answer. The caller asks `carries_cable` again after a
     /// change.
-    pub(crate) fn choose(&mut self, ctx: &ServiceContext, req: &[u8], cable_in: bool) -> [u8; 5] {
+    pub(crate) fn choose(&mut self, ctx: &ServiceContext, req: &[u8], cable_in: bool) -> [u8; 6] {
         self.cable_in = cable_in;
         // Looked up by name first: this driver starts before a dongle's service, and holds no address for it until
         // it has asked - so the first choice after a boot was refused (`backlog/fixed/167`). Then asked twice before
@@ -471,7 +492,7 @@ impl Radio {
         }
         let said = match self.info(ctx) { Some(i) => Some(i), None => self.info(ctx) };
         let up = matches!(said, Some((_, true, _)));
-        let mut refused = 0u8;
+        let (mut refused, mut kept) = (0u8, 2u8);
         match req.get(1) {
             Some(1) if !up => refused = if said.is_none() { 2 } else { 1 },
             Some(1) => {
@@ -480,16 +501,27 @@ impl Radio {
                 self.joined = true;
                 self.unanswered = 0;
                 self.looked = Some(wait::Since::now(ctx));
+                kept = self.keep(ctx, 1);
             }
+            // No radio, and none was chosen.
+            Some(_) if said.is_none() && !self.chosen => {}
             Some(_) => {
                 if self.chosen { ctx.log("nic-driver: back to `auto` - the cable carries the frames while it is in"); }
                 self.chosen = false;
+                kept = self.keep(ctx, 0);
             }
             None => {}
         }
         let radio = if self.name == "wifi-usb" { 3 } else { 2 };
         let carrier = if cable_in && !(self.chosen && up) { 1 } else if up { radio } else { 0 };
-        [11, self.chosen as u8, cable_in as u8, carrier, refused]
+        [11, self.chosen as u8, cable_in as u8, carrier, refused, kept]
+    }
+
+    /// Have the radio keep the choice. 1 when it says that it is written.
+    fn keep(&mut self, ctx: &ServiceContext, choice: u8) -> u8 {
+        self.recall = 0;
+        let said = self.rpc_within(ctx, &Message::from_bytes(&[OP_NET_CHOICE, choice]), KEEP_MS);
+        said.is_some_and(|m| m.payload_bytes() == [OP_NET_CHOICE, 1]) as u8
     }
 
     pub(crate) fn tx(&mut self, ctx: &ServiceContext, frame: &[u8]) -> bool {

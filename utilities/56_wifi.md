@@ -639,7 +639,7 @@ cable, switch to wifi automatically."*
 - **`wifi join` makes the radio available; the cable decides.** While the ethernet cable reports a link,
   every frame goes over it. Pull the cable and, within about a second, the frames go over the radio - if
   it is joined. Plug it back and they return to the cable. Nothing is typed for either switch.
-- **`net use wifi` chooses the radio with the cable in**, until `net use auto` or a reboot (`40_net.md` 2b).
+- **`net use wifi` chooses the radio with the cable in**, until `net use auto` (`40_net.md` 2b).
 - **`wifi leave` and `radio off` take the radio out of that choice**; with the cable out too, the link is
   down and `net` says so.
 - **`net` names the carrier**: `link     up via the cable`, `link     up via wifi (the cable is out)`, `link     up

@@ -12104,6 +12104,9 @@ fn audio_once(image_path: &Path, persist_path: &str, smp: u32) -> AudioRun {
     let r = run!(b"read /system/services/audio-driver/settings\r");
     check!(r.contains("volume 30") && r.contains("muted no"), "the driver's settings file holds what was set");
 
+    // Off, and still off after the restart below (`backlog/255`).
+    let r = run!(b"audio off hard\r");
+    check!(r.contains("held in reset"), "off hard, before the driver is killed");
     // The driver killed: the kernel quiesces its DMA, the supervisor restarts it, and it reads its
     // settings back from the file it wrote.
     match retry_tcp_connect(ctrl_port, Duration::from_secs(10)) {
@@ -12122,6 +12125,11 @@ fn audio_once(image_path: &Path, persist_path: &str, smp: u32) -> AudioRun {
     }
     let r = run!(b"audio status\r");
     check!(r.contains("volume     30"), "status after the restart says volume 30");
+    check!(log(&buf).contains("turned off before the restart, and turned off again - verified"), "and it is off again, as it was left");
+    let r = run!(b"audio tone 440 1\r");
+    check!(r.contains("`audio on` first"), "so a tone is refused");
+    let r = run!(b"audio on\r");
+    check!(r.contains("audio on - volume 30") && r.contains("- verified"), "on brings it back at the volume it had");
     // The keyboard shortcuts, from the shell's side: the byte a keyboard driver puts on the console for
     // Ctrl+Alt+Up, Down and M (`hid::*_SIGNAL`, tested on the host for the driver's side), sent down the
     // serial line here because QEMU cannot press the chord. Up, down, mute, unmute: back at 30, unmuted,
@@ -12212,6 +12220,15 @@ fn audio_once(image_path: &Path, persist_path: &str, smp: u32) -> AudioRun {
     send(&mut w, b"spawn supervisor\r");
     let _ = collect_until(&buf, &mut cur, b"gsh>", Duration::from_secs(30));
     thread::sleep(Duration::from_millis(1500));
+    // A file that cannot be written: the change is made, and the command says that it was not saved (`backlog/255`).
+    send(&mut w, b"audio volume 40\r");
+    let r = collect_until(&buf, &mut cur, b"gsh>", Duration::from_secs(30)).unwrap_or_default();
+    check!(r.contains("volume 40 - verified") && !r.contains("not saved"), "a change that was saved says nothing of it");
+    send(&mut w, b"seal /system/services/audio-driver/settings yes\r");
+    let _ = collect_until(&buf, &mut cur, b"gsh>", Duration::from_secs(30));
+    send(&mut w, b"audio volume 45\r");
+    let r = collect_until(&buf, &mut cur, b"gsh>", Duration::from_secs(30)).unwrap_or_default();
+    check!(r.contains("volume 45 - verified") && r.contains("not saved: the driver could not write it"), "one that could not be saved says so");
     let _ = std::fs::write("build/tests/audio_test_boot2_serial.log", &buf.lock().unwrap()[..]);
     quit_qemu(&mut child, mon_port);
     let b2 = wav_blocks("build/tests/audio_test_boot2.wav");

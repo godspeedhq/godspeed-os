@@ -89,15 +89,16 @@ pub const POWER_HARD_OFF: u8 = 2;
 // ---- Ops ----------------------------------------------------------------------------------------------
 
 /// What audio is doing now. Answer `[OK, power, muted, volume, playing, hz u16, length_ms u32,
-/// elapsed_ms u32, underruns u32, interrupts u8, output u8, silence_ms u32, system_sounds u8]` -
-/// `STATUS_LEN` bytes. `system_sounds` is 1 when they are on (`OP_SYSTEM_SOUNDS`).
+/// elapsed_ms u32, underruns u32, interrupts u8, output u8, silence_ms u32, system_sounds u8, unsaved u8]` -
+/// `STATUS_LEN` bytes. `system_sounds` is 1 when they are on (`OP_SYSTEM_SOUNDS`), and `unsaved` 1 when the settings could not be written
+/// the last time they changed (`settings::save`).
 /// `playing` is a `PLAYING_*`; `hz` is the tone's, 0 for a stream. `interrupts` is 1 when the driver
 /// refills on its interrupt, 0 when it polls. `underruns` counts since the driver started, and
 /// `silence_ms` is the silence a stream that ran dry has had written in its place, for the stream
 /// playing or last played. `output` is the output pin's default-device field, as in `OP_INFO`.
 /// Or `[NO_DEVICE, reason]`.
 pub const OP_STATUS: u8 = 1;
-pub const STATUS_LEN: usize = 26;
+pub const STATUS_LEN: usize = 27;
 pub const PLAYING_NOTHING: u8 = 0;
 pub const PLAYING_TONE: u8 = 1;
 pub const PLAYING_STREAM: u8 = 2;

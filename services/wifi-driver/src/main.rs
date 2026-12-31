@@ -588,6 +588,7 @@ fn serve_unavailable_why(ctx: &ServiceContext, h: Option<&dyn SdioHost>, why: u8
             out[1] = why;
             2
         };
+        let n = if op == scan::reply::OP_RADIO { godspeed_wifi::keyfile::note_power(ctx, "wifi-driver", mode, &mut out, n) } else { n };
         let _ = godspeed::ipc::reply(ctx, reply, &godspeed_wifi::serve::tagged_reply(tag, &out[..n]));
     }
 }

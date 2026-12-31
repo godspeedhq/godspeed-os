@@ -11,8 +11,7 @@ use gs::ServiceContext;
 
 /// Where the volume and the mute are kept (`utilities/57_audio.md`): `/system/services/<driver>/settings`,
 /// in plain labelled lines, readable with `read`. The driver owns the file and its folder: it reads the
-/// file once when it comes up, and creates the folder and writes the file after a change. `on` and `off`
-/// are deliberately NOT kept - audio comes up on at every boot.
+/// file once when it comes up, and creates the folder and writes the file after a change.
 pub struct Place {
     buf: [u8; PLACE_MAX],
     dir_len: usize,
@@ -68,6 +67,8 @@ pub struct Settings {
     pub output: Option<u8>,
     /// The system sounds (`audio system sounds on|off`); on unless the file says off.
     pub system_sounds: bool,
+    /// `audio off` and `off hard`, as `wire::POWER_*`; on unless the file says otherwise.
+    pub power: u8,
 }
 
 /// Read the settings, or `None` for the defaults - with the reason said once in the log either way.
@@ -114,7 +115,7 @@ pub fn load(ctx: &ServiceContext, fs: &mut gs::fs::Fs, who: &str, default_volume
 /// `volume N`, `muted yes|no`, `output <name>` and `system sounds on|off`, one per line. A line this driver does not know is ignored and said once;
 /// a value out of range keeps the default for that setting and is said too.
 fn parse(ctx: &ServiceContext, who: &str, path: &str, text: &[u8], default_volume: u8) -> Option<Settings> {
-    let mut s = Settings { volume: default_volume, muted: false, output: None, system_sounds: true };
+    let mut s = Settings { volume: default_volume, muted: false, output: None, system_sounds: true, power: crate::wire::POWER_ON };
     let mut ignored = 0u32;
     for line in text.split(|&b| b == b'\n') {
         let line = core::str::from_utf8(line).unwrap_or("").trim();
@@ -131,6 +132,9 @@ fn parse(ctx: &ServiceContext, who: &str, path: &str, text: &[u8], default_volum
             ("muted", "no") => s.muted = false,
             ("system", "sounds on") => s.system_sounds = true,
             ("system", "sounds off") => s.system_sounds = false,
+            ("power", "on") => s.power = crate::wire::POWER_ON,
+            ("power", "off") => s.power = crate::wire::POWER_OFF,
+            ("power", "off hard") => s.power = crate::wire::POWER_HARD_OFF,
             ("output", name) => match crate::wire::device_of(name) {
                 Some(d) => s.output = Some(d as u8),
                 None => ignored += 1,
@@ -142,9 +146,10 @@ fn parse(ctx: &ServiceContext, who: &str, path: &str, text: &[u8], default_volum
         ctx.log_fmt(format_args!("{}: {} has {} line(s) this driver does not understand - ignored", who, path, ignored));
     }
     ctx.log_fmt(format_args!(
-        "{}: settings read from {} - volume {}, {}{}{}", who, path, s.volume,
+        "{}: settings read from {} - volume {}, {}{}{}{}", who, path, s.volume,
         if s.muted { "muted" } else { "unmuted" }, if s.output.is_some() { ", output " } else { "" },
-        s.output.map_or("", |d| crate::wire::device_name(d as u32))));
+        s.output.map_or("", |d| crate::wire::device_name(d as u32)),
+        if s.power == crate::wire::POWER_ON { "" } else { ", off" }));
     Some(s)
 }
 
@@ -182,6 +187,9 @@ pub fn save(fs: &mut gs::fs::Fs, who: &str, s: Settings) -> Result<(), gs::Error
     }
     if !s.system_sounds {
         let _ = write!(l, "system sounds off\n");
+    }
+    if s.power != crate::wire::POWER_ON {
+        let _ = write!(l, "power {}\n", if s.power == crate::wire::POWER_OFF { "off" } else { "off hard" });
     }
     if l.overflow {
         return Err(gs::Error::InvalidInput);

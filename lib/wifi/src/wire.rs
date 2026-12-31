@@ -91,7 +91,8 @@ pub const OP_DISCONNECT: u8 = 7;
 /// the network last joined), `RADIO_POWERCYCLE` = cut and restore the CHIP's power through the host
 /// (`Host::power_cycle`: the kernel's `DevicePower` on the Pi 4 and the VisionFive, a register power-down
 /// on the USB dongle) and leave this instance to be killed and respawned onto the cold chip. Reply
-/// `[status, was_joined, changed, rejoin_status, len, name...]`.
+/// `[status, was_joined, changed, rejoin_status, len, name...]`, and after an `OK` one byte more: 1 when the choice was written, so that it holds over
+/// a restart, else 0 (`keyfile::note_power`).
 pub const OP_RADIO: u8 = 8;
 /// The third `OP_RADIO` mode: `wifi radio powercycle`. Not a radio switch at all - the chip's power.
 /// `[8, 2, units]`: `units` of 100 ms to hold the power off, 0 for the driver's default.
@@ -206,6 +207,9 @@ pub const OP_NET_RX: u8 = 0x12;
 /// as one message holds - two full frames. `dwc2` answers the same op the same way for its cable. One exchange
 /// where [`OP_NET_RX`] takes one a frame and one more to find nothing.
 pub const OP_NET_RX_BATCH: u8 = 0x13;
+/// Which link the operator chose, kept by the radio in `/system/shared/wifi/link`. `[0x14]` asks -> `[0x14, 0 auto | 1 wifi | 2 cannot say yet]`;
+/// `[0x14, 0|1]` keeps it -> `[0x14, written]`. Answered in any state of the radio.
+pub const OP_NET_CHOICE: u8 = 0x14;
 
 /// A sweep is running. For `OP_LIST` this is a REFUSAL: the cache is not served while it is about to be
 /// replaced (`utilities/56_wifi.md` §3, Commandment III). Byte 1 is the count heard so far.

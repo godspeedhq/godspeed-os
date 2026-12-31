@@ -65,7 +65,7 @@ convention is adopted only when it solves a problem here; being Unix's is not a 
 
 | State | Where | Why |
 |---|---|---|
-| WiFi keys, the radio in use | `/system/shared/wifi/` | two drivers keep it (section 5) |
+| WiFi keys, the radio in use, a radio turned off, `net use wifi` | `/system/shared/wifi/` | two drivers keep it (section 5) |
 | The clock floor | `/system/services/time/` | `time` owns the clock |
 | Audio settings | `/system/services/audio-driver/` (and `pwm-audio/` on the Pis) | the driver owns the device |
 | The sticky capture | `/system/services/events/` | `events persist` belongs to `events` |

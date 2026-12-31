@@ -335,6 +335,9 @@ pub fn serve<'s>(
     // in use does not rejoin at start, and says so in its link status, so `nic-driver` follows the choice.
     let mut choice_use: u8 = wire::USE_DEFAULT;
     let mut choice_settled = false;
+    // WHETHER THE OPERATOR HAD TURNED IT OFF (`keyfile::power_path`). Read once, and then done as the request it was, with nobody to answer.
+    let mut restore: Option<u8> = None;
+    let mut power_settled = false;
     // STANDING IN (`docs/wifi-usb.md` 49). Whether the OTHER radio is attached, as the supervisor says it
     // (`wire::NOTE_USB_RADIO`) - a fact, not a guess from timing: at boot the dongle's driver starts after
     // this one, so "not running yet" is not "absent". `None` until told. The dongle's own driver never
@@ -591,6 +594,23 @@ pub fn serve<'s>(
                     keyfile::Choice::Unreachable => {}
                 }
             }
+            if !power_settled {
+                match keyfile::load_word(ctx, keyfile::power_path(who)) {
+                    keyfile::Choice::Named(word, len) => {
+                        power_settled = true;
+                        restore = match &word[..len] {
+                            b"off" => Some(0),
+                            b"off hard" => Some(wire::RADIO_HARD_OFF),
+                            _ => None,
+                        };
+                        if restore.is_some() {
+                            say(ctx, who, "the radio was turned off before the restart, and is turned off again - `wifi radio on` turns it on");
+                        }
+                    }
+                    keyfile::Choice::None => power_settled = true,
+                    keyfile::Choice::Unreachable => {}
+                }
+            }
             let mut entries = [keyfile::Entry::EMPTY; keyfile::MAX_SAVED];
             match keyfile::load(ctx, who, &mut entries) {
                 keyfile::Load::Loaded(n) => {
@@ -603,7 +623,10 @@ pub fn serve<'s>(
                         stored[slot] = Some(Stored { ssid: e.ssid, len: e.len, pmk: e.pmk, used_at: now - i as i64 });
                     }
                     say_fmt(ctx, who, format_args!("/system/shared/wifi/keys loaded - {} network(s) known", n));
-                    if n > 0 {
+                    if n > 0 && (restore.is_some() || !radio_on) {
+                        // Not now: what `wifi radio on` goes back to.
+                        last_joined = Some((entries[0].ssid, entries[0].len, entries[0].sec));
+                    } else if n > 0 {
                         auto_join = Some((entries[0].ssid, entries[0].len, entries[0].sec));
                         auto_join_why = "from /system/shared/wifi/keys";
                     }
@@ -719,10 +742,13 @@ pub fn serve<'s>(
         }
 
         // ---- 2. A request. Blocking when idle - there is nothing else to do - and a look when sweeping. ----
-        let kept = host.waiting();
+        let restoring = restore.take();
+        let kept = if restoring.is_some() { None } else { host.waiting() };
         let was_kept = kept.is_some();
         let (kept, kept_reply) = kept.map_or((None, None), |r| (Some(r.msg), r.reply));
-        let req = if let Some(m) = kept {
+        let req = if let Some(mode) = restoring {
+            Message::from_bytes(&[wire::OP_RADIO, mode])
+        } else if let Some(m) = kept {
             m
         } else if sweep.is_some() {
             match gs::ipc::try_recv(ctx) {
@@ -774,8 +800,9 @@ pub fn serve<'s>(
         } else {
             gs::ipc::recv(ctx)
         };
-        let reply = match if was_kept { kept_reply } else { gs::ipc::take_sent_cap(ctx) } {
-            Some(r) => r,
+        let reply = match if restoring.is_some() { None } else if was_kept { kept_reply } else { gs::ipc::take_sent_cap(ctx) } {
+            None if restoring.is_some() => None,
+            Some(r) => Some(r),
             // A message with no reply cap is the HOST's: a USB host telling `wifi-usb` that a received
             // transfer is waiting, or that the dongle was bound or removed. The host takes it, and says
             // whether the radio under this loop changed - which ends it, so the caller can bring the new
@@ -874,6 +901,19 @@ pub fn serve<'s>(
                 }
                 out[0] = wire::OK;
                 out[1] = if standing_in { wire::USE_STANDIN } else { choice_use };
+                2
+            }
+            // Which link the operator chose, for `nic-driver`: asked, or to be kept.
+            (wire::OP_NET_CHOICE, _) => {
+                out[0] = wire::OP_NET_CHOICE;
+                out[1] = match payload.get(1) {
+                    Some(&v) => keyfile::save_word(ctx, who, keyfile::LINK_PATH, if v == 1 { b"wifi" } else { b"auto" }) as u8,
+                    None => match keyfile::load_word(ctx, keyfile::LINK_PATH) {
+                        keyfile::Choice::Named(word, len) => (&word[..len] == b"wifi") as u8,
+                        keyfile::Choice::None => 0,
+                        keyfile::Choice::Unreachable => 2,
+                    },
+                };
                 2
             }
             // One radio in full (`wifi hardware <radio>`): the host's facts, then the station's, and for a
@@ -1627,6 +1667,9 @@ pub fn serve<'s>(
                 1
             }
         };
+        let n = if op == wire::OP_RADIO && restoring.is_none() {
+            keyfile::note_power(ctx, who, payload.get(1).copied().unwrap_or(1), &mut out, n)
+        } else { n };
         // `try_send`, never `send`: the shell may have given up on this reply (`q`, or its own deadline),
         // and a blocking send toward a peer that is not receiving is the mutual-blocking anti-pattern §8.9
         // names. A failed reply usually means nobody was waiting - but it can also mean the caller's
@@ -1640,7 +1683,7 @@ pub fn serve<'s>(
         // cap is one-shot and holds a slot in this task's table until it is removed, and a task holds 64:
         // the reclaim was missing once, and the driver went deaf after its first fifty requests (the
         // capless arm above).
-        if gs::ipc::reply(ctx, reply, &tagged_reply(tag, &out[..n])).is_err() {
+        if reply.is_some_and(|r| gs::ipc::reply(ctx, r, &tagged_reply(tag, &out[..n])).is_err()) {
             reply_failed = reply_failed.saturating_add(1);
             if reply_failed == 1 || reply_failed % 64 == 0 {
                 say_fmt(ctx, who, format_args!(

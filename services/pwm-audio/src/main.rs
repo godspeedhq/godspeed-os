@@ -668,6 +668,7 @@ impl<'a> Pwm<'a> {
         out[20] = JACK_DEVICE;
         wire::put_u32(out, 21, sil);
         out[25] = self.system_sounds as u8;
+        out[26] = self.settings_failing as u8;
         wire::STATUS_LEN
     }
 
@@ -743,6 +744,7 @@ impl<'a> Pwm<'a> {
                         (true, _) => wire::VERIFIED,
                     }
                 };
+                self.settings_dirty |= out[1] != wire::CONTRADICTED;
                 2
             }
             wire::OP_TONE => {
@@ -897,7 +899,9 @@ fn bring_up<'a>(ctx: &'a ServiceContext, m: Option<&'a Registers>, d: Option<Are
         play: None, underruns_total: 0, last_silence_ms: 0, settings_dirty: false, settings_failing: false,
         paced: None, system_sounds: true, last_sound: None,
     };
+    let mut power = wire::POWER_ON;
     if let Some(s) = settings::load(ctx, &mut gs::fs::Fs::new(ctx).patience_secs(settings::PATIENCE_SECS), "pwm-audio", DEFAULT_VOLUME) {
+        power = s.power;
         p.volume = s.volume;
         p.muted = s.muted;
         p.system_sounds = s.system_sounds;
@@ -911,6 +915,11 @@ fn bring_up<'a>(ctx: &'a ServiceContext, m: Option<&'a Registers>, d: Option<Are
         "pwm-audio: {} jack up - PWM at {} Hz, range {} (about {} bits), DMA channel {} looping a {} ms ring; volume {}{}",
         b.name, p.rate, p.range, 31 - p.range.leading_zeros(), b.channel,
         RING_FRAMES as u64 * 1000 / p.rate as u64, p.volume, if p.muted { ", muted" } else { "" }));
+    if power != wire::POWER_ON {
+        p.stop_all();
+        p.power = power;
+        ctx.log("pwm-audio: turned off before the restart, and turned off again - `audio on` turns it on");
+    }
     Device::Ready(p)
 }
 
@@ -979,7 +988,7 @@ fn serve(ctx: &ServiceContext, irq: &Irq, mut dev: Device) -> ! {
             p.service();
             if p.settings_dirty && p.play.is_none() {
                 p.settings_dirty = false;
-                match settings::save(&mut gs::fs::Fs::new(ctx).patience_secs(settings::PATIENCE_SECS), "pwm-audio", Settings { volume: p.volume, muted: p.muted, output: None, system_sounds: p.system_sounds }) {
+                match settings::save(&mut gs::fs::Fs::new(ctx).patience_secs(settings::PATIENCE_SECS), "pwm-audio", Settings { volume: p.volume, muted: p.muted, output: None, system_sounds: p.system_sounds, power: p.power }) {
                     Ok(()) => p.settings_failing = false,
                     Err(e) if !p.settings_failing => {
                         p.settings_failing = true;

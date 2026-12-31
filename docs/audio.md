@@ -216,7 +216,7 @@ the one `/wifi.keys` already proved (`utilities/56_wifi.md` 6):
 - **Bounded and tolerant.** Fixed-size, read in one piece; an unknown line is ignored and said once; a
   missing file means the defaults (volume 50, unmuted, the codec's first connected output); an `fs` that
   is absent or mid-restart costs a line in the log and the driver carries on with what it holds.
-- **System sounds are kept** with the rest. **`on`/`off` is NOT kept.** Audio comes up on at every boot; an `off` is for this session.
+- **System sounds are kept** with the rest. `off` and `off hard` are kept since 2026-12-31 (`power off`): audio stays off over a restart until `audio on` (`backlog/255`).
 - It makes `fs` a peer of the driver, reacquired by name when `fs` restarts (Commandment IX), arriving
   with the step that writes it (A4).
 

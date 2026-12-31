@@ -191,9 +191,9 @@ pub fn save(ctx: &ServiceContext, who: &str, entries: &[Entry], forgotten: Optio
 /// radio's name (`wire::radio_name`). Read beside `/system/shared/wifi/keys`, with the same settling rules.
 pub const RADIO_PATH: &[u8] = b"/system/shared/wifi/radio";
 
-/// What `/system/shared/wifi/radio` says.
+/// What `/system/shared/wifi/radio`, or another file of one word, says.
 pub enum Choice {
-    /// The radio by this name, `len` bytes of it.
+    /// This word, `len` bytes of it.
     Named([u8; 16], usize),
     /// No choice recorded - no file, or no filesystem.
     None,
@@ -201,13 +201,58 @@ pub enum Choice {
     Unreachable,
 }
 
-pub fn load_choice(ctx: &ServiceContext) -> Choice {
-    let mut req = [0u8; 3 + 32];
+pub fn load_choice(ctx: &ServiceContext) -> Choice { load_word(ctx, RADIO_PATH) }
+
+/// Which link the operator chose (`net use wifi|auto`): `wifi`, or `auto`. The radio keeps it for `nic-driver`, which holds no `fs` (`wire::OP_NET_CHOICE`).
+pub const LINK_PATH: &[u8] = b"/system/shared/wifi/link";
+
+/// Whether the operator turned this radio off (`wifi radio off`, `off hard`): `off`, `off hard`, or `on`. One file for each radio, since each is
+/// turned off on its own.
+pub fn power_path(who: &str) -> &'static [u8] {
+    match crate::wire::radio_name(who) {
+        "onboard" => b"/system/shared/wifi/power-onboard",
+        "usb" => b"/system/shared/wifi/power-usb",
+        _ => b"/system/shared/wifi/power-card",
+    }
+}
+
+/// After an `OP_RADIO` was served as `out[..n]`: keep what was asked for, and add to the reply whether it was written (1) or not (0). An off that the
+/// radio contradicts is not kept, nor is a refusal. An `on` is kept of a radio that is down too, or its restart would find the old `off`.
+pub fn note_power(ctx: &ServiceContext, who: &str, mode: u8, out: &mut [u8], n: usize) -> usize {
+    let off = mode == 0 || mode == crate::wire::RADIO_HARD_OFF;
+    let ok = out[0] == crate::wire::OK && !(off && out[3] == crate::wire::OFF_CONTRADICTED);
+    if !ok && !(out[0] == crate::wire::RADIO_DOWN && !off) { return n; }
+    let word: &[u8] = match mode { 0 => b"off", crate::wire::RADIO_HARD_OFF => b"off hard", _ => b"on" };
+    let saved = save_word(ctx, who, power_path(who), word);
+    if !ok { return n; }
+    out[n] = saved as u8;
+    n + 1
+}
+
+/// Write one word as a whole file in `DIR`. False, and said in the log, when `fs` did not take it.
+pub fn save_word(ctx: &ServiceContext, who: &str, path: &[u8], word: &[u8]) -> bool {
+    let mut req = [0u8; 3 + 48 + 16];
+    req[0] = TAG;
+    req[1] = FS_OP_WRITE;
+    req[2] = path.len() as u8;
+    let at = 3 + path.len();
+    req[3..at].copy_from_slice(path);
+    req[at..at + word.len()].copy_from_slice(word);
+    let ok = make_dir(ctx) && ask(ctx, &req[..at + word.len()]).is_some_and(|r| r.payload_bytes().get(1) == Some(&FS_OK));
+    if !ok {
+        ctx.log_fmt(format_args!("{}: {} was not written - fs refused or did not answer", who, core::str::from_utf8(path).unwrap_or("?")));
+    }
+    ok
+}
+
+/// The one word that such a file holds.
+pub fn load_word(ctx: &ServiceContext, path: &[u8]) -> Choice {
+    let mut req = [0u8; 3 + 48];
     req[0] = TAG;
     req[1] = FS_OP_READ;
-    req[2] = RADIO_PATH.len() as u8;
-    req[3..3 + RADIO_PATH.len()].copy_from_slice(RADIO_PATH);
-    let Some(r) = ask(ctx, &req[..3 + RADIO_PATH.len()]) else { return Choice::Unreachable };
+    req[2] = path.len() as u8;
+    req[3..3 + path.len()].copy_from_slice(path);
+    let Some(r) = ask(ctx, &req[..3 + path.len()]) else { return Choice::Unreachable };
     let p = r.payload_bytes();
     match p.get(1).copied() {
         Some(FS_OK) if p.len() >= 6 => {}

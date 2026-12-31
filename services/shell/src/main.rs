@@ -7094,7 +7094,7 @@ fn sub_help(ctx: &ShellCtx, util: &str, sub: &str) -> bool {
         ], false),
         ("net", "use") => help_block(ctx, "net use", "which link the frames go over", &[
             ("net use", "the link in use, and whether it was chosen", "net use"),
-            ("net use wifi", "wifi, although the cable is in; refused while no radio is joined. Lasts until `net use auto` or a reboot", "net use wifi"),
+            ("net use wifi", "wifi, although the cable is in; refused while no radio is joined. Kept until `net use auto`", "net use wifi"),
             ("net use auto", "the machine chooses: the cable while it is in, wifi when it is out", "net use auto"),
             ("which radio", "with two, that is `wifi hardware use onboard|usb`", "wifi hardware"),
         ], false),
@@ -7166,8 +7166,8 @@ fn sub_help(ctx: &ShellCtx, util: &str, sub: &str) -> bool {
             ("wifi forget <ssid>", "the key is wiped; the link, if any, is not touched", "wifi forget Bankole-WiFi"),
         ], false),
         ("wifi", "radio") => help_block(ctx, "wifi radio", "power the radio", &[
-            ("wifi radio on|off", "the firmware's switch: off disconnects first and says so; on rejoins", "wifi radio off"),
-            ("wifi radio off hard", "cut the CHIP's power and stay powered down; `wifi radio on` brings it back cold (~20 s)", "wifi radio off hard"),
+            ("wifi radio on|off", "the firmware's switch: off disconnects first and says so, and is kept over a restart; on rejoins", "wifi radio off"),
+            ("wifi radio off hard", "cut the CHIP's power and stay powered down, over a restart too; `wifi radio on` brings it back cold (~20 s)", "wifi radio off hard"),
             ("wifi radio powercycle", "cut and restore the CHIP's power and restart the driver on it - the radio comes back from power-on and rejoins", "wifi radio powercycle"),
         ], false),
         ("godspeed", "config") => help_block(ctx, "godspeed config", "the package manager's plain settings", &[
@@ -7412,7 +7412,7 @@ fn sub_help(ctx: &ShellCtx, util: &str, sub: &str) -> bool {
             ("audio on", "from off or off hard; the volume and the mute are re-applied and read back", "audio on"),
         ], false),
         ("audio", "off") => help_block(ctx, "audio off", "power the codec down", &[
-            ("audio off", "stops anything playing; the codec goes to its lowest power state", "audio off"),
+            ("audio off", "stops anything playing; the codec goes to its lowest power state, and stays off over a restart", "audio off"),
             ("audio off hard", "the whole controller held in reset - the closest HD Audio has to cutting power", "audio off hard"),
         ], false),
         ("audio", "play") => help_block(ctx, "audio play", "play a WAV file from disk", &[
@@ -12253,14 +12253,14 @@ fn cmd_audio(ctx: &ShellCtx, cwd: &Cwd, arg: &str, out: &mut Out) -> Result<(), 
         "info" => audio_info(ctx, out),
         "outputs" => audio_outputs(ctx, out),
         "debug" => audio_debug(ctx, out, rest),
-        "system" => audio_system_sounds(ctx, out, rest == "sounds on"),
-        "output" => audio_output_select(ctx, out, rest),
-        "volume" => audio_volume(ctx, out, volume.unwrap_or(0)),
-        "mute" => audio_mute(ctx, out, true),
-        "unmute" => audio_mute(ctx, out, false),
-        "on" => audio_power(ctx, out, audio_wire::POWER_ON),
-        "off" if rest == "hard" => audio_power(ctx, out, audio_wire::POWER_HARD_OFF),
-        "off" => audio_power(ctx, out, audio_wire::POWER_OFF),
+        "system" => audio_kept(ctx, out, |ctx, out| audio_system_sounds(ctx, out, rest == "sounds on")),
+        "output" => audio_kept(ctx, out, |ctx, out| audio_output_select(ctx, out, rest)),
+        "volume" => audio_kept(ctx, out, |ctx, out| audio_volume(ctx, out, volume.unwrap_or(0))),
+        "mute" => audio_kept(ctx, out, |ctx, out| audio_mute(ctx, out, true)),
+        "unmute" => audio_kept(ctx, out, |ctx, out| audio_mute(ctx, out, false)),
+        "on" => audio_kept(ctx, out, |ctx, out| audio_power(ctx, out, audio_wire::POWER_ON)),
+        "off" if rest == "hard" => audio_kept(ctx, out, |ctx, out| audio_power(ctx, out, audio_wire::POWER_HARD_OFF)),
+        "off" => audio_kept(ctx, out, |ctx, out| audio_power(ctx, out, audio_wire::POWER_OFF)),
         "play" => audio_play(ctx, cwd, out, rest),
         _ => audio_tone(ctx, out, rest),
     }
@@ -12780,6 +12780,19 @@ fn audio_power_now(ctx: &ShellCtx) -> Option<u8> {
     let r = audio_ask(ctx, &[audio_wire::OP_STATUS], AUDIO_REPLY_MS)?;
     let p = r.payload_bytes();
     (p.first() == Some(&audio_wire::OK) && p.len() >= audio_wire::STATUS_LEN).then(|| p[1])
+}
+
+/// Make a change with `change`, then say so when the driver could not write it. The driver writes after it has answered, and before it answers
+/// again, so the status asked for here is what became of this change.
+fn audio_kept(ctx: &ShellCtx, out: &mut Out, change: impl FnOnce(&ShellCtx, &mut Out) -> Result<(), ShellError>) -> Result<(), ShellError> {
+    change(ctx, out)?;
+    match audio_ask(ctx, &[audio_wire::OP_STATUS], AUDIO_REPLY_MS).as_ref().map(|m| m.payload_bytes()) {
+        Some(p) if p.first() == Some(&audio_wire::OK) && p.get(audio_wire::STATUS_LEN - 1) == Some(&1) =>
+            out.line(ctx, "not saved: the driver could not write it, so a restart goes back to what was set before"),
+        Some(_) => {}
+        None => out.line(ctx, "whether it was saved is not known: the driver has not said"),
+    }
+    Ok(())
 }
 
 fn audio_power(ctx: &ShellCtx, out: &mut Out, mode: u8) -> Result<(), ShellError> {
@@ -15134,6 +15147,13 @@ fn wifi_leave(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
     }
 }
 
+/// The byte after an `OP_RADIO` reply, where there is one: whether the choice was written (`godspeed_wifi::keyfile::note_power`).
+fn wifi_power_unsaved(ctx: &ShellCtx, out: &mut Out, p: &[u8]) {
+    if matches!(p.len(), 6 | 38) && p.last() == Some(&0) {
+        out.line(ctx, "not saved: the radio's driver could not write it, so a restart goes back to what was set before");
+    }
+}
+
 /// `wifi radio on|off` - power the radio. `off` disconnects first and says so.
 fn wifi_radio(ctx: &ShellCtx, out: &mut Out, on: bool) -> Result<(), ShellError> {
     use wifi_wire::*;
@@ -15150,6 +15170,7 @@ fn wifi_radio(ctx: &ShellCtx, out: &mut Out, on: bool) -> Result<(), ShellError>
     let p = r.payload_bytes();
     match p.first().copied() {
         Some(OK) => {
+            wifi_power_unsaved(ctx, out, p);
             let was_joined = p.get(1).copied().unwrap_or(0) != 0;
             // The third byte says whether anything changed; a driver that does not send one is read as
             // "changed", which is what the two-byte reply always meant.
@@ -15492,6 +15513,7 @@ fn wifi_radio_hard_off(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> 
     let p = r.payload_bytes();
     match p.first().copied() {
         Some(OK) => {
+            wifi_power_unsaved(ctx, out, p);
             let was_joined = p.get(1).copied().unwrap_or(0) != 0;
             let changed = p.get(2).copied().unwrap_or(1) != 0;
             if p.get(3).copied() == Some(3) {
@@ -15785,7 +15807,10 @@ fn net_unconfigured_reason(ctx: &ShellCtx) -> Option<&'static str> {
 }
 
 /// `nic-driver`'s answer to op 11: which link carries the frames, and whether an operator chose it.
-struct NetLinks { chosen: bool, cable: bool, carrier: u8, refused: u8 }
+struct NetLinks { chosen: bool, cable: bool, carrier: u8, refused: u8,
+    /// A change was made, and the radio's driver could not write it.
+    unsaved: bool,
+}
 
 /// Ask op 11, or set the choice with it: `[11]` ask, `[11, 1]` wifi, `[11, 0]` auto. Asking again is safe, so
 /// `net_query`'s repeat after a silent second is too. `Err` is why there is no answer, in words.
@@ -15794,7 +15819,8 @@ fn net_links(ctx: &ShellCtx, req: &[u8]) -> Result<NetLinks, &'static str> {
         NetQ::Aborted => Err("stopped"),
         NetQ::Timeout => Err("nic-driver did not answer"),
         NetQ::Reply(r) => match *r.payload_bytes() {
-            [11, chosen, cable, carrier, refused] => Ok(NetLinks { chosen: chosen != 0, cable: cable != 0, carrier, refused }),
+            [11, chosen, cable, carrier, refused, ref rest @ ..] =>
+                Ok(NetLinks { chosen: chosen != 0, cable: cable != 0, carrier, refused, unsaved: rest.first() == Some(&0) }),
             _ => Err("this machine's network driver cannot say"),
         },
     }
@@ -15889,11 +15915,12 @@ fn net_use(ctx: &ShellCtx, which: &str, out: &mut Out) -> Result<(), ShellError>
         match l.carrier { 1 => "the cable", 2 => "wifi", 3 => "wifi-usb", _ => "no link" },
         match (l.chosen, l.carrier) {
             (true, 1) => "wifi is chosen, but its radio is not joined, so the cable carries the frames until it is",
-            (true, _) => "chosen; `net use auto`, or a reboot, lets the machine choose again",
+            (true, _) => "chosen; `net use auto` lets the machine choose again",
             (false, _) => "auto: the cable while it is in, wifi when it is out",
         }));
     if !which.is_empty() {
         out.line(ctx, "each link has an address of its own, so open connections end and `net` shows the new one in a moment");
+        if l.unsaved { out.line(ctx, "not saved: the radio's driver could not write it, so a restart goes back to what was chosen before"); }
     }
     Ok(())
 }

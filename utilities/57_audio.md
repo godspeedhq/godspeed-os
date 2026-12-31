@@ -129,8 +129,8 @@ output headphone
 
 - **The driver owns the file and its folder.** It makes the folder at its first write. It reads the file
   once when it comes up and writes it after a change the codec
-  did not contradict - a setting the codec refused is not written. `on` and `off` are NOT kept: audio
-  comes up on at every boot.
+  did not contradict - a setting the codec refused is not written. `off` and `off hard` are kept too (`power off`),
+  so audio stays off over a restart until `audio on`.
 - **Never written while a tone plays.** A write blocks the driver, and a slow one mid-tone would starve
   the sound; a change made during a tone is written when it ends.
 - **Bounded and tolerant.** The file is read in one piece, at most 256 bytes; a line the driver does not

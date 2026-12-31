@@ -1,6 +1,6 @@
 # 255. Settings that are forgotten at a restart
 
-**Status: OPEN - every utility was looked through on 2026-12-31. The text size is built; the rest is below.**
+**Status: OPEN - every utility was looked through on 2026-12-31. The text size, the sound, the radio and the link are built; what a display is set to is left.**
 
 ## The rule
 
@@ -18,9 +18,9 @@
 | `net speed config`, `remote`, `events persist`, `godspeed config`, trust, installed packages | yes | each in its own folder |
 | history | yes | `/users/default/history` |
 | text size | built | `backlog/fixed/253` |
-| `net use wifi` | **no** | `nic-driver` forgets it |
-| `wifi radio off`, `off hard` | **no** | the radio is on again at a boot |
-| `audio off`, `off hard` | **no** | left out on purpose when it was built (`docs/audio.md`) |
+| `net use wifi` | built | `/system/shared/wifi/link`, kept by the radio's driver: `nic-driver` holds no `fs`, and asks the radio at its start |
+| `wifi radio off`, `off hard` | built | `/system/shared/wifi/power-<radio>`, one for each radio |
+| `audio off`, `off hard` | built | in the driver's own file, as `power off` |
 | `display brightness`, `margin`, `rotate`, `mirror` | **no** | a package has nowhere to write (`backlog/254`) |
 
 ## Not settings, and staying as they are
@@ -28,3 +28,12 @@
 - `hardware <device> off` is the same as pulling a device out, and is undone by plugging it in. Kept, it could leave a machine with no keyboard at every boot.
 - `restart <name> with <file>` is for trying a program on a development image, and ends at a boot by design.
 - The folder a prompt is in, background jobs, and a pending shutdown.
+
+## Seen on the X201, 2026-12-31
+
+Each was set, its driver restarted, and the setting found as it was left: `audio off`, `audio off hard`, `net use wifi`, `wifi radio off`.
+
+- **Not saved is said.** With a driver that could not write it, `net use wifi` answered "not saved". `osdev test audio` seals the settings file and looks for the same of the sound.
+- **Not tried: `wifi radio off hard` over a restart.** This card's power is not under its driver's control, so the command is refused and nothing is written. It needs a board whose radio can be cut.
+- **Not tried yet: a reboot of the whole machine.**
+- A radio that was turned off is on for a moment at each start: its driver brings it up before it reads the file.

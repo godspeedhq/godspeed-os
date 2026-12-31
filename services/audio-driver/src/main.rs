@@ -1538,6 +1538,7 @@ impl<'a> Player<'a> {
         out[20] = self.pin_device as u8;
         wire::put_u32(out, 21, sil);
         out[25] = self.system_sounds as u8;
+        out[26] = self.settings_failing as u8;
         wire::STATUS_LEN
     }
 
@@ -1908,6 +1909,7 @@ impl<'a> Player<'a> {
                     wire::POWER_ON => self.power_on(),
                     m => self.power_off(m == wire::POWER_HARD_OFF),
                 };
+                self.settings_dirty |= out[1] != wire::CONTRADICTED;
                 2
             }
             wire::OP_TONE => {
@@ -2112,7 +2114,9 @@ fn bring_up<'a>(ctx: &'a ServiceContext, m: &'a Registers, dma: Option<&'a Parts
         last_silence_ms: 0, last: None, system_sounds: true, last_sound: None,
         settings_dirty: false, settings_failing: false,
     };
+    let mut power = wire::POWER_ON;
     if let Some(s) = settings::load(ctx, &mut gs::fs::Fs::new(ctx).patience_secs(settings::PATIENCE_SECS), "audio-driver", DEFAULT_VOLUME) {
+        power = s.power;
         p.volume = s.volume;
         p.muted = s.muted;
         p.system_sounds = s.system_sounds;
@@ -2148,6 +2152,10 @@ fn bring_up<'a>(ctx: &'a ServiceContext, m: &'a Registers, dma: Option<&'a Parts
             }
         }
         None => ctx.log("audio-driver: the output path has no amplifier - volume cannot be set on this codec"),
+    }
+    if power != wire::POWER_ON {
+        let v = p.power_off(power == wire::POWER_HARD_OFF);
+        ctx.log_fmt(format_args!("audio-driver: turned off before the restart, and turned off again - {}; `audio on` turns it on", verdict_word(v)));
     }
     Device::Ready(p)
 }
@@ -2281,7 +2289,7 @@ fn serve(ctx: &ServiceContext, irq: &Irq, mut dev: Device) -> ! {
             p.service(irq);
             if p.settings_dirty && p.tone.is_none() {
                 p.settings_dirty = false;
-                match settings::save(&mut gs::fs::Fs::new(ctx).patience_secs(settings::PATIENCE_SECS), "audio-driver", Settings { volume: p.volume, muted: p.muted, output: p.output_chosen, system_sounds: p.system_sounds }) {
+                match settings::save(&mut gs::fs::Fs::new(ctx).patience_secs(settings::PATIENCE_SECS), "audio-driver", Settings { volume: p.volume, muted: p.muted, output: p.output_chosen, system_sounds: p.system_sounds, power: p.power }) {
                     Ok(()) => p.settings_failing = false,
                     Err(e) if !p.settings_failing => {
                         p.settings_failing = true;
