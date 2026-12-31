@@ -54,11 +54,11 @@ The first changes nothing in the machine, so it was tried first, on 2026-12-31, 
 | volume up | 0x6E | nothing changed; the low four bits read 7 throughout |
 | Fn+F3, Fn+F5 | none | nothing |
 
-Whether a bit flips once for a press, or on the press and again on the release, is not settled: ThinkVantage flipped four times. Fn+F12 was not pressed. This laptop has no microphone
+A bit flips once for a press, however long it is held, and not again when the key is let go. Fn+F12 was not pressed. This laptop has no microphone
 mute button. The first look at the chip was every 0.7 seconds; these bytes were read ten times a second.
 
 **Decided 2026-12-31.** ThinkVantage shows how the machine is, Fn+Space switches between normal and larger text, and Fn+F7 between the laptop's screen and the dock's monitor. Fn+F3 and Fn+F5 come
 last: they need the handshake, and what they would do has commands already.
 
 The bytes are a device kind of their own, `key_memory` (`docs/embedded-controller.md` 6), so that the embedded controller's driver is not given them. A driver package, `thinkpad-keys`, reads them ten times a second, says in the log
-which key was used, and tells `hardware status` how bright the screen is. It runs on the X201; no key has been pressed for it yet. To build: a way from it to what acts on the key, in which only the keyboard controller's driver types; larger text in the console; a second screen in the display's driver.
+which key was used, and tells `hardware status` how bright the screen is. For a key that does something it tells `pc-keyboard`, the only one of the two that may type, and that one signals the shell. ThinkVantage works (`backlog/fixed/243`), and so does Fn+Space (`backlog/fixed/249`), both on the X201 on 2026-12-31. To build: a second screen in the display's driver, for Fn+F7.

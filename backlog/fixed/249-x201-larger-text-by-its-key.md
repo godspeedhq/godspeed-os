@@ -1,6 +1,6 @@
 # 249. X201: larger text on the screen, by its own key
 
-**Status: OPEN - 2026-12-31**
+**Status: FIXED - 2026-12-31**
 
 A ThinkPad's Fn+Space makes what is on the screen larger under other systems. The X201's firmware does nothing by itself for it: the key leaves a mark in the clock's memory, which
 `thinkpad-keys` reads (`backlog/230`).
@@ -13,3 +13,6 @@ prompt, asks the `console` service for the other size. A program that has the wh
 fits goes to the scrollback, and the cursor stays on its character. The size is not kept over a restart.
 
 `services/console/src/reflow.rs` does the wrapping, and its tests run on every build.
+
+**On the X201, 2026-12-31:** four presses, larger and normal twice, each answered at once in the log (89 by 24, 139 by 39). A list of twenty packages and a half-typed line under it stayed as they were,
+larger and back. `osdev test shell` sends the same byte twice and reads both sizes.

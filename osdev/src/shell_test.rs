@@ -1044,7 +1044,7 @@ pub fn run(image_path: &Path, smp: u32) {
         Some(r) => check!(r.contains(&format!("{}", smp + 1)), "hardware: two sections pipe as one table (cores + 1 rows)"),
         None => { println!("shell-test: FAIL - timed out after `hardware cpu,memory | count`"); fail += 1; }
     }
-    // The key for larger text (backlog/249), as a laptop's driver sends it, and again for the size it was.
+    // The key for larger text (backlog/fixed/249), as a laptop's driver sends it, and again for the size it was.
     for size in ["larger", "normal"] {
         send(&mut write_half, &[0x86]);
         match collect_until(&buf, &mut cursor, b" rows", Duration::from_secs(10)) {

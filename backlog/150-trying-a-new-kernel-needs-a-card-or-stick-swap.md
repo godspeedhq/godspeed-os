@@ -173,6 +173,10 @@ Step 4 is the one that matters: without it, one bad kernel means a swap again.
   repository's key trusts it for the OS only.
 - **`from` is for that one command.** The next plain `os upgrade` looks at the official address again, so a test against
   another one does not quietly stay.
+- **The official address is the registry's**, `registry.godspeedhq.org`, in a section of its own for OS releases: they are not packages, and an image is larger than a package's 2 MiB. The address is
+  ours, the OS already speaks to it, and it can answer what the newest release for a board is. A GitHub release holds the same files, for a person and as a second copy. Neither is trusted: the
+  signature is, by a key that is never kept at the registry, and an older release is refused unless `os rollback` asks for it.
+- **It is never held in memory whole.** It is downloaded to a file in pieces, its signature is checked, and it is written to the other copy in pieces and read back.
 - **The file names the board**, not only the architecture: a kernel for one AArch64 board is not a kernel for another.
 - **Signed by a key for the OS alone.** No package publisher's key, and no key for the package registry, can sign one.
 - **`godspeed-pm` downloads and unpacks; something smaller writes the boot disk**, after checking the signature again.
