@@ -3010,8 +3010,10 @@ fn run_replace_test() {
     let changed = |name: &str, from: &str, to: &str| {
         let mut b = elf(name);
         assert_eq!(from.len(), to.len());
-        let at = b.windows(from.len()).position(|w| w == from.as_bytes()).unwrap_or_else(|| panic!("{name} holds no `{from}`"));
-        b[at..at + to.len()].copy_from_slice(to.as_bytes());
+        // Every copy: the compiler may keep a text that is used twice twice, and which one a command prints is its choice.
+        let at: Vec<usize> = (0..=b.len() - from.len()).filter(|&i| &b[i..i + from.len()] == from.as_bytes()).collect();
+        assert!(!at.is_empty(), "{name} holds no `{from}`");
+        for i in at { b[i..i + to.len()].copy_from_slice(to.as_bytes()); }
         b
     };
     let pack = |seed: &[u8; 32], name: &str, image: &[u8], extra: &str| {

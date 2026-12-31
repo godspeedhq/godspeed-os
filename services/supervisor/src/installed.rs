@@ -59,7 +59,7 @@ pub const ANSWER_MAX: usize = 2 + MAX_INSTALLED * (NAME_MAX + 2);
 /// The most lines of it one boot starts in order.
 const BOOT_MAX: usize = 128;
 /// The largest image an installed package may have. One region of this size is asked for, once, at the first install.
-pub const IMAGE_MAX: usize = 1024 * 1024;
+pub const IMAGE_MAX: usize = 2 * 1024 * 1024;
 /// The most memory an installed package is given, whatever its contract says.
 pub const MEMORY_MAX: u64 = 64 * 1024 * 1024;
 /// ...and what it is given when its contract names no limit.

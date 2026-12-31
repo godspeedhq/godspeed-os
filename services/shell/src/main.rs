@@ -10852,15 +10852,14 @@ struct HwSaved {
 fn hw_heads(line: &str) -> Option<[usize; 5]> {
     let mut at = [0; 5];
     for (a, head) in at.iter_mut().zip(["DEVICE", "KIND", "DRIVER", "STATE", "DETAIL"]) { *a = line.find(head)?; }
-    Some(at)
+    // A saved report is a file like any other: headings in another order are no report.
+    at.windows(2).all(|w| w[0] < w[1]).then_some(at)
 }
 
 /// One field of a saved overview line, by the column `hw_print` puts it in.
 fn hw_col(line: &str, from: usize, to: usize) -> &str {
     let b = line.as_bytes();
-    if from >= b.len() { return ""; }
-    let to = to.min(b.len());
-    core::str::from_utf8(&b[from..to]).unwrap_or("").trim()
+    core::str::from_utf8(b.get(from..to.min(b.len())).unwrap_or(&[])).unwrap_or("").trim()
 }
 
 /// `hardware compare <report>`: what changed since a saved `hardware` or `hardware report` - a device
@@ -15640,7 +15639,12 @@ fn net_status(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
     let nreq = Message::from_bytes(&[3u8]);
     match net_query(ctx, "nic-driver", &nreq, 3, None) {
         NetQ::Aborted => { term::println(ctx, "net: aborted"); return Ok(()); }
-        NetQ::Timeout => {} // no nic diagnostic this time - fall through to the net-stack status
+        // Started only where the machine has a card it drives, so with none there is nobody to answer.
+        NetQ::Timeout if !task_running(ctx, "nic-driver") => {
+            nic_link_up = false;
+            out.line(ctx, "link     none - nic-driver is not running: this machine has no network card it drives (`hardware pci` names the cards)");
+        }
+        NetQ::Timeout => out.line(ctx, "link     unknown - nic-driver did not answer"),
         NetQ::Reply(r) => {
             let p = r.payload_bytes();
             if p.first() == Some(&2) {

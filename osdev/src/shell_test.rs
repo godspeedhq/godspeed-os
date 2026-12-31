@@ -12725,7 +12725,7 @@ pub fn run_gsp(image_path: &Path, persist_path: &str, smp: u32) {
             // answer arrives on, and the `inspect` below then read as "not a record stream" (found here,
             // 2026-10-18). The shell's requests now go through its reply mailbox; this is the test that they do.
             let netless = run!(b"net\r", 30);
-            check!(netless.contains("link     down"), "`net` answers with no network");
+            check!(netless.contains("link     none - nic-driver is not running"), "`net` says the machine has no network card (backlog/fixed/241)");
             let old_insp = run!(b"godspeed inspect hello-utility-0.3.0.gsp\r", 300);
             check!(old_insp.contains("installing it would ask"), "inspecting an old file says installing it would ask");
             check!(!old_insp.contains("does not read as an answer"), "and `net`'s late answers did not become this command's");
@@ -13031,6 +13031,13 @@ pub fn run_kinds(image_path: &Path, persist_path: &str, smp: u32) {
     let _ = run!(b"hardware report | write /hw239.txt\r", 60);
     let hw = run!(b"hardware compare /hw239.txt\r", 40);
     check!(hw.contains("0 changed, "), "`hardware compare` reads a report whose columns are wider than usual (backlog/fixed/239)");
+    // A report edited so that its headings run backwards is read as no report, and the shell is still here.
+    let _ = run!(b"echo pci | write /hw239.txt\r", 20);
+    let _ = run!(b"echo '  DETAIL STATE DRIVER KIND DEVICE' | write append /hw239.txt\r", 20);
+    let _ = run!(b"echo '  00:00.0 a b c d e f g h i j k l m' | write append /hw239.txt\r", 20);
+    let hw = run!(b"hardware compare /hw239.txt\r", 40);
+    check!(!hw.contains("shell died") && !hw.contains("panic") && run!(b"echo still-here\r", 20).contains("still-here"),
+           "`hardware compare` survives a report whose headings are out of order");
     let _ = run!(b"delete /hw239.txt\r", 20);
 
     // RESTARTED WHERE ASKED (backlog/fixed/184): a package on the core named, and a word that is no core refused.

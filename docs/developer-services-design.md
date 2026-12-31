@@ -1145,7 +1145,7 @@ stops it, forgotten first so its death notice restarts nothing. The fetched copy
 ### 12.2 What it needed
 
 - **`Region`** (`sdk/rust/src/memory.rs`), the task's own `AllocMem` pages as a slice: a fourth permitted SDK
-  module (CLAUDE.md 18.1 amendment). One 1 MiB region, asked for at the first install and reused; no free exists.
+  module (CLAUDE.md 18.1 amendment). One region (2 MiB since 2026-12-31, 1 MiB before), asked for at the first install and reused; no free exists.
 - **Three supervisor commands** (`supcmd::INSTALL`, `UNINSTALL`, `INSTALLED`) and `supervisor` as a peer of
   `godspeed-pm`.
 - **`check.rs`** shared by both, so "intact" means one thing; `godspeed verify` uses it too, and now also checks the

@@ -16,7 +16,7 @@ include!("trim_elf.rs");
 /// The publisher a replacement names (`BUILT_IN`, services/godspeed-pm/src/check.rs).
 const PUBLISHER: &str = "built-in";
 /// The largest image the supervisor holds (`IMAGE_MAX`, services/supervisor/src/installed.rs).
-const IMAGE_MAX: usize = 1024 * 1024;
+const IMAGE_MAX: usize = 2 * 1024 * 1024;
 /// The longest contract the supervisor reads from one (`BUILT_IN_CONTRACT_MAX`, services/godspeed-pm/src/check.rs).
 const CONTRACT_MAX: usize = 8 * 1024;
 
