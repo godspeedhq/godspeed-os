@@ -62,6 +62,11 @@ and in interrupt/route.rs:
                  (MISCIS-Lean `IrqLife.release`: a dying task's routes go and their lines close). With killOrder's
                  routes-before-endpoint, no route ever names a dead endpoint (`RoutesLive`).
 
+and in arch/x86_64/device_port.rs, with killOrder's claim before a dead task's device is given up:
+
+  portTurn       an access to the memory sticks' bus and its release each hold one lock, and the access looks whether its task is dead
+                 inside it, so a task being killed cannot take the bus after the kill gave it back.
+
 and in ipc/routing.rs, the mark that makes the look's answer safe between a dequeue and the install:
 
   landSet        dequeue_locked and call_dequeue set `landing` in the same hold of the table lock that takes the
@@ -85,6 +90,7 @@ SCHED = os.path.join(ROOT, "kernel", "src", "task", "scheduler.rs")
 DISPATCH = os.path.join(ROOT, "kernel", "src", "syscall", "dispatch.rs")
 ALLOCATOR = os.path.join(ROOT, "kernel", "src", "memory", "allocator.rs")
 TASKMOD = os.path.join(ROOT, "kernel", "src", "task", "mod.rs")
+PORT = os.path.join(ROOT, "kernel", "src", "arch", "x86_64", "device_port.rs")
 ROUTE = os.path.join(ROOT, "kernel", "src", "interrupt", "route.rs")
 ROUTING = os.path.join(ROOT, "kernel", "src", "ipc", "routing.rs")
 
@@ -163,6 +169,9 @@ RULES = [
     ("killOrder (claim, then wait)", rule_ordered("kill_task_by_slot", [
         "TASK_STATE[slot].store(TaskState::Dead as u8, Ordering::SeqCst)",
         "core_still_using(cid, slot)"])),
+    ("killOrder (claim, then device)", rule_ordered("kill_task_by_slot", [
+        "TASK_STATE[slot].store(TaskState::Dead as u8, Ordering::SeqCst)",
+        "quiesce_device_of(slot, take_task_hw_bdf(slot))"])),
     ("killOrder (routes, then endpoint)", rule_ordered("kill_task_by_slot", [
         "crate::interrupt::route::unregister_endpoint(ep)",
         "crate::ipc::routing::kill_endpoint(ep_id)",
@@ -243,6 +252,7 @@ DISPATCH_RULES = [
 
 # Each mutant breaks one rule's order in a copy of the source; the rule must then fail.
 MUTANTS = [
+    ("killOrder (claim, then device)", "            quiesce_device_of(slot, take_task_hw_bdf(slot));\n", ""),
     ("leavingFirst",
      "    CORE_LEAVING.get(cid).0.store(leaving as u64, Ordering::SeqCst);\n    CORE_CURRENT.get(cid).store(to, Ordering::SeqCst);",
      "    CORE_CURRENT.get(cid).store(to, Ordering::SeqCst);\n    CORE_LEAVING.get(cid).0.store(leaving as u64, Ordering::SeqCst);"),
@@ -315,6 +325,19 @@ TASK_MUTANTS = [
     ("privMint", "power_off:       bits & privbits::POWER_OFF       != 0,",
      "power_off:       bits & privbits::CPU_CLOCK       != 0,"),
     ("privMint", "            gpio:            bits & privbits::GPIO            != 0,\n", ""),
+]
+
+PORT_RULES = [
+    ("portTurn (access)", rule_ordered("stick_access", [
+        "STICK_LOCK.lock_irq()", "scheduler::current_task_is_dead()", "memory_sticks(op, val)"])),
+    ("portTurn (release)", rule_ordered("release", ["STICK_LOCK.lock_irq()", "memory_sticks(3, 2)"])),
+    ("portTurn (way in)", rule_ordered("access", ["return stick_access(op, val);"])),
+]
+
+PORT_MUTANTS = [
+    ("portTurn (access)", "    if scheduler::current_task_is_dead() { return PortAnswer::Unanswered; }\n", ""),
+    ("portTurn (release)", "        let _turn = STICK_LOCK.lock_irq();\n", ""),
+    ("portTurn (way in)", "return stick_access(op, val);", "return memory_sticks(op, val);"),
 ]
 
 ROUTE_RULES = [
@@ -412,6 +435,7 @@ def main():
              ("allocator.rs", ALLOCATOR, ALLOC_RULES, ALLOC_MUTANTS),
              ("task/mod.rs", TASKMOD, TASK_RULES, TASK_MUTANTS),
              ("interrupt/route.rs", ROUTE, ROUTE_RULES, ROUTE_MUTANTS),
+             ("arch/x86_64/device_port.rs", PORT, PORT_RULES, PORT_MUTANTS),
              ("ipc/routing.rs", ROUTING, ROUTING_RULES, ROUTING_MUTANTS)]
     bad, dead = [], []
     for fname, path, rules, mutants in files:
@@ -434,7 +458,7 @@ def main():
         return 1
     print(f"source order: {len(RULES)} orders hold in scheduler.rs, {len(DISPATCH_RULES)} in dispatch.rs, "
           f"{len(ALLOC_RULES)} in allocator.rs, {len(TASK_RULES)} in task/mod.rs, {len(ROUTE_RULES)} in "
-          f"interrupt/route.rs and {len(ROUTING_RULES)} in ipc/routing.rs, and each fails on its mutant")
+          f"interrupt/route.rs, {len(PORT_RULES)} in arch/x86_64/device_port.rs and {len(ROUTING_RULES)} in ipc/routing.rs, and each fails on its mutant")
     return 0
 
 

@@ -26,6 +26,7 @@
 //!
 //! **`memory_sticks` is a bus with up to four sticks on it.** [`Ports::command`] with 1 asks for the bus and with 2 gives it back. In between, write the number of a byte
 //! with [`Ports::write`], start its read with the stick's address (0x50 to 0x53), wait on the status, and [`Ports::read`] it. No stick can be written to.
+//! Only a driver that has the bus may write: [`Ports::write`] without it ends the driver, as any access the device does not have does.
 //!
 //! What a byte MEANS, when to read it and how long to wait are the device's, and stay in its driver.
 //!

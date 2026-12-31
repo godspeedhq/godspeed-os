@@ -9804,7 +9804,7 @@ fn hw_kind(kind: u32) -> Option<(&'static str, &'static str, &'static str)> {
         hwclass::EMBEDDED_CONTROLLER => ("soc", "embedded-controller", "embedded controller"),
         hwclass::SECURITY_CHIP => ("soc", "security-chip", "security chip (TPM)"),
         hwclass::KEY_MEMORY => ("soc", "key-memory", "key memory (clock)"),
-        hwclass::PROCESSOR_TEMPERATURE => ("soc", "processor-temperature", "processor temperature"),
+        hwclass::PROCESSOR_TEMPERATURE => ("soc", "temperature", "processor sensor"),
         hwclass::MEMORY_STICKS => ("soc", "memory-sticks", "memory sticks' bus"),
         _ => return None,
     })
@@ -10093,7 +10093,10 @@ fn hw_gather(ctx: &ShellCtx, f: &mut HwFacts) {
                     Some(k) => HwText::of(format_args!("{}", k)),
                     None => HwText::of(format_args!("class {:#08x}", d.class)),
                 };
-                let package = pkg[..np].iter().find(|(w, _)| matches!(w, HwPkg::Device { bdf, .. } if *bdf != 0 && *bdf == d.bdf)); // 0: on no bus
+                let package = pkg[..np].iter().find(|(w, _)| matches!(w, HwPkg::Device { bdf, .. } if *bdf != 0 && *bdf == d.bdf)) // 0: on no bus
+                    // Held by kind, since its registers are at ports. The kernel knows that kind on this one chip only (`docs/memory-sticks.md`).
+                    .or_else(|| pkg[..np].iter().find(|(w, _)| (d.vendor, d.device) == (0x1022, 0x790b)
+                        && matches!(w, HwPkg::Device { key, .. } if *key == supcmd::KIND_KEY | hwclass::MEMORY_STICKS)));
                 match driver_for(d.class, d.bdf) {
                     // An installed package holds it, whatever built-in driver would. That one stands down for it.
                     own if package.is_some() => {
@@ -10171,6 +10174,8 @@ fn hw_gather(ctx: &ShellCtx, f: &mut HwFacts) {
     for (what, name) in &pkg[..np] {
         let HwPkg::Device { key, bdf: 0 } = what else { continue };
         if key & supcmd::KIND_KEY == 0 { continue; }
+        // Shown on its chip above.
+        if *key == supcmd::KIND_KEY | hwclass::MEMORY_STICKS && f.pci_bus { continue; }
         let Some((section, dev, kind)) = hw_kind(key & !supcmd::KIND_KEY) else { continue };
         let mut r = HwRow::EMPTY;
         r.section = section;

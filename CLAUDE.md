@@ -403,7 +403,8 @@ os/
                          #   handshake, kill, reuse) and dispatch.rs (charge, deliver, a mint, a call's
                          #   one-shot copy and its end, a sent cap's move), allocator.rs (zero before
                          #   map), task/mod.rs (a privilege is minted as the resource it was checked
-                         #   against) and interrupt/route.rs (a released route's line is masked); runs its
+                         #   against) and interrupt/route.rs (a released route's line is masked) and
+                         #   arch/x86_64/device_port.rs (a dying task cannot take back the memory sticks' bus); runs its
                          #   own mutants every time
     grant_table_check.py #   MISCIS-Lean's `GrantTable.lean` is the privileges and send peers Commandment VII
                          #   pins per spawn row, and the supervisor sets a spawn's privileges and peers from

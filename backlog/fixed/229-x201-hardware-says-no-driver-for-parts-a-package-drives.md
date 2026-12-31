@@ -17,3 +17,6 @@ package reads the same way, and the count of parts without a driver includes the
 
 On the X201 one part, `00:16.3`: the management engine's serial line, which the kernel itself uses as this laptop's console. On the T630 three: the memory sticks' bus
 (`backlog/fixed/234`), the sound that goes with the picture (`backlog/236`) and the security processor (`backlog/not_required/237`).
+
+Since 2026-12-31 the T630's memory sticks' bus names its driver too. That driver holds the device by kind and not by its place on the bus, so nothing joined the two, and the view showed the chip
+without a driver and the driver on a row of its own.

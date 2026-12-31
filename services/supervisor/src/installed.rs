@@ -1310,7 +1310,7 @@ impl Installed {
                 // The kernel gives one answer for every refusal but two, and says which it was in the log. For a device that is on no bus the
                 // usual one is that this machine has none, which nobody can look up beforehand: it is said as likely, not as known.
                 Err(match (&e, checked.contract.device_kind) {
-                    (godspeed_sdk::Error::InvalidArgument, Some((_, name))) => text(format_args!("the kernel did not start it: most likely this machine has no {}, and the serial log says", name)),
+                    (godspeed_sdk::Error::InvalidArgument, Some((_, name))) => text(format_args!("the kernel did not start it: most likely this machine has no {} (the serial log says why)", name)),
                     _ => text(format_args!("the kernel refused to start it: {:?}", e)),
                 })
             }

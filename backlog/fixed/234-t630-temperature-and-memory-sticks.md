@@ -54,7 +54,7 @@ carrizo-sticks: ready, 2 memory stick(s), 8192 MiB
 ```
 
 The checksum in each stick's description is right. The speed is what the stick can do, not what the machine runs it at. Killed, the driver came back and read both again. It was killed after it had
-given the bus back, so the kernel giving it back in the middle of a read was not seen.
+given the bus back, so the kernel giving it back in the middle of a read was not seen then (`backlog/fixed/263` has it).
 
 QEMU: `adv` 20/0, `kinds` 38/0. No machine in QEMU has this bus.
 

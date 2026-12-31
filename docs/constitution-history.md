@@ -1177,7 +1177,7 @@ rule in the same change, with its date added to that section's History line.
 > same controller can write to a stick, and a wrong byte ruins one for good. `DevicePort` serves it as a fifth device: the driver may ask for the bus, give it back, say which byte it wants, and
 > start the read of that byte from one of four addresses. The kernel sets the read bit, refuses every other command, waits for nothing and does not know what a byte means. The chipset's own small
 > controller may use the same bus, so nothing starts before the turn is the driver's, and the kernel gives the turn back when the driver dies: without that, a dead driver would shut the other out until
-> the machine is reset. No system call and no privilege is added.
+> a later driver gave it back (a restart does not: seen on the T630). No system call and no privilege is added.
 
 ## 13.2 Placement Field (Strict)
 

@@ -13140,7 +13140,7 @@ pub fn run_kinds(image_path: &Path, persist_path: &str, smp: u32) {
     let gone = run!(b"godspeed uninstall godspeed/kind-keeps yes\r", 120);
     check!(gone.contains("its settings, for when it is installed again"), "uninstalled, its settings are kept, and it says where");
 
-    // A DEVICE THIS MACHINE HAS NOT GOT, and which is on no bus where it could be looked up (`backlog/261`): not started, and in words.
+    // A DEVICE THIS MACHINE HAS NOT GOT, and which is on no bus where it could be looked up (`backlog/fixed/261`): not started, and in words.
     let none = run!(b"godspeed install /users/default/kind-absent-0.1.0.gsp yes\r", 240);
     check!(none.contains("most likely this machine has no processor_temperature") && !none.contains("InvalidArgument"),
            "a driver for a device this machine has not got is not started, and the answer names the device");

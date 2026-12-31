@@ -13,7 +13,8 @@
 
 use super::{acpi, inb, interrupts, ioapic, outb, pci, rtc};
 use core::sync::atomic::{AtomicU16, AtomicU8, Ordering};
-use crate::task::{kind, PortAnswer};
+use crate::smp::SpinLock;
+use crate::task::{kind, scheduler, PortAnswer};
 
 /// The PC keyboard controller (Intel's 8042, or what behaves as one): data, and status when read or command when written.
 const KEYBOARD_DATA: u16 = 0x60;
@@ -152,7 +153,23 @@ fn memory_sticks(op: u64, val: u8) -> PortAnswer {
 /// The task that was granted a device of `kind` is gone. The memory sticks' bus is given back, or the machine's own controller could never
 /// use it again. The others hold nothing.
 pub fn release(kind: u32) {
-    if kind == kind::MEMORY_STICKS { let _ = memory_sticks(3, 2); }
+    if kind == kind::MEMORY_STICKS {
+        let _turn = STICK_LOCK.lock_irq();
+        let _ = memory_sticks(3, 2);
+    }
+}
+
+/// Held for each whole access to the memory sticks' bus and for its release. A kill marks the task dead, then calls `release`, and does not wait
+/// for the core the task is on: without this, an access under way there could take the bus just after it was given back, for a task that is
+/// gone. An access now either ended before the release or finds its task dead (`stick_access`). Interrupts are off for the hold, a few port
+/// accesses, so the stop that a kill sends cannot leave it held.
+static STICK_LOCK: SpinLock<()> = SpinLock::new(());
+
+/// The calling driver's one access to the memory sticks' bus, if it is still alive once the bus is its own to touch.
+fn stick_access(op: u64, val: u8) -> PortAnswer {
+    let _turn = STICK_LOCK.lock_irq();
+    if scheduler::current_task_is_dead() { return PortAnswer::Unanswered; }
+    memory_sticks(op, val)
 }
 
 /// The device of `kind`: its data port, its status and command port, and the commands that stay within it.
@@ -181,7 +198,7 @@ pub fn present(kind: u32) -> bool {
 pub fn access(kind: u32, op: u64, val: u8) -> PortAnswer {
     if kind == kind::KEY_MEMORY { return key_memory(op, val); }
     if kind == kind::PROCESSOR_TEMPERATURE { return processor_temperature(op); }
-    if kind == kind::MEMORY_STICKS { return memory_sticks(op, val); }
+    if kind == kind::MEMORY_STICKS { return stick_access(op, val); }
     let Some((data, status, allowed)) = device(kind) else { return PortAnswer::Unanswered };
     if op == 3 && !allowed(val) { return PortAnswer::Refused; }
     // SAFETY: the two ports are the device's own. Only the task granted the device gets here, a spawn

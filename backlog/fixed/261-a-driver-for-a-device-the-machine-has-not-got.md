@@ -1,6 +1,6 @@
 # 261. A driver for a device the machine has not got fails with `InvalidArgument`
 
-**Status: OPEN - built 2026-12-31, to be seen on the X201.** Found by offering the X201 the driver of the T630's temperature (`backlog/fixed/234`).
+**Status: FIXED 2026-12-31, seen on the X201.** Found by offering the X201 the driver of the T630's temperature (`backlog/fixed/234`).
 
 The kernel refused it, rightly, and its log said why: "this machine has no processor temperature this kernel can read". The person who typed `godspeed install` was
 shown another thing:
@@ -15,3 +15,5 @@ shown another thing:
 answer names the device, says "most likely", because the kernel's number does not prove it, and points at the serial log, which does.
 
 A PCI or USB device is looked up first, and its absence was already said in words.
+
+On the X201, offered the T630's `carrizo-thermal`: "the kernel did not start it: most likely this machine has no processor_temperature". The end of the sentence was reworded after that.

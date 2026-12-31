@@ -16,7 +16,7 @@ The device kind is `memory_sticks`, and `gs::driver::ports` gives it.
 | Call | What it does |
 |---|---|
 | `command(1)` | asks for the bus. False while the machine's own small controller has it |
-| `write(n)` | says which byte is wanted. Only while the bus is ours |
+| `write(n)` | says which byte is wanted. Only while the bus is ours: without it, `gs` ends the driver |
 | `command(0x50)` to `command(0x53)` | starts the read of that byte from the stick in that place. False while one is under way |
 | `status()` | bit 0: under way. Bit 1: done. Bits 2 to 4: nobody answered, two spoke at once, or it failed |
 | `read()` | the byte that came |
@@ -24,7 +24,10 @@ The device kind is `memory_sticks`, and `gs::driver::ports` gives it.
 
 Any other command is refused and said in the log. The driver does the waiting, and the kernel none.
 
-The turn matters: the chipset has a small controller of its own that may use the same bus. A driver that dies while it has the turn does not keep it, because the kernel gives the bus back.
+The turn matters: the chipset has a small controller of its own that may use the same bus. A driver that dies while it has the turn does not keep it, because the kernel gives the bus back. The kernel holds one lock for each access and for that, and an access looks whether its driver is dead first,
+so an access that was under way on another core cannot take the bus again after.
+
+A restart of the machine in the middle of a read does leave the bus taken, because the mark is the chipset's and outlives it (seen on the T630). The next start of a driver takes it, reads, and gives it back.
 
 ## 3. Where it exists
 
