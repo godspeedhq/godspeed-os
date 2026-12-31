@@ -1306,7 +1306,12 @@ impl Installed {
                     if held.is_some_and(|h| h.fronted()) && alive(ctx, LINK) { let _ = ctx.kill(LINK); }
                     ctx.log_fmt(format_args!("supervisor: installed {} did not start - its device goes back to {}", pkg, holder));
                 }
-                Err(text(format_args!("the kernel refused to start it: {:?}", e)))
+                // The kernel gives one answer for every refusal but two, and says which it was in the log. For a device that is on no bus the
+                // usual one is that this machine has none, which nobody can look up beforehand: it is said as likely, not as known.
+                Err(match (&e, checked.contract.device_kind) {
+                    (godspeed_sdk::Error::InvalidArgument, Some((_, name))) => text(format_args!("the kernel did not start it: most likely this machine has no {}, and the serial log says", name)),
+                    _ => text(format_args!("the kernel refused to start it: {:?}", e)),
+                })
             }
         }
     }

@@ -34,6 +34,7 @@ before `LAYOUT_RELEASE`; the suite says so).
 | `kind-{service,utility,app,driver}-0.1.0.gsp` | `osdev test kinds` | one of each kind, exactly as the CLI scaffolds it; the driver drives QEMU's `edu` by registers, interrupt and DMA |
 | `kind-slow-0.1.0.gsp` | `osdev test kinds` | the utility template, which says what it is doing with `gs::program::progress`, an escape sequence in it, is silent for 8 seconds, and prints `done` |
 | `kind-keeps-0.1.0.gsp` | `osdev test kinds` | a service with `settings = true`: counts its starts in its settings file (`gs::settings`); its source is `kind-keeps/` beside it |
+| `kind-absent-0.1.0.gsp` | `osdev test kinds` | what `godspeed new driver kind-absent --device processor_temperature` writes, unchanged: a driver for a device QEMU has not got |
 | `kind-nic-0.1.0.gsp` | `osdev test driver-packages` | takes the ethernet device over from `nic-driver` and reads its MAC (e1000 or RTL8168), read-only |
 | `kind-chip-0.1.0.gsp` | `osdev test driver-packages` | names one chip, the RTL8139 (`hw_pci_id = "10ec:8139"`), on a machine that has an e1000 first, and reads its MAC, read-only |
 | `kind-nochip-0.1.0.gsp` | `osdev test driver-packages` | the same package naming the RTL8168 (`10ec:8168`), which QEMU has not got: it must not be started |

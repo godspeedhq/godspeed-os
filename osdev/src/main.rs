@@ -4178,6 +4178,8 @@ fn run_kinds_test() {
     // Not in the root, which has no room for a sixth.
     gsfs_add_file_in(persist, "users/default", "kind-keeps-0.1.0.gsp",
                      &std::fs::read("osdev/fixtures/kind-keeps-0.1.0.gsp").expect("osdev/fixtures/kind-keeps-0.1.0.gsp"));
+    gsfs_add_file_in(persist, "users/default", "kind-absent-0.1.0.gsp",
+                     &std::fs::read("osdev/fixtures/kind-absent-0.1.0.gsp").expect("osdev/fixtures/kind-absent-0.1.0.gsp"));
     crate::shell_test::run_kinds(&image_path, persist, 2);
 }
 
