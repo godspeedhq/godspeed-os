@@ -1173,6 +1173,7 @@ impl<'a> Player<'a> {
         }
         self.power = wire::POWER_ON;
         let v = self.apply_volume();
+        self.speaker(false);
         match self.group_power() {
             Some(0) => if v == wire::CONTRADICTED { v } else { wire::VERIFIED },
             Some(_) => wire::CONTRADICTED,
@@ -1224,6 +1225,7 @@ impl<'a> Player<'a> {
     /// RUN, with the controller's interrupt for this stream only: GIE and this descriptor's SIE bit.
     /// The codec command interrupt (CIE) stays off - the rings are waited on by polling, and are quick.
     fn run_stream(&mut self) {
+        self.speaker(true);
         let (ctx, m, sd) = (self.h.ctx, self.h.m, self.sd);
         m.write32(INTCTL, INTCTL_GIE | 1 << (sd - SD_BASE) / SD_STRIDE);
         if let Some(t) = self.tone.as_mut() {
@@ -1466,6 +1468,15 @@ impl<'a> Player<'a> {
         }
     }
 
+    /// The built-in speaker is on only while something plays. Left on, it also carries whatever else reaches the codec: a laptop's
+    /// own beeps, which nothing here can stop (`backlog/227`). A jack's pin is left alone.
+    fn speaker(&mut self, on: bool) {
+        if self.path.dev == 0x1 {
+            let (cad, pin) = (self.cad(), self.path.nodes[0]);
+            let _ = self.h.verb(cad, pin, SET_PIN_WIDGET_CONTROL, if on { PIN_OUT_EN } else { 0 });
+        }
+    }
+
     /// RUN and the interrupt off, the status cleared, and the tone or stream forgotten. Its underruns,
     /// and a stream's silence, are kept for `status`.
     fn end_stream(&mut self) {
@@ -1476,6 +1487,7 @@ impl<'a> Player<'a> {
         if wait::until(ctx, STREAM_WAIT, || m.read32(sd + SD_CTL) & SD_RUN == 0).is_err() {
             ctx.log("audio-driver: the output stream did not report stopping");
         }
+        self.speaker(false);
         if let Some(t) = self.tone.take() {
             if t.started != 0 && !t.sound {
                 self.last = Some(LastPlay {
@@ -1600,6 +1612,7 @@ impl<'a> Player<'a> {
         self.amp = volume_amp(&mut self.h, &p);
         let v = self.apply_volume();
         let enabled = self.h.verb(cad, p.nodes[0], GET_PIN_WIDGET_CONTROL, 0);
+        if self.tone.is_none() { self.speaker(false); }
         self.h.ctx.log_fmt(format_args!("audio-driver: output now pin {:#04x} ({})", p.nodes[0], device_name(p.dev)));
         match enabled {
             Some(c) if c & PIN_OUT_EN == 0 => wire::CONTRADICTED,
@@ -2121,6 +2134,7 @@ fn bring_up<'a>(ctx: &'a ServiceContext, m: &'a Registers, dma: Option<&'a Parts
         }
     }
     let v = p.apply_volume();
+    p.speaker(false);
     match amp {
         Some(a) => {
             ctx.log_fmt(format_args!(
