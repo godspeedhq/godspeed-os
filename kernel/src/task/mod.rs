@@ -938,13 +938,14 @@ pub mod kind {
     pub const EMBEDDED_CONTROLLER: u32 = 11;
     pub const SECURITY_CHIP: u32 = 12;
     pub const KEY_MEMORY: u32 = 13;
+    pub const PROCESSOR_TEMPERATURE: u32 = 14;
 }
 
 /// What the arch layer answers to one access to a device reached through I/O ports (`DevicePort`, syscall 59).
 #[allow(dead_code)] // a port with no such device answers `Unanswered` alone
 pub enum PortAnswer {
-    /// The byte read, or 0 for a write that was made.
-    Value(u8),
+    /// What was read (a byte, or a register whole where the device is one), or 0 for a write that was made.
+    Value(u32),
     /// The command could reach beyond the device the caller was granted, so nothing was sent.
     Refused,
     /// This machine has no such device, or the device no such operation.
@@ -994,7 +995,8 @@ fn hw_class_of(class: u32) -> HwClass {
         kind::AUDIO_PWM => HwClass::AudioPwm { clock_hz: 0 },
         kind::WIFI_SDIO => HwClass::WifiSdio,
         kind::SECURITY_CHIP => HwClass::SecurityChip,
-        kind @ (kind::KEYBOARD_CONTROLLER | kind::EMBEDDED_CONTROLLER | kind::KEY_MEMORY) => HwClass::Ports { kind },
+        kind @ (kind::KEYBOARD_CONTROLLER | kind::EMBEDDED_CONTROLLER | kind::KEY_MEMORY
+            | kind::PROCESSOR_TEMPERATURE) => HwClass::Ports { kind },
         _ => HwClass::None,
     }
 }
@@ -1493,8 +1495,12 @@ pub fn spawn_from_image(
     }
     if let HwClass::Ports { kind } = hw {
         if !hw.found() {
-            crate::kprintln!("task: spawn '{}' refused - this machine has no {}", name,
-                             if kind == kind::KEYBOARD_CONTROLLER { "keyboard controller" } else { "embedded controller" });
+            crate::kprintln!("task: spawn '{}' refused - this machine has no {}", name, match kind {
+                kind::KEYBOARD_CONTROLLER => "keyboard controller",
+                kind::EMBEDDED_CONTROLLER => "embedded controller",
+                kind::KEY_MEMORY => "key memory this kernel knows",
+                _ => "processor temperature this kernel can read",
+            });
             return Err(SpawnError::NotFound);
         }
         crate::arch::imp::device_port::route(kind, core_id);

@@ -219,9 +219,9 @@ pub fn device_grant(c: &check::Contract) -> Result<DeviceGrant, Text> {
             return Err(text(format_args!("its contract asks for a PCI interrupt (hw_pci_irq) for the device kind {}, which is not on PCI", name)));
         }
         // A device at I/O ports moves no memory: an arena would be granted to nothing. The keyboard controller has its interrupt;
-        // the embedded controller has none, nor has the key memory. The security chip has registers, and moves no memory either.
+        // the embedded controller has none, nor have the key memory and the processor's temperature. The security chip has registers, and moves no memory either.
         let keyboard = kind == hwclass::KEYBOARD_CONTROLLER;
-        if (keyboard || matches!(kind, hwclass::EMBEDDED_CONTROLLER | hwclass::SECURITY_CHIP | hwclass::KEY_MEMORY)) && c.dma_bytes > 0 {
+        if (keyboard || matches!(kind, hwclass::EMBEDDED_CONTROLLER | hwclass::SECURITY_CHIP | hwclass::KEY_MEMORY | hwclass::PROCESSOR_TEMPERATURE)) && c.dma_bytes > 0 {
             return Err(text(format_args!("its contract asks for DMA memory for the {}, which cannot reach memory", name)));
         }
         return Ok(DeviceGrant { hw_flags: kind, needs_endpoint: keyboard, dma_pages, holds, kind: None });
@@ -532,7 +532,7 @@ impl Installed {
     }
 
     /// Have `fs` give each package its settings file (`gs::settings::give`), those that are owed it. A package that is not given one runs with its defaults and
-    /// says "not saved" (`backlog/255`), so this gives up, loudly, and never holds a start back.
+    /// says "not saved" (`backlog/fixed/255`), so this gives up, loudly, and never holds a start back.
     pub fn give_settings(&mut self, ctx: &ServiceContext) {
         for e in self.e.iter_mut().flatten().filter(|e| e.settings_owed > 0) {
             if !alive(ctx, "fs") { return; }

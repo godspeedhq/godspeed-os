@@ -357,6 +357,30 @@ fn config_write32(bus: u8, dev: u8, func: u8, offset: u8, val: u32) {
     }
 }
 
+/// The root complex of AMD's family 15h, models 60h to 6fh (vendor in the low half), at 00:00.0.
+const ROOT_FAMILY_15H_60: u32 = 0x1576_1022;
+/// The register a processor of that family says its temperature in (Linux's `k10temp` reads the same one).
+const REPORTED_TEMPERATURE: u32 = 0xD820_0CA4;
+
+/// Can this machine's processor be asked how hot it is, the way [`reported_temperature`] asks?
+pub(super) fn reports_temperature() -> bool { config_read32(0, 0, 0, 0) == ROOT_FAMILY_15H_60 }
+
+/// The processor's temperature register, whole. The root complex answers for registers that are in no other space: a number is written to its
+/// 0xB8 and the value read from its 0xBC. Many things are behind that pair, so the number is fixed here and no caller names one.
+/// The caller has asked [`reports_temperature`]: elsewhere 0xB8 is another device's.
+pub(super) fn reported_temperature() -> u32 {
+    const ROOT: u32 = 0x8000_0000;
+    // One lock across all four, so that no other core's access lands between the number and its value.
+    let _g = PCI_CONFIG_LOCK.lock();
+    // SAFETY: mechanism #1; ring-0 port I/O. The one write sets which register the pair shows, and changes nothing behind it.
+    unsafe {
+        outl(CONFIG_ADDRESS, ROOT | 0xB8);
+        outl(CONFIG_DATA, REPORTED_TEMPERATURE);
+        outl(CONFIG_ADDRESS, ROOT | 0xBC);
+        inl(CONFIG_DATA)
+    }
+}
+
 /// Sized BAR lengths, [device][bar] by scan index; 0 = not sized yet. A BAR's size is fixed by the
 /// device, so it is measured once - on the first grant - and reused by every respawn.
 static DEV_BAR_LEN: [AtomicU64; MAX_DEVICES * 6] = [const { AtomicU64::new(0) }; MAX_DEVICES * 6];

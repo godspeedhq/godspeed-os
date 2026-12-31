@@ -9804,6 +9804,7 @@ fn hw_kind(kind: u32) -> Option<(&'static str, &'static str, &'static str)> {
         hwclass::EMBEDDED_CONTROLLER => ("soc", "embedded-controller", "embedded controller"),
         hwclass::SECURITY_CHIP => ("soc", "security-chip", "security chip (TPM)"),
         hwclass::KEY_MEMORY => ("soc", "key-memory", "key memory (clock)"),
+        hwclass::PROCESSOR_TEMPERATURE => ("soc", "processor-temperature", "processor temperature"),
         _ => return None,
     })
 }

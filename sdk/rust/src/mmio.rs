@@ -214,19 +214,24 @@ impl Ports {
     }
 
     /// One access: 0 reads the status, 1 the data; 2 writes the data byte, 3 the command byte.
-    fn access(op: u64, val: u8) -> Result<u8, i64> {
+    fn access(op: u64, val: u8) -> Result<u32, i64> {
         // SAFETY: integers only; the kernel checks the grant and the command before it touches the device.
         let r = unsafe { crate::syscall::raw_syscall(59, op, val as u64, 0) };
-        u8::try_from(r).map_err(|_| r)
+        u32::try_from(r).map_err(|_| r)
     }
 
     /// The device's status byte.
     pub fn status(&self) -> u8 {
-        Self::access(0, 0).expect("a granted device's status")
+        Self::access(0, 0).expect("a granted device's status") as u8
     }
 
     /// The device's data byte. Reading it takes it: the status says whether there is one.
     pub fn read(&self) -> u8 {
+        Self::access(1, 0).expect("a granted device's data") as u8
+    }
+
+    /// The same, for a device whose data is one register of 32 bits: read in one go, so no half of it is older than the other.
+    pub fn read32(&self) -> u32 {
         Self::access(1, 0).expect("a granted device's data")
     }
 

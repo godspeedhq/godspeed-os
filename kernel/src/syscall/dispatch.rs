@@ -2875,7 +2875,7 @@ fn handle_device_power(on: u64) -> i64 {
 }
 
 /// DevicePort (59): one access to the device the caller was granted. `arg0` 0 reads its status and 1 its data; 2 writes the data
-/// byte `arg1` and 3 the command byte `arg1`. Gated by `DEVICE_PORT_RESOURCE` + WRITE. Returns the byte read (0 for a write),
+/// byte `arg1` and 3 the command byte `arg1`. Gated by `DEVICE_PORT_RESOURCE` + WRITE. Returns what was read (0 for a write),
 /// `CapNotHeld` (-2) without the grant, `CapInsufficientRights` (-3) for a command that reaches beyond the device, and -1 where
 /// the device has no such operation.
 ///

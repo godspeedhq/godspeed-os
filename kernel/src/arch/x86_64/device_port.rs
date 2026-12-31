@@ -58,9 +58,22 @@ fn key_memory(op: u64, val: u8) -> PortAnswer {
         2 | 3 => PortAnswer::Refused,
         1 => match KEY_BYTE.load(Ordering::Relaxed) {
             0 => PortAnswer::Unanswered,
-            at => PortAnswer::Value(rtc::memory_byte(at)),
+            at => PortAnswer::Value(rtc::memory_byte(at).into()),
         },
         // There is no status. 0 says that the device is granted and here, which is what a driver asks it for first.
+        0 => PortAnswer::Value(0),
+        _ => PortAnswer::Unanswered,
+    }
+}
+
+/// The processor's own word for how hot it is: one register, read whole and never written. AMD's processors of 2015 to 2017 answer for it through
+/// a pair of the root complex's configuration registers, and the same pair reaches the processor's management controller. So its driver names
+/// nothing: there is one read, and no command. It exists where the root complex is the one it was seen on (`docs/processor-temperature.md`).
+fn processor_temperature(op: u64) -> PortAnswer {
+    match op {
+        1 => PortAnswer::Value(pci::reported_temperature()),
+        2 | 3 => PortAnswer::Refused,
+        // There is no status. 0 says that the device is granted and here.
         0 => PortAnswer::Value(0),
         _ => PortAnswer::Unanswered,
     }
@@ -80,6 +93,7 @@ fn device(kind: u32) -> Option<(u16, u16, fn(u8) -> bool)> {
 /// this kernel does not interpret, so there the hardware alone answers.
 pub fn present(kind: u32) -> bool {
     if kind == kind::KEY_MEMORY { return keeps_keys(); }
+    if kind == kind::PROCESSOR_TEMPERATURE { return pci::reports_temperature(); }
     let Some((_, status, _)) = device(kind) else { return false };
     if kind == kind::KEYBOARD_CONTROLLER && !acpi::has_8042() { return false; }
     // SAFETY: reading the status port changes nothing, whatever is behind it.
@@ -89,14 +103,15 @@ pub fn present(kind: u32) -> bool {
 /// One access to the device of `kind`. The caller (`handle_device_port`) has checked that the task holds the grant.
 pub fn access(kind: u32, op: u64, val: u8) -> PortAnswer {
     if kind == kind::KEY_MEMORY { return key_memory(op, val); }
+    if kind == kind::PROCESSOR_TEMPERATURE { return processor_temperature(op); }
     let Some((data, status, allowed)) = device(kind) else { return PortAnswer::Unanswered };
     if op == 3 && !allowed(val) { return PortAnswer::Refused; }
     // SAFETY: the two ports are the device's own. Only the task granted the device gets here, a spawn
     // grants it only where `present` said it exists, and a command that reaches past it was refused above.
     unsafe {
         match op {
-            0 => PortAnswer::Value(inb(status)),
-            1 => PortAnswer::Value(inb(data)),
+            0 => PortAnswer::Value(inb(status).into()),
+            1 => PortAnswer::Value(inb(data).into()),
             2 => { outb(data, val); PortAnswer::Value(0) }
             3 => { outb(status, val); PortAnswer::Value(0) }
             _ => PortAnswer::Unanswered,

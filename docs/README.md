@@ -50,6 +50,7 @@ section first (capabilities 7, IPC 8, scheduling 9, bootstrap 11, lifecycle 14),
 | `ps2-keyboard.md` | A laptop's built-in keyboard, driven by a package |
 | `network-card-package.md` | A package that drives the network card, behind `nic-driver`: how it is wired, what the operator is asked, what it costs |
 | `embedded-controller.md` | A laptop's lid, battery, fan and temperatures: the chip that knows them, and why it is only read |
+| `processor-temperature.md` | How hot an AMD processor says it is: one register, and why the kernel reads it for the driver |
 | `random-numbers.md` | Random numbers for keys: what is gathered, what is counted, and what a machine without a generator does |
 | **Ports and hardware** | |
 | `porting.md` | Adding an ISA: what you write under `arch/<isa>/` and the checkers |

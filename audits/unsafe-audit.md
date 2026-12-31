@@ -91,6 +91,7 @@ service context's floor does not move.
 | `arch/x86_64/device_port.rs` | new, 2 | `present`: one read of the controller's status port, which changes nothing whatever is behind it. `access`: one block of four port accesses, all to the controller's own two ports; the dispatcher checked the grant, and a command that reaches past the controller is refused before it. |
 | `arch/x86_64/interrupts.rs` | 26 -> 30 (+4) | `keyboard_isr_stub` and `keyboard_irq_handler`: the naked entry (its attribute and its `unsafe extern "C" fn`), the handler's signature, and its one `dispatch_irq` call. The shape of `ehci_msi_isr_stub`, line for line. |
 | `sdk/rust/src/mmio.rs` | 9 -> 10 (+1) | `Ports::access`: one `raw_syscall(59, ..)`, integers only and no pointer; the kernel validates the grant and the command. |
+| `arch/x86_64/pci.rs` | 22 -> 23 (+1) | `reported_temperature` (2026-12-31, backlog/234): four port accesses under `PCI_CONFIG_LOCK`, so that no other core's access lands between the number and its value. The one write chooses which register the root complex shows, always the same one, and changes nothing behind it. `reports_temperature` holds it to the root complex it was seen on. |
 
 ---
 
@@ -2918,7 +2919,7 @@ CI script: `scripts/unsafe_check.py` - parses the table between the markers.
 | arch/x86_64/iommu.rs | 79 | permitted |
 | arch/x86_64/mod.rs | 37 | permitted |
 | arch/x86_64/page_tables.rs | 51 | permitted |
-| arch/x86_64/pci.rs | 22 | permitted |
+| arch/x86_64/pci.rs | 23 | permitted |
 | arch/x86_64/rtc.rs | 1 | permitted |
 | arch/x86_64/syscall_entry.rs | 14 | permitted |
 | capability/table.rs | 7 | permitted |

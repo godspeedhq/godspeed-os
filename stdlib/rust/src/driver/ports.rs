@@ -10,7 +10,8 @@
 //!
 //! # What it is, and is not
 //!
-//! The one device the contract names (`hw_device = "keyboard_controller"`, `"embedded_controller"` or `"key_memory"`) and the operator approved. No port is named here
+//! The one device the contract names (`hw_device = "keyboard_controller"`, `"embedded_controller"`,
+//! `"key_memory"` or `"processor_temperature"`) and the operator approved. No port is named here
 //! or anywhere above the kernel. [`ports`] answers `None` where none was granted, and a driver says so and parks.
 //!
 //! **A command can be refused.** The kernel sends only commands that stay within the device: a PC's keyboard controller has
@@ -20,6 +21,8 @@
 //!
 //! **`key_memory` is five bytes and not a chip.** [`Ports::command`] chooses one of them by its address (0x65, 0x66, 0x67, 0x6C or 0x6E), and
 //! [`Ports::read`] reads it, once one is chosen. The status is always 0, and there is no write. A ThinkPad's firmware marks some of its keys there.
+//!
+//! **`processor_temperature` is one register of 32 bits.** [`Ports::read32`] reads it, and there is nothing else to do with it.
 //!
 //! What a byte MEANS, when to read it and how long to wait are the device's, and stay in its driver.
 //!
@@ -57,6 +60,11 @@ impl Ports {
     /// The device's data byte. Reading it takes it, so read only when the status says there is one.
     pub fn read(&self) -> u8 {
         self.ports.read()
+    }
+
+    /// The data of a device that is one register of 32 bits (`processor_temperature`), read in one go.
+    pub fn read32(&self) -> u32 {
+        self.ports.read32()
     }
 
     /// Write a data byte.

@@ -73,6 +73,9 @@ pub mod hwclass {
     /// Five bytes of the memory behind a ThinkPad's clock, where its firmware marks some of its own keys. Read only, through `DevicePort`,
     /// and there only on a model the kernel knows to keep them (`docs/embedded-controller.md`).
     pub const KEY_MEMORY: u32 = 13;
+    /// How hot the processor says it is: one register, read whole through `DevicePort`, on the AMD processors the kernel knows to have it
+    /// (`docs/processor-temperature.md`).
+    pub const PROCESSOR_TEMPERATURE: u32 = 14;
 
     /// Bit 31: the value is a PCI CLASS CODE, not one of the named kinds above.
     pub const PCI:         u32 = 1 << 31;

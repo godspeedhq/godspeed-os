@@ -1,6 +1,6 @@
 # 234. T630: how hot it is, and what its memory sticks are
 
-**Status: OPEN - needs a decision about the kernel.** On the X201 both are packages. On the T630 neither can be, because neither part has registers in memory that a
+**Status: OPEN - the temperature is built, and not yet seen on the T630 (`docs/processor-temperature.md`). The memory sticks come after it.** On the X201 both are packages. On the T630 neither can be, because neither part has registers in memory that a
 driver could be given.
 
 | Part | Where it answers | What a driver needs |
@@ -18,7 +18,9 @@ same SMBus writes the sticks' description, which a wrong byte ruins for good. So
 2. **Memory sticks.** A device kind whose registers are the SMBus controller's, where the only address taken is 0x50 to 0x53 with the read bit, and the only
    operation started is the read of a byte. The driver does the waiting.
 
-Each adds facts to `arch/x86_64/device_port.rs` and a kind to the contract schema. No wait, no retry and no choice goes into the kernel (CLAUDE.md 4.4). `DevicePort`
-carries one byte an access, and the temperature is a 32-bit register: it would be read as four bytes, or the call widened. That is the part to decide first.
+Each adds facts to `arch/x86_64/device_port.rs` and a kind to the contract schema. No wait, no retry and no choice goes into the kernel (CLAUDE.md 4.4).
+
+**Decided 2026-12-31: the temperature is read whole.** The system call already returned 64 bits, and only a type inside the kernel cut its answer to a byte. That type is wider now. Four reads of
+a byte could each be of a different moment.
 
 The security processor 00:08.0 is `backlog/not_required/237`.

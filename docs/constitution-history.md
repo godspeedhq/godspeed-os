@@ -1168,6 +1168,11 @@ rule in the same change, with its date added to that section's History line.
 > `embedded_controller`, so that neither driver is given the other's device. It exists only on the model the bytes were seen on, by the maker and model in the firmware's tables, because another
 > machine may keep anything at those addresses. The kernel does not know what a bit means or that it is a key: it knows which bytes may be read, and where.
 
+> **Amendment 2026-12-31 (backlog/234): the `processor_temperature` device kind.** An HP T630 has no chip that a driver could ask how hot the machine is. Its processor says so in one register, behind a
+> pair of the root complex's configuration registers that also reaches the processor's management controller, so the pair cannot be given to a driver. `DevicePort` serves it as a fourth device: one
+> read, whole, with the register's number fixed in the kernel, and no write and no command. What `DevicePort` returns was a byte and is now up to 32 bits, because four reads of a byte could each be of a
+> different moment; no system call and no privilege is added. It exists only where the root complex is the one it was seen on. The kernel does not know what the value means.
+
 ## 13.2 Placement Field (Strict)
 
 > **Amendment 2026-12-14 (backlog/fixed/01): a contract says whether its core is REQUIRED or PREFERRED, and the code

@@ -137,6 +137,7 @@ contract value $.capabilities.hw_device "framebuffer"
 contract value $.capabilities.hw_device "key_memory"
 contract value $.capabilities.hw_device "keyboard_controller"
 contract value $.capabilities.hw_device "nic"
+contract value $.capabilities.hw_device "processor_temperature"
 contract value $.capabilities.hw_device "security_chip"
 contract value $.capabilities.hw_device "test-irq"
 contract value $.capabilities.hw_device "wifi_sdio"
@@ -417,6 +418,7 @@ gs driver::net trait-item Card::fn send(&mut self,_:&[u8])->bool
 gs driver::ports fn ports(_:&ServiceContext)->Option<Ports>
 gs driver::ports method Ports::fn command(&self,_:u8)->bool
 gs driver::ports method Ports::fn read(&self)->u8
+gs driver::ports method Ports::fn read32(&self)->u32
 gs driver::ports method Ports::fn status(&self)->u8
 gs driver::ports method Ports::fn write(&self,_:u8)
 gs driver::ports struct Ports derive(Clone,Copy)
