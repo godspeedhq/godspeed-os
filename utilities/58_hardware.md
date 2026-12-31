@@ -165,6 +165,7 @@ section    pci
 kind       ethernet
 id         8086:100e (Intel)
 class      0x020000
+revision   0x03
 driver     nic-driver
 state      running, on core 1, restarted 0 time(s)
 command    0x0107 (memory on, I/O on, bus master on, INTx on)

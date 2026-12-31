@@ -1,6 +1,6 @@
 # 234. T630: how hot it is, and what its memory sticks are
 
-**Status: OPEN - the temperature is built, and not yet seen on the T630 (`docs/processor-temperature.md`). The memory sticks come after it.** On the X201 both are packages. On the T630 neither can be, because neither part has registers in memory that a
+**Status: OPEN - the temperature works on the T630 since 2026-12-31 (`docs/processor-temperature.md`). The memory sticks are left.** On the X201 both are packages. On the T630 neither can be, because neither part has registers in memory that a
 driver could be given.
 
 | Part | Where it answers | What a driver needs |
@@ -24,3 +24,21 @@ Each adds facts to `arch/x86_64/device_port.rs` and a kind to the contract schem
 a byte could each be of a different moment.
 
 The security processor 00:08.0 is `backlog/not_required/237`.
+
+## The temperature, on the T630, 2026-12-31
+
+`carrizo-thermal` 0.1.0, a driver package. `hardware status` shows it as `processor`.
+
+| When | It said |
+|---|---|
+| Just started | 64.6 C |
+| Idle, six times in a minute and a half | 64.3, then 64.2 C |
+| After 1.4 GiB of random numbers were made, written and checked | 65.7 C |
+| 70 seconds later | 64.8 C |
+
+The driver was killed and came back with 64.2 C. On the X201, whose processor has no such register, it is not started. No thermometer was held against it.
+
+## The memory sticks: what was found first
+
+The bus controller is `1022:790b` revision `0x4a` (`hardware 00:14.0`, which shows a chip's revision since then). Linux's `i2c-piix4` reaches that make through the two ports 0xCD6 and 0xCD7,
+which say where the controller's own ports are.

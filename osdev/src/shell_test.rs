@@ -1139,6 +1139,7 @@ pub fn run(image_path: &Path, smp: u32) {
     match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(15)) {
         Some(r) => {
             check!(r.contains("command    0x") && r.contains("bus master"), "hardware <device>: the live command register");
+            check!(r.contains("revision   0x"), "hardware <device>: which make of the chip it is");
             check!(r.contains("interrupt  "), "hardware <device>: its interrupt route, from the configuration space");
             check!(r.contains("authority  nic-driver holds") && r.contains("granted    "), "hardware <device>: what the driver holds, and where the grant was logged");
         }

@@ -10499,6 +10499,8 @@ fn hw_device(ctx: &ShellCtx, out: &mut Out, r: &HwRow) {
             None => out.line_fmt(ctx, format_args!("id         {:04x}:{:04x}", d.vendor, d.device)),
         }
         out.line_fmt(ctx, format_args!("class      {:#08x}", d.class));
+        // Which make of the chip: a driver may need it, since two makes with one ID can differ in how they are reached.
+        if let Some(c) = cfg.as_ref() { out.line_fmt(ctx, format_args!("revision   {:#04x}", c[0x08])); }
     } else if !r.detail.as_str().is_empty() {
         out.line_fmt(ctx, format_args!("detail     {}", r.detail.as_str()));
     }
