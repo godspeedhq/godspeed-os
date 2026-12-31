@@ -1157,7 +1157,7 @@ rule in the same change, with its date added to that section's History line.
 > Whether the chip is there is the hardware's word alone, because the firmware's is in ACPI bytecode, which the kernel does not interpret. What cannot be
 > done without writing (the exact charge of the battery, the keyboard's light) is given up, and recorded in `docs/embedded-controller.md`.
 
-> **Amendment 2026-12-31 (backlog/224): the `security_chip` device kind.** A machine whose processor makes no random numbers can take some from its security chip, a TPM, which is on no
+> **Amendment 2026-12-31 (backlog/fixed/224): the `security_chip` device kind.** A machine whose processor makes no random numbers can take some from its security chip, a TPM, which is on no
 > bus: a PC has it at an address its specification fixes. The kernel holds that address and the two ACPI tables that say the chip is there, and maps one page for the driver whose
 > contract names the kind, uncached, with no arena and no interrupt. It is the first fixed device on x86. Facts only: what a command is, and which one is harmless, is the driver's
 > and the operator's who installs it. No system call and no privilege.

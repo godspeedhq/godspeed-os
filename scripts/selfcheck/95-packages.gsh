@@ -136,7 +136,7 @@ if $reg > 0 {
     # A uninstalled utility is no longer a command.
     assert fails selfcheck-utility abc
 } else {
-    # Two reasons, and only one of them is the network's (backlog/224). `random` fails where there is no generator.
+    # Two reasons, and only one of them is the network's (backlog/fixed/224). `random` fails where there is no generator.
     if random {
         skip 'packages - the registry is not reachable from here (no network, or it did not answer); not a failure'
     } else {

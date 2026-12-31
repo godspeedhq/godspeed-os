@@ -16,7 +16,7 @@ controller can drive. Battery, charger, fan and temperatures read normal. Lenovo
 
 ## The next start had none
 
-The image it was heard on had a throwaway probe in the kernel, which mapped the TPM's registers and read three of them (`backlog/224`). The next start was of an image without the probe, the audio driver the same: one beep
+The image it was heard on had a throwaway probe in the kernel, which mapped the TPM's registers and read three of them (`backlog/fixed/224`). The next start was of an image without the probe, the audio driver the same: one beep
 from the firmware as it starts, and none after. One start of each is not proof, but it is a reason for care: the TPM's driver must listen for this when it first reads the chip.
 
 ## Heard again, 2026-12-31

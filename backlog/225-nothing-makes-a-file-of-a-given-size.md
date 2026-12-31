@@ -28,7 +28,7 @@ same reason; here both kinds are wanted, since a disk is sold in one and memory 
 
 - *Pattern*, when nothing is said: always the same bytes. Each depends on its place in the file, so a missing, repeated, misplaced or changed block is seen.
 - *random*: looks random and does not compress. The same seed gives the same bytes on every machine. With no seed it picks one from the clock and says which. It is not for
-  secrets, so it does not need the hardware's random numbers, which the X201 lacks (`backlog/224`).
+  secrets, so it does not need the hardware's random numbers, which the X201 lacks (`backlog/fixed/224`).
 - *zero*: every zero is really written.
 
 Pattern and random are **one generator**: the pattern is a seed that is always the same. It works in whole 64-bit numbers written low byte first, from the seed and the place, so

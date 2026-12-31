@@ -95,13 +95,14 @@ stays in CLAUDE.md and is not a backlog item.
 - [234](234-t630-temperature-and-memory-sticks.md) T630: how hot it is, and what its memory sticks are
 - [228](228-x201-usb-memory-sticks.md) X201: USB memory sticks
 - [227](227-x201-three-beeps-over-and-over-from-the-speaker.md) X201: three beeps, over and over, from the speaker
-- [224](224-x201-no-random-numbers-so-no-secure-connections.md) X201: no random numbers, so no secure connections
 - [222](222-a-late-answer-from-the-network-driver-is-taken-for-another.md) A late answer from the network driver is taken for the answer to something else
 - [219](219-files-given-to-another-machine-go-unencrypted.md) Files given to another machine go unencrypted
 - [218](218-a-machine-cannot-give-its-files-to-another.md) A machine cannot give its files to another
 - [196](196-x201-sending-a-capability-waits-and-an-answer-is-matched-by-a-byte.md) X201: a capability cannot be sent without waiting, and a request through one finds its answer by a byte
 - [197](197-x201-wifi.md) X201: WiFi
 - [199](fixed/199-x201-a-utility-that-takes-a-while.md) X201: a utility that takes a while was ended after 5 seconds: FIXED
+- [242](fixed/242-the-sound-test-blamed-the-driver-for-what-qemu-dropped.md) The sound test blamed the driver for sound QEMU had dropped: FIXED
+- [224](fixed/224-x201-no-random-numbers-so-no-secure-connections.md) X201: no random numbers, so no secure connections: FIXED
 - [241](fixed/241-net-says-nothing-of-the-link-with-no-card.md) `net` said nothing of the link on a machine with no network card: FIXED
 - [240](fixed/240-the-shell-outgrew-the-largest-image-the-supervisor-holds.md) The shell outgrew the largest image the supervisor holds: FIXED
 - [239](fixed/239-hardware-compare-read-the-old-columns.md) `hardware compare` read the report by its old columns: FIXED

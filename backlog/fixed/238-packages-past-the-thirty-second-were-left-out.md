@@ -2,7 +2,7 @@
 
 **Status: FIXED 2026-12-31.**
 
-`selfcheck`'s packages part ran on the ThinkPad X201 for the first time, once it could make a key (`backlog/224`), and failed three checks there that pass on every other machine:
+`selfcheck`'s packages part ran on the ThinkPad X201 for the first time, once it could make a key (`backlog/fixed/224`), and failed three checks there that pass on every other machine:
 
     FAIL  godspeed verify | where package contains selfcheck- | assert contains intact
     FAIL  assert ok godspeed upgrade godspeed/selfcheck-service yes

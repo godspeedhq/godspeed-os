@@ -893,7 +893,7 @@ SpawnImage               = 52
 # priv:PACKAGE_CONTROL (2026-12-13, backlog/fixed/118): the supervisor starts, stops or replaces a package only for
 # a sender the kernel says holds it (or SERVICE_CONTROL), so the package manager holds it to ask. It held
 # SERVICE_CONTROL for a few hours the same day, which also let it `Kill` any task; this one reaches nothing else.
-# peer:random (2026-12-31, backlog/224): the numbers its connections' keys are made from.
+# peer:random (2026-12-31, backlog/fixed/224): the numbers its connections' keys are made from.
 "godspeed-pm" = ["peer:fs", "peer:net-stack", "peer:random", "peer:shell", "peer:supervisor", "peer:time", "priv:PACKAGE_CONTROL"]
 # ask-net: the same program, started for a network question, with that question's peers instead
 # (`board::ASK_NET_PEERS`): the shell, the supervisor, `net-stack` (its status) and the board's radio.
@@ -971,7 +971,7 @@ SpawnImage               = 52
 # ticks (InspectKernel queries 6 and 7) to set the clock by load, as Raspberry Pi OS's ondemand does
 # (docs/power.md 15.7). Read only: the counters `observe` shows.
 "power" = ["peer:copier", "peer:fs", "priv:CPU_CLOCK", "priv:INTROSPECT"]
-# random (2026-12-31, backlog/224): every key is made from what it gives out, so it holds nothing and sends to nobody.
+# random (2026-12-31, backlog/fixed/224): every key is made from what it gives out, so it holds nothing and sends to nobody.
 "random" = []
 "recorder" = ["peer:events", "peer:fs"]
 # remote and remote-shell (2026-12-27, operator approved, backlog/148; test builds only so far). `remote` holds the
@@ -985,7 +985,7 @@ SpawnImage               = 52
 # server (2026-12-30) - `serve`, a file or folder given to the machines on the same network (`utilities/71_serve.md`,
 # backlog/218). `fs` to read what was named, `net-stack` to answer. No privilege, and it never writes a file; that it
 # reads only what was named is its own rule (`lib/servecmd`), since `fs` as a peer reaches every file.
-# peer:random (2026-12-31, backlog/224): the numbers a secure one's key is made from.
+# peer:random (2026-12-31, backlog/fixed/224): the numbers a secure one's key is made from.
 "server" = ["peer:fs", "peer:net-stack", "peer:random"]
 # flag:REQ_CONSOLE (pinned 2026-10-26, backlog/90 E2, read for the first time): the spawn flag that has the
 # kernel mint CONSOLE_READ, the keyboard. The shell IS the keyboard's reader.
@@ -1004,7 +1004,7 @@ SpawnImage               = 52
 # package names one. NOT NEW AUTHORITY: the supervisor started it for that dongle from a table in its own text
 # (`USB_MATCH`, now `usb_matches` read from this contract), which this pin could not see. Its reach is the host that
 # binds the dongle, a peer above, and only while the dongle is attached; no window, interrupt or arena of its own.
-# peer:random (2026-12-31, backlog/224): a handshake's number, on a machine whose processor makes none.
+# peer:random (2026-12-31, backlog/fixed/224): a handshake's number, on a machine whose processor makes none.
 "wifi-usb" = ["hw:usb", "peer:dwc2", "peer:fs", "peer:random"]
 # xhci: priv:RESOURCE_MINT (operator, 2026-12-30) - a capability for the device it binds for a driver of its own, given to that
 # driver, as `ehci`'s; it reaches nothing but what `xhci` owns. `peer:wifi-usb` LEFT with it (2026-12-31): a driver is told

@@ -115,7 +115,8 @@ Of some 1,690 ms for a file, 670 were the disk. Without `-k` curl refuses the ma
 **The Pi 2 serving** to the PC: 1.2 MB/s in the clear, 0.85 encrypted. Its key took 19 ms and the code 1,048 ms, so 50,000 rounds stays: about
 a second on the slowest board.
 
-**The ThinkPad X201 could do neither end** until 2026-12-31: its processor has no hardware random numbers, and `download` refused, saying so (`backlog/224`).
+**The ThinkPad X201 could do neither end** until 2026-12-31: its processor has no hardware random numbers, and `download` refused, saying so (`backlog/fixed/224`).
+It does both now, with the T630 at the other end, 8 MiB: 5.0 MiB/s sending and 8.4 fetching, every byte as it was written, and a wrong code refused each way.
 
 ## How strong the code is
 

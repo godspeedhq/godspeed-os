@@ -1,6 +1,6 @@
 # 224. X201: no random numbers, so no secure connections
 
-**Status: OPEN - seen 2026-12-30 on the ThinkPad X201.**
+**Status: FIXED 2026-12-31, on the ThinkPad X201 where it was seen, and on the HP T630.**
 
 `selfcheck` skipped its packages part on the X201 and ran it on the T630. It said why, and the reason was wrong: "the registry is not reachable from here (no
 network, or it did not answer)". The network was up. The X201's processor has no hardware random numbers, a secure connection starts with a key nobody can guess,
@@ -34,9 +34,24 @@ It answers. A throwaway kernel that only read the chip's registers at their fixe
 
     tpm-probe: id 0x0000104a (vendor 0x104a, device 0x0000) rev 0x4e access 0x81 mapped-now true
 
-`0x104a` is STMicroelectronics, and the `0x80` in the access register says that its registers are valid. Not known yet: whether the firmware leaves it enabled, so that it gives out random
-numbers. Asking that means sending it a command.
+`0x104a` is STMicroelectronics, and the `0x80` in the access register says that its registers are valid. The firmware leaves it enabled, and it gives out random
+numbers: its driver, a package in the laptop's own repository, offers some every five minutes.
 
 **With care:** on that one start the laptop beeped three times, over and over, until its sound was switched off, and on the next start, without the probe, it did not (`backlog/227`).
 
 Its registers are not on PCI, so a driver needs the kernel to name one more device kind (CLAUDE.md 12.3).
+
+## What the machines say
+
+| | ThinkPad X201 | HP T630 |
+|---|---|---|
+| The processor's generator | none | yes |
+| Timing, bits a sample | 5.35 at a start, 5.60 later | 5.80 at a start |
+| Offered by the security chip | 68 times in one session | no such chip |
+| `random` killed | six times, ready again each time, 3.36 to 3.63 | three times, ready again each time, 5.34 to 5.86 |
+
+- **`selfcheck`** on the X201 runs its packages part, which it had skipped: 695 run, 0 failed, 1 skipped (a device only QEMU has).
+- **`serve secure` and `download` with a code**, 8 MiB, both ways between the two: the X201 sent it at 5.0 MiB/s and fetched it at 8.4, every byte as it was
+  written. A wrong code was refused at both ends, with nothing fetched.
+
+**Not tried:** the ARM and RISC-V boards, whose timing has not been measured. `random status` on each says whether it passes.

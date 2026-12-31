@@ -141,3 +141,15 @@ answer", so a stream is started, collected from and stopped, by three more reque
 - **`xhci` no longer names a driver.** It told `wifi-usb` of each received frame by name, whichever driver had the device. It now tells the endpoint the supervisor
   sent it, so an installed driver is told as well, and `wifi-usb` is not among its peers any more.
 - **What a driver was sent and did not collect** is dropped when the device is given to the next one.
+
+**On the HP T630** (2026-12-31), the WiFi dongle on `xhci`, `net speed` to a computer on the same network, three runs each at -58 dBm, in KiB/s:
+
+| | Before | With the capability |
+|---|---|---|
+| Down | 1793, 2041, 1783 | 1992, 1964, 2082 |
+| Up | 740, 724, 754 | 2285, 1756, 1575 |
+
+It costs no speed. The two images differ in more than this, so what made sending faster is not known.
+
+**When something ends, there:** `wifi-usb` killed, joined again after about 10 s, the access point having refused its first try. `xhci` killed: the dongle was bound afresh and
+its driver was on the network again within seconds. `hardware 0bda:8176 off`: the driver ended and the cable took over. `on`: joined again.

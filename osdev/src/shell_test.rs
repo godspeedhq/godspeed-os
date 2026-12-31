@@ -11753,6 +11753,8 @@ fn boot_audio(image_path: &Path, persist_path: &str, wav: &str, smp: u32)
         "-device", "intel-hda,addr=0x6.1,id=decoy",
         "-device", "intel-hda,addr=0x8.0,id=hda0", "-device", "hda-output,bus=hda0.0,audiodev=snd0,mixer=on",
         "-display", "none", "-no-reboot", "-no-shutdown",
+        // QEMU's own count of the sound it threw away: `sound_qemu_dropped` reads it.
+        "-d", "trace:hda_audio_overrun", "-D", &format!("{wav}.dropped.txt"),
     ])
     .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let mut child = cmd.spawn().unwrap_or_else(|e| { eprintln!("audio-test: QEMU launch failed at {qemu}: {e}"); std::process::exit(1); });
@@ -11829,23 +11831,60 @@ fn wav_longest_silence_ms(path: &str) -> u32 {
     (best / 48) as u32 // 48 kHz: 48 frames a millisecond
 }
 
-/// `osdev test audio` - the `audio` utility, the driver behind it, and the sound itself.
+/// How often QEMU threw away sound it had already taken from the driver, in the boot that wrote `wav`.
+///
+/// Its sound card keeps 8192 bytes (2048 frames, 43 ms) and drops ALL of them when this computer is late to
+/// collect (the output callback in QEMU's hda-codec.c). The driver did nothing wrong and cannot know, and the
+/// WAV has a jump in the middle of a steady tone. QEMU says so in a trace line, one for each.
+fn sound_qemu_dropped(wav: &str) -> usize {
+    std::fs::read_to_string(format!("{wav}.dropped.txt")).map_or(0, |t| t.matches("hda_audio_overrun").count())
+}
+
+/// What one run of the audio suite came to.
+struct AudioRun { fail: usize, of_the_sound: usize, dropped: usize }
+
+/// `osdev test audio`, run again when its recording cannot be judged (`backlog/fixed/242`).
+///
+/// A run is repeated only when EVERY failure is of the recorded sound AND QEMU says it dropped some, three runs at
+/// most. No check is any looser: a pass is still a whole recording, a failure with nothing dropped is final at
+/// once, and three spoilt recordings are a failure.
+pub fn run_audio(image_path: &Path, persist_path: &str, smp: u32) {
+    const RUNS: usize = 3;
+    let disk = std::fs::read(persist_path).expect("audio-test: read the disk it starts from");
+    for n in 1..=RUNS {
+        let r = audio_once(image_path, persist_path, smp);
+        if r.fail == 0 { return; }
+        if r.dropped == 0 || r.of_the_sound != r.fail { std::process::exit(1); }
+        println!("audio-test: run {n} of {RUNS} says nothing of the driver - QEMU dropped sound {} time(s) before it was recorded", r.dropped);
+        std::fs::write(persist_path, &disk).expect("audio-test: put the disk back");
+    }
+    println!("audio-test: FAIL - no whole recording in {RUNS} runs; this computer is too busy to record on");
+    std::process::exit(1);
+}
+
+/// The `audio` utility, the driver behind it, and the sound itself.
 ///
 /// Two boots on one disk. Boot 1 drives every built verb at the prompt and checks each answer against
 /// `utilities/57_audio.md`; kills the driver over the control channel and checks the supervisor brings it
 /// back with the settings it had written; then quits QEMU cleanly and READS THE WAV: the tones must be
 /// there, at the frequency asked, at a level that follows the volume, and silent when muted. Boot 2 checks
 /// the volume came back from `/system/services/audio-driver/settings` across a reboot.
-pub fn run_audio(image_path: &Path, persist_path: &str, smp: u32) {
+fn audio_once(image_path: &Path, persist_path: &str, smp: u32) -> AudioRun {
     println!("audio-test: two boots on one disk; the shell on COM1, the control channel on COM2");
     let _ = std::fs::create_dir_all("build/tests");
     let wav = "build/tests/audio_test.wav";
     let _ = std::fs::remove_file(wav);
-    let (mut pass, mut fail) = (0usize, 0usize);
+    let (mut pass, mut fail, mut of_the_sound) = (0usize, 0usize, 0usize);
     macro_rules! check { ($ok:expr, $label:expr) => {
         if $ok { println!("audio-test: PASS - {}", $label); pass += 1; }
         else   { println!("audio-test: FAIL - {}", $label); fail += 1; }
     }; }
+    // A check of the RECORDING, which QEMU can spoil by itself (`run_audio`).
+    macro_rules! heard { ($ok:expr, $label:expr) => {{
+        let ok = $ok;
+        if !ok { of_the_sound += 1; }
+        check!(ok, $label);
+    }}; }
 
     // ---- Boot 1 ----
     let (mut child, buf, mut w, ctrl_port, mon_port) = boot_audio(image_path, persist_path, wav, smp);
@@ -12035,16 +12074,16 @@ pub fn run_audio(image_path: &Path, persist_path: &str, smp: u32) {
     let (k1000, k660, k330) = (at(980, 1020), at(647, 673), at(323, 337));
     println!("audio-test: the capture is {} block(s) of 100 ms: {} sounding ({} at 1000 Hz, {} at 660 Hz, {} at 330 Hz), {} silent",
         blocks.len(), sounding.len(), k1000, k660, k330, silent);
-    check!((29..=36).contains(&k1000), "about 3.2 s of the 1000 Hz tones");
+    heard!((29..=36).contains(&k1000), "about 3.2 s of the 1000 Hz tones");
     let quiet_ms = wav_longest_silence_ms(wav);
     println!("audio-test: the longest run of digital silence is {} ms", quiet_ms);
-    check!(quiet_ms >= 900, "the muted tone is silence - at least 900 ms of exact zeros");
+    heard!(quiet_ms >= 900, "the muted tone is silence - at least 900 ms of exact zeros");
     let mid = sounding.iter().filter(|(rms, hz)| (4000..7500).contains(rms) && (980..=1020).contains(hz)).count();
     let loud = sounding.iter().filter(|(rms, hz)| *rms >= 9500 && (980..=1020).contains(hz)).count();
-    check!(mid >= 8, "a tone at the level volume 50 gives (RMS 4000-7500)");
-    check!(loud >= 18, "tones at the level volume 100 gives (RMS 9500 and up)");
-    check!((30..=40).contains(&k660), "about 3.5 s of /song.wav at 660 Hz - the whole file, then the part before q");
-    check!((8..=12).contains(&k330), "about 1 s of /mono.wav at 330 Hz");
+    heard!(mid >= 8, "a tone at the level volume 50 gives (RMS 4000-7500)");
+    heard!(loud >= 18, "tones at the level volume 100 gives (RMS 9500 and up)");
+    heard!((30..=40).contains(&k660), "about 3.5 s of /song.wav at 660 Hz - the whole file, then the part before q");
+    heard!((8..=12).contains(&k330), "about 1 s of /mono.wav at 330 Hz");
     // A 100 ms block that straddles the JOIN between two sounds counts crossings from both, so it reads
     // as neither - and where the two sounds' phases do not line up it loses crossings even when they are
     // the same frequency. So a sound is (frequency, level), and an odd block is accepted only as part of
@@ -12075,7 +12114,7 @@ pub fn run_audio(image_path: &Path, persist_path: &str, smp: u32) {
             stray += 1;
         }
     }
-    check!(stray == 0, "nothing in the capture but the three frequencies asked for, and the joins between them");
+    heard!(stray == 0, "nothing in the capture but the three frequencies asked for, and the joins between them");
 
     // ---- Boot 2: the settings across a reboot ----
     let (mut child, buf, mut w, _ctrl, mon_port) = boot_audio(image_path, persist_path, "build/tests/audio_test_boot2.wav", smp);
@@ -12101,10 +12140,11 @@ pub fn run_audio(image_path: &Path, persist_path: &str, smp: u32) {
     let b2 = wav_blocks("build/tests/audio_test_boot2.wav");
     let refused = b2.iter().filter(|(rms, hz)| *rms > 500 && (205..=235).contains(hz)).count();
     println!("audio-test: boot 2's capture is {} block(s), {} of them the 220 Hz refusal", b2.len(), refused);
-    check!(refused >= 1, "a refused command at the prompt played the refusal sound");
+    heard!(refused >= 1, "a refused command at the prompt played the refusal sound");
 
-    println!("\naudio-test: {pass} passed, {fail} failed (serial: build/tests/audio_test_serial.log, sound: {wav})");
-    if fail > 0 { std::process::exit(1); }
+    let dropped = sound_qemu_dropped(wav) + sound_qemu_dropped("build/tests/audio_test_boot2.wav");
+    println!("\naudio-test: {pass} passed, {fail} failed, QEMU dropped sound {dropped} time(s) (serial: build/tests/audio_test_serial.log, sound: {wav})");
+    AudioRun { fail, of_the_sound, dropped }
 }
 
 /// `osdev test shutdown` (`docs/shutdown.md`): set, show, refuse a later one, cancel, quit a countdown, background
@@ -14847,7 +14887,7 @@ pub fn run_serve(image_path: &Path, persist_path: &str, big: &[u8], smp: u32) {
         "-device",  "ich9-ahci,id=ahci",
         "-drive",   &format!("id=data,format=raw,file={disk_str},if=none"),
         "-device",  "ide-hd,drive=data,bus=ahci.0",
-        "-cpu",     "qemu64",  // no generator in the processor (backlog/224): every key here is made by the `random` service from timing
+        "-cpu",     "qemu64",  // no generator in the processor (backlog/fixed/224): every key here is made by the `random` service from timing
         "-smp",     &smp.to_string(), "-m", "512M",
         "-serial",  &format!("tcp::{port},server"),
         "-serial",  "null",
@@ -15021,7 +15061,7 @@ pub fn run_serve(image_path: &Path, persist_path: &str, big: &[u8], smp: u32) {
             .output().map(|o| (o.status.code().unwrap_or(-1), o.stdout)).unwrap_or((-1, Vec::new()))
     };
     // After the link: the log has a line of its own about the code.
-    // WITH NO GENERATOR IN THE PROCESSOR (backlog/224) there are numbers all the same, and they are not the same ones after the service that makes
+    // WITH NO GENERATOR IN THE PROCESSOR (backlog/fixed/224) there are numbers all the same, and they are not the same ones after the service that makes
     // them is ended and started again.
     let from = run!(b"random status\r", 20);
     check!(from.contains("has no generator") && from.lines().any(|l| l.contains("timing") && l.trim_end().ends_with("yes"))

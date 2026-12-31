@@ -1,6 +1,6 @@
 # Random numbers for keys
 
-**Status: BUILT 2026-12-31.** `backlog/224`. The service is `services/random`, a program asks it through `gs::random`, and `random status` shows
+**Status: BUILT 2026-12-31.** `backlog/fixed/224`. The service is `services/random`, a program asks it through `gs::random`, and `random status` shows
 where its numbers come from.
 
 ## 1. Why a service
@@ -74,6 +74,8 @@ and on no bus. So the kernel has one more device kind, `security_chip`:
 
 The driver is a package, in the laptop's own repository. It asks for random numbers and offers them here every five minutes. It sends nothing that changes what the
 chip keeps.
+
+**On the X201** (2026-12-31) the chip is enabled and answers: 68 offers in one session. The service was ready without it, from timing alone, at 5.35 bits a sample.
 
 **A driver of this kind is trusted with the whole chip.** The page it is given takes every command, and the chip holds keys and a record of how the machine started. The
 operator approves that when the package is installed, as for any driver.

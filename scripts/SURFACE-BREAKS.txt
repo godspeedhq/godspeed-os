@@ -113,7 +113,7 @@
 + util sub remote on
 + util sub remote status
 
-## 2026-12-31: gs::task::hw_random32 is gone: a key is made from gs::random, which also works where the processor has no generator (backlog/224)
+## 2026-12-31: gs::task::hw_random32 is gone: a key is made from gs::random, which also works where the processor has no generator (backlog/fixed/224)
 - gs task fn hw_random32(_:&ServiceContext)->Option<[u8;32]>
 + contract value $.capabilities.hw_device "security_chip"
 + gs crate mod random
