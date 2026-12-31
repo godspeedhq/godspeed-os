@@ -10,4 +10,4 @@
 #
 # The signing root is the SHA-256 of the registry's trust/root/1.toml. It does not change when the address does.
 
-registry default https://godspeed-registry.bankole-422.workers.dev sha256:d769d1a64c3105c8da0ffcc2f54aba1c3a16ce4ae707a6d206556f08824a146d
+registry default https://registry.godspeedhq.org sha256:d769d1a64c3105c8da0ffcc2f54aba1c3a16ce4ae707a6d206556f08824a146d

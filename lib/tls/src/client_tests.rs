@@ -371,7 +371,7 @@ fn our_client_hello_offers_exactly_what_the_client_accepts() {
     let mut buf = [0u8; 4096];
     let mut out = [0u8; 512];
     let hello = Hello {
-        server_name: Some("godspeed-registry.bankole-422.workers.dev"),
+        server_name: Some("registry.godspeedhq.org"),
         random: [7; 32],
         session_id: [9; 32],
         x25519_private: v::CLIENT_X25519_PRIVATE,
@@ -410,7 +410,7 @@ fn our_client_hello_offers_exactly_what_the_client_accepts() {
         at += 4 + len;
     }
     assert_eq!(&types[..count], &[0, 10, 13, 43, 51]);
-    assert_eq!(name, b"godspeed-registry.bankole-422.workers.dev");
+    assert_eq!(name, b"registry.godspeedhq.org");
     assert_eq!(&key_share[..6], &[0, 36, 0, 0x1d, 0, 32]);
     assert_eq!(&key_share[6..], &ecdhe::public_key(&v::CLIENT_X25519_PRIVATE));
 }

@@ -610,16 +610,21 @@ fn registry_list(ctx: &ServiceContext, r: &mut Rows) {
     });
 }
 
-/// The default roots folder is given ISRG Root X2 when it does not exist yet. A folder that exists is
+/// What the roots folder is given on first start: each file, and the certificate in it.
+const DEFAULT_ROOT_FILES: [(&str, &[u8]); 2] = [
+    ("/system/services/godspeed/roots/isrg-root-x2.der", &default_root::ISRG_ROOT_X2),
+    ("/system/services/godspeed/roots/gts-root-r4.der", &default_root::GTS_ROOT_R4),
+];
+
+/// The default roots folder is given the roots of `default_root` when it does not exist yet. A folder that exists is
 /// left as it is, even empty: removing a root is a decision, and putting it back would undo it.
 fn default_roots(ctx: &ServiceContext, r: &mut Rows, folder: &str) {
     if folder != config::DEFAULT_ROOTS { return; }
     let mut fs = gs::fs::Fs::new(ctx);
     if fs.exists(config::DEFAULT_ROOTS).unwrap_or(true) { return; }
-    let ok = fs.create_dir_all(config::DEFAULT_ROOTS).is_ok()
-        && fs.write(config::DEFAULT_ROOT_FILE, &default_root::ISRG_ROOT_X2).is_ok();
-    if ok {
-        r.row("written", config::DEFAULT_ROOT_FILE, "first start: the root the registry's chain reaches");
+    if fs.create_dir_all(config::DEFAULT_ROOTS).is_err() { return; }
+    for (file, root) in DEFAULT_ROOT_FILES {
+        if fs.write(file, root).is_ok() { r.row("written", file, "first start: a root the registry's certificate may reach"); }
     }
 }
 
@@ -806,7 +811,7 @@ impl Roots {
     fn new() -> Roots { Roots { store: [[0; ROOT_MAX]; MAX_ROOTS], lens: [0; MAX_ROOTS], count: 0 } }
 }
 
-/// Read every root in `folder` into `out`, writing ISRG Root X2 there on first start. `false` after a row
+/// Read every root in `folder` into `out`, writing the default ones there on first start. `false` after a row
 /// saying why there are none to use.
 #[inline(never)]
 fn read_roots(ctx: &ServiceContext, r: &mut Rows, folder: &str, out: &mut Roots) -> bool {

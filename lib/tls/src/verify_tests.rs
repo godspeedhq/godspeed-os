@@ -7,7 +7,7 @@ use crate::record::{self, content, LEGACY_VERSION};
 use crate::rfc8448 as v;
 use crate::{CertProblem, TlsError, WebPkiVerifier};
 
-const REGISTRY: &str = "godspeed-registry.bankole-422.workers.dev";
+const REGISTRY: &str = "registry.godspeedhq.org";
 
 /// A Certificate message's certificate_list for these DER certificates, each with no extensions.
 fn list(certs: &[&[u8]], out: &mut [u8]) -> usize {
@@ -34,41 +34,44 @@ fn rejected(p: CertProblem) -> Result<(), TlsError> {
 }
 
 const X2: &[&[u8]] = &[&c::ISRG_ROOT_X2];
+const R4: &[&[u8]] = &[&c::GTS_ROOT_R4];
 
 #[test]
-fn the_registry_chain_reaches_isrg_root_x2() {
-    // Exactly as the server sends it: leaf, YE2, Root YE, and X2 cross-signed by the RSA X1.
-    let sent: &[&[u8]] = &[&c::REGISTRY_LEAF, &c::REGISTRY_YE2, &c::REGISTRY_ROOT_YE, &c::REGISTRY_X2_BY_X1];
-    assert_eq!(check(X2, REGISTRY, c::NOW, sent), Ok(()));
-    // The RSA cross-sign is not needed, and the wildcard covers the bare name too.
-    let ecdsa_only: &[&[u8]] = &[&c::REGISTRY_LEAF, &c::REGISTRY_YE2, &c::REGISTRY_ROOT_YE];
-    assert_eq!(check(X2, "bankole-422.workers.dev", c::NOW, ecdsa_only), Ok(()));
+fn the_registry_chain_reaches_gts_root_r4() {
+    // Exactly as the server sends it: leaf, WE6, and R4 cross-signed by an RSA root.
+    let sent: &[&[u8]] = &[&c::REGISTRY_LEAF, &c::REGISTRY_WE6, &c::REGISTRY_R4_BY_GLOBALSIGN];
+    assert_eq!(check(R4, REGISTRY, c::REGISTRY_NOW, sent), Ok(()));
+    // The RSA cross-sign is not needed, the certificate names the bare domain too, and a second root is no harm.
+    let ecdsa_only: &[&[u8]] = &[&c::REGISTRY_LEAF, &c::REGISTRY_WE6];
+    assert_eq!(check(&[&c::ISRG_ROOT_X2, &c::GTS_ROOT_R4], "godspeedhq.org", c::REGISTRY_NOW, ecdsa_only), Ok(()));
+    // With Let's Encrypt's root alone it is refused: why a new machine is given both.
+    assert_eq!(check(X2, REGISTRY, c::REGISTRY_NOW, sent), rejected(CertProblem::UnknownIssuer));
 }
 
 #[test]
 fn the_registry_chain_is_refused_for_every_reason_it_should_be() {
-    let chain: &[&[u8]] = &[&c::REGISTRY_LEAF, &c::REGISTRY_YE2, &c::REGISTRY_ROOT_YE];
-    assert_eq!(check(X2, "example.com", c::NOW, chain), rejected(CertProblem::NameMismatch));
+    let chain: &[&[u8]] = &[&c::REGISTRY_LEAF, &c::REGISTRY_WE6];
+    assert_eq!(check(R4, "example.com", c::REGISTRY_NOW, chain), rejected(CertProblem::NameMismatch));
     // A wildcard covers one label only.
-    assert_eq!(check(X2, "a.godspeed-registry.bankole-422.workers.dev", c::NOW, chain), rejected(CertProblem::NameMismatch));
-    // 2027-02-01: the leaf has expired. 2026-10-01: it was issued on 2026-10-16.
-    assert_eq!(check(X2, REGISTRY, 1801440000, chain), rejected(CertProblem::Expired));
-    assert_eq!(check(X2, REGISTRY, 1790812800, chain), rejected(CertProblem::NotYetValid));
+    assert_eq!(check(R4, "a.b.registry.godspeedhq.org", c::REGISTRY_NOW, chain), rejected(CertProblem::NameMismatch));
+    // 2027-04-15: the leaf has expired. 2026-12-30: it was issued on 2026-12-31.
+    assert_eq!(check(R4, REGISTRY, 1807747200, chain), rejected(CertProblem::Expired));
+    assert_eq!(check(R4, REGISTRY, 1798588800, chain), rejected(CertProblem::NotYetValid));
     // Another root, or a missing intermediate: the path does not arrive.
-    assert_eq!(check(&[&c::TEST_ROOT], REGISTRY, c::NOW, chain), rejected(CertProblem::UnknownIssuer));
-    assert_eq!(check(X2, REGISTRY, c::NOW, &[&c::REGISTRY_LEAF, &c::REGISTRY_ROOT_YE]), rejected(CertProblem::UnknownIssuer));
+    assert_eq!(check(&[&c::TEST_ROOT], REGISTRY, c::REGISTRY_NOW, chain), rejected(CertProblem::UnknownIssuer));
+    assert_eq!(check(R4, REGISTRY, c::REGISTRY_NOW, &[&c::REGISTRY_LEAF]), rejected(CertProblem::UnknownIssuer));
     // One bit of the leaf's signature.
     let mut leaf = c::REGISTRY_LEAF;
     let last = leaf.len() - 1;
     leaf[last] ^= 1;
-    assert_eq!(check(X2, REGISTRY, c::NOW, &[&leaf, &c::REGISTRY_YE2, &c::REGISTRY_ROOT_YE]), rejected(CertProblem::BadChainSignature));
+    assert_eq!(check(R4, REGISTRY, c::REGISTRY_NOW, &[&leaf, &c::REGISTRY_WE6]), rejected(CertProblem::BadChainSignature));
 }
 
 #[test]
 fn a_verifier_set_up_wrongly_says_so() {
-    let chain: &[&[u8]] = &[&c::REGISTRY_LEAF, &c::REGISTRY_YE2, &c::REGISTRY_ROOT_YE];
-    assert_eq!(check(&[], REGISTRY, c::NOW, chain), rejected(CertProblem::NoRoots));
-    assert_eq!(check(&[b"not a certificate"], REGISTRY, c::NOW, chain), rejected(CertProblem::BadRoot));
+    let chain: &[&[u8]] = &[&c::REGISTRY_LEAF, &c::REGISTRY_WE6];
+    assert_eq!(check(&[], REGISTRY, c::REGISTRY_NOW, chain), rejected(CertProblem::NoRoots));
+    assert_eq!(check(&[b"not a certificate"], REGISTRY, c::REGISTRY_NOW, chain), rejected(CertProblem::BadRoot));
 }
 
 #[test]

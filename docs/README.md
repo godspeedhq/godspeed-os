@@ -100,3 +100,4 @@ section first (capabilities 7, IPC 8, scheduling 9, bootstrap 11, lifecycle 14),
 | `stdlib-design.md` | The standard library (`gs`, `stdlib/rust`): design and as-built record |
 | `developer-services-design.md` | Services from outside the tree: the platform file, packages, `.gsp` files |
 | `self-hosted-registry.md` | A package registry of your own: what the server must do, mirroring one, what is not built |
+| `registry-address.md` | The official registry moved to its own domain: what to change on a machine, the tool or a CI job set up before |

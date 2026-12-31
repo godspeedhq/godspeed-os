@@ -8785,14 +8785,14 @@ pub fn run_godspeed(image_path: &Path, persist_path: &str, smp: u32) {
     let first = run!(b"godspeed config\r", 60);
     check!(first.contains("written") && first.contains("/system/services/godspeed/config"),
            "the first `godspeed config` writes the settings file and says so");
-    check!(first.contains("/system/services/godspeed/roots/isrg-root-x2.der"),
-           "the roots folder is given ISRG Root X2 on first start");
+    check!(first.contains("/system/services/godspeed/roots/isrg-root-x2.der") && first.contains("/system/services/godspeed/roots/gts-root-r4.der"),
+           "the roots folder is given both default roots on first start");
     let regs = run!(b"godspeed registry\r", 60);
-    check!(regs.contains("default") && regs.contains("https://godspeed-registry.bankole-422.workers.dev")
+    check!(regs.contains("default") && regs.contains("https://registry.godspeedhq.org")
            && regs.contains("signed by sha256:d769") && !regs.contains("in use"),
            "`godspeed registry` lists the default registry and its root, and none is `in use`");
     let file = run!(b"read /system/services/godspeed/config\r", 30);
-    check!(file.contains("registry default https://godspeed-registry.bankole-422.workers.dev sha256:") && !file.contains("use default")
+    check!(file.contains("registry default https://registry.godspeedhq.org sha256:") && !file.contains("use default")
            && file.contains("Every one is searched") && file.contains("timeout-secs 30"),
            "the file on disk holds the registry line, says every one is searched, has no `use` line, and the settings");
     let again = run!(b"godspeed config\r", 60);
@@ -8811,7 +8811,7 @@ pub fn run_godspeed(image_path: &Path, persist_path: &str, smp: u32) {
     check!(closed.contains("as it is now") && closed.contains("default") && closed.contains("signed by sha256:d769"),
            "closing the editor checks the file: `godspeed registry` lists what it now holds");
     let back = run!(b"read /system/services/godspeed/config\r", 30);
-    check!(back.contains("registry default https://godspeed-registry.bankole-422.workers.dev sha256:") && back.contains("timeout-secs 30"),
+    check!(back.contains("registry default https://registry.godspeedhq.org sha256:") && back.contains("timeout-secs 30"),
            "the file `config edit` wrote is the shipped one");
     let extra = run!(b"godspeed config edit now\r", 30);
     check!(extra.contains("usage: godspeed config edit"), "`godspeed config edit` takes nothing after it");
@@ -8901,7 +8901,7 @@ pub fn run_godspeed(image_path: &Path, persist_path: &str, smp: u32) {
            "a `use` or `trust-root` line is an unknown key, by its line");
     file_of!(&[dl, ml, "timeout-secs 45"]);
     let check_both = run!(b"godspeed check\r", 150);
-    check!(check_both.contains("https://mirror.example/") && check_both.contains("godspeed-registry.bankole-422.workers.dev"),
+    check!(check_both.contains("https://mirror.example/") && check_both.contains("registry.godspeedhq.org"),
            "`godspeed check` reaches every registry, one that fails not hiding the other");
     let regpipe = run!(b"godspeed registry | count\r", 60);
     check!(regpipe.contains('2'), "`godspeed registry` pipes as records, one per registry");
@@ -8912,7 +8912,7 @@ pub fn run_godspeed(image_path: &Path, persist_path: &str, smp: u32) {
     let off_line = format!("# {ml}");
     file_of!(&[dl, off_line.as_str()]);
     let offlist = run!(b"godspeed registry\r", 60);
-    check!(!offlist.contains("https://mirror.example/") && offlist.contains("godspeed-registry.bankole-422.workers.dev"),
+    check!(!offlist.contains("https://mirror.example/") && offlist.contains("registry.godspeedhq.org"),
            "a registry whose line starts with # is not listed, nor searched");
     let all_off = format!("# {dl}");
     file_of!(&[all_off.as_str(), off_line.as_str()]);
@@ -8931,7 +8931,7 @@ pub fn run_godspeed(image_path: &Path, persist_path: &str, smp: u32) {
     check!(regbroken.contains("no setting is called 'colour'"), "no registry is searched under a file that does not say what it means");
 
     // ---- THE ONE-WORD FORM `registry <url>` is gone: a registry line is a name, an address and a root.
-    file_of!(&["registry https://godspeed-registry.bankole-422.workers.dev"]);
+    file_of!(&["registry https://registry.godspeedhq.org"]);
     let old = run!(b"godspeed registry\r", 60);
     check!(old.contains("line 1: a registry is `registry <name> <url> <sha256:root>`"), "`registry <url>` is a problem by its line");
     let _ = run!(b"delete /system/services/godspeed/config\r", 30);
@@ -8950,7 +8950,7 @@ pub fn run_godspeed(image_path: &Path, persist_path: &str, smp: u32) {
         println!("godspeed: SKIP - the registry's name did not resolve; this machine is offline, so TLS was not tried");
         skipped += 1;
     } else {
-        check!(live.contains("verified"), "`godspeed check` verifies the registry's chain to ISRG Root X2");
+        check!(live.contains("verified"), "`godspeed check` verifies the registry's certificate chain to a default root");
         check!(live.contains("HTTP/1.1 200"), "the registry answers HTTP 200 over the TLS connection");
         check!(live.contains("Godspeed package registry"), "and says what it is");
         // The clock row names its source: `time` sets the clock from the network soon after boot, and the
@@ -13903,7 +13903,7 @@ pub fn run_download(image_path: &Path, persist_path: &str, smp: u32) {
     // THE REGISTRY'S OWN PATH: 10 MB of random bytes beside the packages, reached through the registry's
     // certificate and the default root alone - what a package download crosses, and what a board can run as is.
     let t0 = std::time::Instant::now();
-    let out = run!(b"godspeed check https://godspeed-registry.bankole-422.workers.dev/packages/godspeed/speedtest/1/10mb.bin\r", 900);
+    let out = run!(b"godspeed check https://registry.godspeedhq.org/packages/godspeed/speedtest/1/10mb.bin\r", 900);
     let took = t0.elapsed().as_secs_f64();
     let speed = out.lines().find(|l| l.contains("speed")).unwrap_or("").trim().to_string();
     println!("download: the registry's 10 MB: {:.1} s at the host, guest says: {}", took, speed);
@@ -13911,7 +13911,7 @@ pub fn run_download(image_path: &Path, persist_path: &str, smp: u32) {
 
     // ---- `download` (utilities/65_download.md): the registry's 10 MB file to disk, checked, then plain http ----
     let t0 = std::time::Instant::now();
-    let got = run!(b"download https://godspeed-registry.bankole-422.workers.dev/packages/godspeed/speedtest/1/10mb.bin\r", 900);
+    let got = run!(b"download https://registry.godspeedhq.org/packages/godspeed/speedtest/1/10mb.bin\r", 900);
     println!("download: `download` of the registry's 10 MB file: {:.1} s at the host", t0.elapsed().as_secs_f64());
     println!("download: it said:\n{}", got.trim_end_matches("gsh>").trim());
     check!(got.contains("/users/default/10mb.bin") && got.contains("9.5 MiB") && got.contains("https"),
@@ -13920,12 +13920,12 @@ pub fn run_download(image_path: &Path, persist_path: &str, smp: u32) {
     // `dir` rounds sizes; `download` itself refuses to keep a file unless every byte the server stated arrived and was written.
     check!(listed.contains("10mb.bin") && listed.contains("9.5 MiB") && !listed.contains(".partial"),
            "the saved file is there at its size, and no .partial is left");
-    let again = run!(b"download https://godspeed-registry.bankole-422.workers.dev/packages/godspeed/speedtest/1/10mb.bin\r", 60);
+    let again = run!(b"download https://registry.godspeedhq.org/packages/godspeed/speedtest/1/10mb.bin\r", 60);
     check!(again.contains("already exists"), "an existing file is never replaced");
-    let plain = run!(b"download http://godspeed-registry.bankole-422.workers.dev/packages/godspeed/speedtest/1/10mb.bin to /users/default/plain.bin\r", 900);
+    let plain = run!(b"download http://registry.godspeedhq.org/packages/godspeed/speedtest/1/10mb.bin to /users/default/plain.bin\r", 900);
     check!(plain.contains("/users/default/plain.bin") && plain.contains("NOT checked"),
            "`download <http link> to <file>` saves it there, and says nothing checked it");
-    let missing = run!(b"download https://godspeed-registry.bankole-422.workers.dev/packages/godspeed/speedtest/1/nope.bin\r", 60);
+    let missing = run!(b"download https://registry.godspeedhq.org/packages/godspeed/speedtest/1/nope.bin\r", 60);
     let after = run!(b"dir /users/default\r", 30);
     check!(missing.contains("HTTP 404") && !after.contains("nope.bin"), "a 404 is said, and nothing is saved");
     let rsa = run!(b"download http://proof.ovh.net/files/1Mb.dat\r", 120);
@@ -13933,7 +13933,7 @@ pub fn run_download(image_path: &Path, persist_path: &str, smp: u32) {
            "a redirect to https is followed, and a certificate this client cannot check is said and nothing saved");
     let bad = run!(b"download ftp://example.com/f\r", 30);
     check!(bad.contains("http:// or https://"), "a link that is not http or https is refused with the reason");
-    let piped = run!(b"download https://godspeed-registry.bankole-422.workers.dev/packages/godspeed/speedtest/1/10mb.bin | count\r", 30);
+    let piped = run!(b"download https://registry.godspeedhq.org/packages/godspeed/speedtest/1/10mb.bin | count\r", 30);
     check!(piped.contains("pipe"), "download is an action and refuses to start a pipe");
 
     // THE DISK'S HALF: a download is written as it arrives, so it is no faster than this.

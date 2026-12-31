@@ -707,7 +707,7 @@ and the operator ruled that out. So the native package manager carries a TLS cli
 - **root certificates**, a handful, built into the service (the registry's custom domain is served by
   Cloudflare, whose certificates chain to one of a few public roots), and a way to update them with the
   utility itself. *As built, they are not compiled in: they are files in a folder, `tls-roots` (10.8),
-  given ISRG Root X2 on first start, so adding or removing a root is adding or deleting a file;*
+  given ISRG Root X2 and GTS Root R4 on first start, so adding or removing a root is adding or deleting a file;*
 - **fixed buffers**: a TLS record is up to 16 KiB, so about 16 to 20 KiB per connection plus room for the
   server's certificate chain, which fits the no-heap rule (26.6.1) as static arrays.
 
@@ -747,13 +747,13 @@ So the proposed client is **ours, in three parts**:
 
 ECDSA only, because RSA verification without a heap is the hard part, and an ECDSA-only client limits the
 registry to an ECDSA certificate chain. **Checked 2026-10-16 against the live registry**
-(`godspeed-registry.bankole-422.workers.dev`, the temporary address the CLI's README names), with
+(at its first, temporary address), with
 `openssl s_client`, offering exactly what this client would - TLS 1.3, TLS_AES_128_GCM_SHA256, X25519 and
 ECDSA signatures only - and trusting ISRG Root X2 alone:
 
 | depth | certificate | key | signed with |
 |---|---|---|---|
-| 0 | `bankole-422.workers.dev` (valid to 2027-01-14) | ECDSA P-256 | ECDSA SHA-384, by YE2 |
+| 0 | the registry's (valid to 2027-01-14) | ECDSA P-256 | ECDSA SHA-384, by YE2 |
 | 1 | Let's Encrypt YE2 | ECDSA P-384 | ECDSA SHA-384, by Root YE |
 | 2 | ISRG Root YE | ECDSA P-384 | ECDSA SHA-384, by ISRG Root X2 |
 | 3 | ISRG Root X2, self-signed, the trust anchor (valid to 2040-09-17) | ECDSA P-384 | - |
@@ -761,10 +761,16 @@ ECDSA signatures only - and trusting ISRG Root X2 alone:
 The handshake completed and the chain verified, and the server proved its key with ecdsa_secp256r1_sha256.
 The server also sends ISRG Root X2 cross-signed by the RSA root X1; with X2 trusted directly that RSA
 signature is never checked. So the client needs ECDSA verification on P-256 (the handshake) and P-384 (the
-chain), SHA-256 and SHA-384, and no RSA at all. **Two caveats:** the registry moves to a custom domain,
-whose certificate Cloudflare may issue from a different authority, so this is checked again when it does
-(and the root list holds whatever anchors that chain needs); and a Let's Encrypt leaf lasts 90 days, which
-is fine because the client pins roots, never leaves. Writing the handshake here makes it security-critical code
+chain), SHA-256 and SHA-384, and no RSA at all. A leaf lasts 90 days, which is
+fine because the client pins roots, never leaves.
+
+**The registry's own domain, checked 2026-12-31** (`registry.godspeedhq.org`): Cloudflare has its certificate issued by Google Trust
+Services - `godspeedhq.org` (P-384) by WE6, by GTS Root R4 (P-384, valid to 2036-06-22), ECDSA SHA-384 throughout. The server also sends R4
+cross-signed by an RSA root, which is never needed. The authority is Cloudflare's choice at each renewal, so the folder is given both roots.
+**Recorded limitation (26.7):** if Cloudflare chooses a third authority, a machine refuses the registry, loudly (`godspeed check` says the
+chain reaches no root), until that root's file is added.
+
+ Writing the handshake here makes it security-critical code
 that nobody has audited, so it is tested against RFC 8448's traces, fuzzed as a parser, and kept to the one
 peer it serves.
 
@@ -902,9 +908,9 @@ default (26.4).
 
 | key | default | what it is |
 |---|---|---|
-| `registry` | `https://godspeed-registry.bankole-422.workers.dev` | where packages are read. `https://` only: anything else is refused with the reason, because the transport is TLS (10.3) |
+| `registry` | `https://registry.godspeedhq.org` | where packages are read. `https://` only: anything else is refused with the reason, because the transport is TLS (10.3) |
 | `trust-root` | `sha256:d769d1a64c3105c8da0ffcc2f54aba1c3a16ce4ae707a6d206556f08824a146d` | the registry's trust root, pinned on first contact (the CLI README's own pin). After first contact the root the machine reached is remembered, and root rotation happens in-band, signed |
-| `tls-roots` | `/system/services/godspeed/roots/`, holding ISRG Root X2 | the certificate authorities TLS accepts, one file per root. Adding a CA is adding a file (10.3's table says why X2 suffices today) |
+| `tls-roots` | `/system/services/godspeed/roots/`, holding ISRG Root X2 and GTS Root R4 | the certificate authorities TLS accepts, one file per root. Adding a CA is adding a file (10.3 says why both) |
 | `timeout-secs` | 30 | how long a request may go with NOTHING moving on its connection before it is abandoned and said so (`[q] quit` still applies). A download that is still arriving is never cut off by it, whatever its size |
 | `max-package-mib` | 64 | the largest package the utility will download, so a hostile index cannot fill the disk |
 

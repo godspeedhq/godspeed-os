@@ -148,7 +148,7 @@ line here. What reaches it is this machine's TLS client (`lib/tls`), which asks 
 `TLS_AES_128_GCM_SHA256` and X25519 and verifies ECDSA signatures only (P-256 and P-384): **RSA is not
 supported**, and a server whose certificate chain is RSA cannot be reached. Give the registry an ECDSA
 certificate instead; Let's Encrypt issues them, and the official registry's is one. The chain must end at a certificate authority in the `tls-roots`
-folder (section 3), which holds ISRG Root X2 alone at first; another authority, or your own, is one DER file
+folder (section 3), which holds ISRG Root X2 (Let's Encrypt) and GTS Root R4 (Google Trust Services) at first; another authority, or your own, is one DER file
 added there. `godspeed check <https-url>` reaches one page through every step and says which one fails. The whole guide,
 mirroring a registry on storage of your own included, is `docs/self-hosted-registry.md`.
 
@@ -161,7 +161,7 @@ file, one row each by its line, so a file being edited is checked in one go.
 `/system/services/godspeed/config`, one entry a line, `#` starting a comment:
 
 ```
-registry default https://godspeed-registry.bankole-422.workers.dev sha256:d769...146d
+registry default https://registry.godspeedhq.org sha256:d769...146d
 tls-roots /system/services/godspeed/roots/
 timeout-secs 30
 max-package-mib 64
@@ -174,7 +174,7 @@ written. A line is at most 512 characters, an address at most 400.
 
 | key | default | what it is |
 |---|---|---|
-| `tls-roots` | `/system/services/godspeed/roots/` | the certificate authorities TLS accepts, one DER file each. On first start the folder is given ISRG Root X2, the root the registry's chain reaches; a folder that exists is never refilled, so a root removed stays removed |
+| `tls-roots` | `/system/services/godspeed/roots/` | the certificate authorities TLS accepts, one DER file each. On first start the folder is given ISRG Root X2 and GTS Root R4, because the registry's certificate may be issued by either authority; a folder that exists is never refilled, so a root removed stays removed |
 | `timeout-secs` | 30 | how long a request may go with nothing moving on its connection, 1 to 100: a STALL, not a total, so a large download that keeps arriving is never cut off. Looking the name up and connecting keep their own limits, 10 s and 20 s, so a smaller value does not shorten those |
 | `max-package-mib` | 64 | the largest package that will be downloaded, 1 to 4096 |
 | `offline-max-age-days` | 30 | how old a package file's registry check may be before installing it asks, 0 to 3650 (4d) |

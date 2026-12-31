@@ -211,6 +211,7 @@ gsh> hardware status | where name=battery | select value
   is asked, for at most 2 seconds, up to four of them (`gs::driver::machine`). A driver may add rows of its own.
 - **One that is there and could not tell is a failure:** it is named, with its reason, and the command fails.
 - Nothing is kept between two runs. In a pipe, `from` is who said it.
+- **A laptop may have a key for it.** On a ThinkPad X201 the ThinkVantage key shows it at the prompt, and what was being typed comes back under it (`gs::io::keys::STATUS_SIGNAL`).
 
 ## 3. Pipes (rule 12)
 

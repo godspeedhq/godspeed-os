@@ -980,6 +980,16 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 line.reprint(&ctx);
                 notice_above = true;
             }
+            // A laptop's key for how the machine is doing (ThinkVantage): the driver says that it was pressed, and what is shown is
+            // this shell's to decide. What was being typed comes back under it, and nothing goes in the history.
+            gs::io::keys::STATUS_SIGNAL => {
+                term::print(ctx, "\r\n");
+                ctx.begin_command();
+                // A driver that did not answer has been named above the rest.
+                let _ = hardware_status(&ctx, &mut Out::Console);
+                ctx.end_command();
+                line.reprint(&ctx);
+            }
             // A USB host printed a device notice over the prompt (`USB: WiFi dongle connected (xhci)`): end its
             // line and draw the prompt again under it, with what was being typed. The hosts sent an Enter for
             // this until 2026-10-24, which RAN a half-typed line here, and answered a `[y/N]` waiting elsewhere.

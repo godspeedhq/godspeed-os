@@ -1,12 +1,12 @@
 # 112. The package registry's address cannot change, and the default one carries a personal name
 
-**Status: OPEN (2026-12-12),** waiting on the domain. Everything that does not need it is done and merged
-into `feat/v1-groundwork` (2026-12-13); what is left is under Next.
+**Status: OPEN (2026-12-12).** The domain serves the registry since 2026-12-31, and both the image and the CLI use it.
+What is left is under Next.
 
 ## What is wrong
 
 1. **The default registry's address is a personal `workers.dev` address.** The default registry (then a
-   constant in `config.rs`, now the `registry default` line of `services/godspeed-pm/default-config`) is `https://godspeed-registry.bankole-422.workers.dev`, compiled
+   constant in `config.rs`, now the `registry default` line of `services/godspeed-pm/default-config`) is `https://godspeed-registry.<a personal name>.workers.dev`, compiled
    into every image. It should be a proper domain name.
 2. **A registry's address cannot be changed.** `godspeed registry` has `add`, `use` and `remove`, and
    nothing that updates a registry once it is added. `remove` refuses the registry in use.
@@ -74,8 +74,20 @@ into `feat/v1-groundwork` (2026-12-13); what is left is under Next.
   branch, `feat/registry-address`, was deleted on 2026-12-14. Moving the official registry is changing
   `OFFICIAL` in a CLI release.
 
+## The domain (2026-12-31)
+
+`registry.godspeedhq.org` is a custom domain of the same Worker. It serves what the first address serves, and the signing root is unchanged.
+
+- **Its certificate is from another authority**, Google Trust Services, as was foreseen above. A machine with the first root alone refused it, naming the reason; with GTS Root
+  R4 added it verified. Seen on the X201. The image now gives a new machine both roots.
+- **GodspeedOS:** the address is on the `registry default` line, and the domain's real chain is a host test of `lib/tls`.
+- **The CLI:** the official address is the new one alone.
+- **The first address is retired, not kept** (decided 2026-12-31). Nobody outside the project uses a release yet, so nothing is kept alive for them. A machine or a CLI from
+  an earlier release is moved by hand: `docs/registry-address.md`.
+
 ## Next
 
-The domain itself, when it is bought. Then, in one release of each: its address goes on the `registry default`
-line of `services/godspeed-pm/default-config` and in `OFFICIAL` in the CLI, and
-`godspeed-registry` serves reads at it (its README's custom domain step).
+1. The registry's own settings file switches the first address off (`workers_dev = false`, `preview_urls = false`). Without it, its next deployment would switch the address
+   back on, which is the deployment tool's default when no route is listed.
+2. The registry's deployment asks the registry to sign again at the address in its REGISTRY_URL variable. That must be the new one first.
+3. Releases of GodspeedOS and of the CLI with the new address.

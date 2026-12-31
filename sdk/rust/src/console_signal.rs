@@ -38,3 +38,8 @@ pub const MUTE_TOGGLE_SIGNAL: u8 = 0x83;
 /// half-typed line (the VisionFive card). Outside ASCII, so no typed key produces it, and read from here by
 /// both ends.
 pub const NOTICE_SIGNAL: u8 = 0x84;
+
+/// Console-stream signal for a key that asks how the machine is doing, as a ThinkPad's ThinkVantage key does (`backlog/230`). The keyboard's
+/// driver only says that it was pressed. The shell shows `hardware status` at its prompt, and anything else ignores it. Outside ASCII, so
+/// no typed key produces it, and read from here by both ends.
+pub const STATUS_SIGNAL: u8 = 0x85;

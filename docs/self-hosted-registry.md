@@ -49,7 +49,7 @@ These are the rules of this machine's client, `services/godspeed-pm`:
   X25519 only. **RSA is not supported**: a server whose certificate chain is RSA cannot be reached. Let's
   Encrypt issues ECDSA certificates.
 - **The chain must end at a certificate authority the machine trusts**: a DER file in the `tls-roots` folder,
-  which holds ISRG Root X2 alone at first (`utilities/61_godspeed.md` 3). Another authority, or your own, is
+  which holds ISRG Root X2 and GTS Root R4 at first (`utilities/61_godspeed.md` 3). Another authority, or your own, is
   one more file there.
 - **Each file is answered `200`, with its exact bytes and a `Content-Length`.** The snapshot is sized by its
   length before it arrives. `404` is the answer for a root version that does not exist yet: that is how a

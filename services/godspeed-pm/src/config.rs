@@ -76,7 +76,6 @@ pub const KEYS: [Key; 4] = [
 
 /// The folder the default root is written to on first start, and the root itself.
 pub const DEFAULT_ROOTS: &str = "/system/services/godspeed/roots/";
-pub const DEFAULT_ROOT_FILE: &str = "/system/services/godspeed/roots/isrg-root-x2.der";
 
 /// A registry: what it is called here, where it is, and the root its metadata must be signed by.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
