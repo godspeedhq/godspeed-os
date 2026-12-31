@@ -9373,9 +9373,10 @@ struct HwPci {
 #[derive(Clone, Copy)]
 struct HwRow {
     section: &'static str,
-    device: HwText<16>,
+    device: HwText<20>,
     kind: HwText<32>,
-    driver: HwText<20>,
+    /// A service, or an installed package by its whole name.
+    driver: HwText<PACKAGE_NAME>,
     state: &'static str,
     detail: HwText<48>,
     pci: Option<HwPci>,
@@ -9388,12 +9389,24 @@ struct HwRow {
     host: HwText<12>,
     /// ...and its place on that host, when the host lists its sockets: what `hardware <device> off` switches.
     usb: Option<godspeed_usb::devlist::Dev>,
+    /// Its driver is an installed package.
+    packaged: bool,
+}
+
+/// What an installed package drives, as the supervisor says it.
+#[derive(Clone, Copy)]
+enum HwPkg {
+    None,
+    /// What its contract names (`supcmd::KIND_KEY`), and where on the PCI bus.
+    Device { key: u32, bdf: u32 },
+    /// A USB device's vendor and product.
+    Usb(u16, u16),
 }
 
 impl HwRow {
     const EMPTY: Self = HwRow {
         section: "", device: HwText::EMPTY, kind: HwText::EMPTY, driver: HwText::EMPTY,
-        state: "", detail: HwText::EMPTY, pci: None, hw: 0, takes: HwText::EMPTY, host: HwText::EMPTY, usb: None,
+        state: "", detail: HwText::EMPTY, pci: None, hw: 0, takes: HwText::EMPTY, host: HwText::EMPTY, usb: None, packaged: false,
     };
 }
 
@@ -9409,6 +9422,8 @@ const HW_ROWS: usize = 48;
 /// The supervisor's spawn rows with a device, and its USB matches, kept for one gathering.
 const HW_DRIVERS: usize = 16;
 const HW_USB: usize = 4;
+/// The devices installed packages drive, kept for one gathering. The X201 has eleven.
+const HW_HELD: usize = 16;
 
 /// Everything one `hardware` gathers before it prints or pipes.
 struct HwFacts {
@@ -9564,7 +9579,7 @@ fn hw_usb_list(p: &[u8], out: &mut [Option<(HwText<12>, godspeed_usb::devlist::D
     while n < out.len() {
         let Some(kind) = p.get(i) else { break };
         // The fixed part of each entry, then its names: one, but two for `b'U'`.
-        let (fixed, names) = match kind { b'H' => (5, 1), b'U' => (6, 2), b'P' => (9, 1), _ => break };
+        let (fixed, names) = match kind { b'H' => (5, 1), b'U' => (6, 2), b'K' => (9, 1), b'V' => (5, 1), b'P' => (9, 1), _ => break };
         let Some(e) = p.get(i..i + fixed) else { break };
         i += fixed;
         let Some(host) = text(p, &mut i) else { break };
@@ -9687,6 +9702,9 @@ fn hw_gather(ctx: &ShellCtx, f: &mut HwFacts) {
     let mut usb_host = [HwText::<12>::EMPTY; HW_USB];
     let mut usb_drv = [HwText::<20>::EMPTY; HW_USB];
     let mut nu = 0usize;
+    // ...and which package, for which device of the PCI bus or of no bus, or which USB device.
+    let mut pkg = [(HwPkg::None, HwText::<PACKAGE_NAME>::EMPTY); HW_HELD];
+    let mut np = 0usize;
     let mut listed = [None; HW_LISTED];
     let mut nl = 0usize;
     f.drivers_known = false;
@@ -9727,6 +9745,21 @@ fn hw_gather(ctx: &ShellCtx, f: &mut HwFacts) {
                             usb_host[nu] = host;
                             usb_drv[nu] = HwText::of(format_args!("{}", name));
                             nu += 1;
+                        }
+                    }
+                    Some(k @ (b'K' | b'V')) => {
+                        let fixed = if k == b'K' { 9 } else { 5 };
+                        let Some(e) = p.get(i..i + fixed) else { break };
+                        let what = if k == b'K' {
+                            HwPkg::Device { key: u32::from_le_bytes([e[1], e[2], e[3], e[4]]), bdf: u32::from_le_bytes([e[5], e[6], e[7], e[8]]) }
+                        } else {
+                            HwPkg::Usb(u16::from_le_bytes([e[1], e[2]]), u16::from_le_bytes([e[3], e[4]]))
+                        };
+                        i += fixed;
+                        let Some(name) = text(p, &mut i) else { break };
+                        if np < HW_HELD {
+                            pkg[np] = (what, HwText::of(format_args!("{}", name)));
+                            np += 1;
                         }
                     }
                     // The USB hosts' lists come last, and `hw_usb_list` has read them.
@@ -9801,7 +9834,15 @@ fn hw_gather(ctx: &ShellCtx, f: &mut HwFacts) {
                     Some(k) => HwText::of(format_args!("{}", k)),
                     None => HwText::of(format_args!("class {:#08x}", d.class)),
                 };
+                let package = pkg[..np].iter().find(|(w, _)| matches!(w, HwPkg::Device { bdf, .. } if *bdf != 0 && *bdf == d.bdf)); // 0: on no bus
                 match driver_for(d.class, d.bdf) {
+                    // An installed package holds it, whatever built-in driver would. That one stands down for it.
+                    own if package.is_some() => {
+                        if let Some(k) = own.filter(|&k| held[k] == d.bdf) { claimed[k] = true; }
+                        if let Some((_, name)) = package { r.driver = *name; }
+                        r.state = "running";
+                        r.packaged = true;
+                    }
                     Some(k) if !claimed[k] && (held[k] == 0 || held[k] == d.bdf) => {
                         claimed[k] = true;
                         let name = drv_name[k].as_str();
@@ -9824,7 +9865,8 @@ fn hw_gather(ctx: &ShellCtx, f: &mut HwFacts) {
                     }
                     None => {
                         r.driver = HwText::of(format_args!("-"));
-                        r.state = "no driver";
+                        // A bridge is the bus itself: the firmware set it up, and there is nothing for a driver to do.
+                        r.state = if d.class >> 16 == 0x06 { "not needed" } else { "no driver" };
                     }
                 }
                 // The configuration space's interrupt LINE, which 255 means "not connected" - printed as
@@ -9866,6 +9908,19 @@ fn hw_gather(ctx: &ShellCtx, f: &mut HwFacts) {
         f.push(r);
     }
 
+    // ...and those an installed package holds, on no bus.
+    for (what, name) in &pkg[..np] {
+        let HwPkg::Device { key, bdf: 0 } = what else { continue };
+        if key & supcmd::KIND_KEY == 0 { continue; }
+        let Some((section, dev, kind)) = hw_kind(key & !supcmd::KIND_KEY) else { continue };
+        let mut r = HwRow::EMPTY;
+        r.section = section;
+        r.device = HwText::of(format_args!("{}", dev));
+        r.kind = HwText::of(format_args!("{}", kind));
+        (r.driver, r.state, r.packaged) = (*name, "running", true);
+        f.push(r);
+    }
+
     // usb: every device on the sockets of a host that lists them (`devlist`), whoever drives it.
     use godspeed_usb::devlist;
     for (host, d) in listed[..nl].iter().flatten() {
@@ -9888,15 +9943,17 @@ fn hw_gather(ctx: &ShellCtx, f: &mut HwFacts) {
             _ => "USB device",
         })));
         // A device bound for a driver of its own names that driver; the rest are the host's own work.
-        r.driver = match d.kind {
+        let package = pkg[..np].iter().find(|(w, _)| matches!(w, HwPkg::Usb(v, p) if (*v, *p) == (d.vid, d.pid)));
+        r.packaged = package.is_some();
+        r.driver = if let Some((_, name)) = package { *name } else { match d.kind {
             devlist::OTHER => HwText::of(format_args!("-")),
             devlist::FUNCTION => (0..nu).find(|&u| (usb_ids[u].0, usb_ids[u].1) == (d.vid, d.pid))
-                .map_or(HwText::of(format_args!("-")), |u| usb_drv[u]),
+                .map_or(HwText::of(format_args!("-")), |u| HwText::of(format_args!("{}", usb_drv[u].as_str()))),
             _ => {
                 r.hw = (0..nd).find(|&k| drv_name[k].as_str() == host.as_str()).map_or(0, |k| drv_hw[k]);
                 HwText::of(format_args!("{}", host.as_str()))
             }
-        };
+        } };
         r.state = if d.state == devlist::OFF { "off" }
             else if r.driver.as_str() == "-" { "no driver" }
             else { hw_running(ctx, r.driver.as_str()) };
@@ -10061,6 +10118,10 @@ fn hw_print(ctx: &ShellCtx, out: &mut Out, f: &HwFacts, mask: u8, explicit: bool
             out.line_fmt(ctx, format_args!("{} - {} core(s), {} MiB", ARCH, CoreCount(f.cores), mib));
         }
     }
+    // As wide as what is shown, so a package's name moves no column. Every section alike.
+    let shown = |r: &HwRow| HW_SECTIONS.iter().position(|s| *s == r.section).is_some_and(|i| mask & (1 << i) != 0);
+    let widest = |of: fn(&HwRow) -> u8, least: usize| f.rows[..f.n].iter().filter(|r| shown(r)).map(|r| of(r) as usize).fold(least, usize::max);
+    let (wd, wk, wn) = (widest(|r| r.device.n, 12), widest(|r| r.kind.n, 20), widest(|r| r.driver.n, 14));
     for (i, sec) in HW_SECTIONS.iter().enumerate() {
         if mask & (1 << i) == 0 { continue; }
         let present = hw_section_present(f, sec);
@@ -10081,14 +10142,15 @@ fn hw_print(ctx: &ShellCtx, out: &mut Out, f: &HwFacts, mask: u8, explicit: bool
             });
             continue;
         }
-        out.line_fmt(ctx, format_args!("  {:<12} {:<20} {:<14} {:<11} {}", "DEVICE", "KIND", "DRIVER", "STATE", "DETAIL"));
+        out.line_fmt(ctx, format_args!("  {:<wd$} {:<wk$} {:<wn$} {:<11} {}", "DEVICE", "KIND", "DRIVER", "STATE", "DETAIL"));
         for r in rows {
-            out.line_fmt(ctx, format_args!("  {:<12} {:<20} {:<14} {:<11} {}",
+            out.line_fmt(ctx, format_args!("  {:<wd$} {:<wk$} {:<wn$} {:<11} {}",
                 r.device.as_str(), r.kind.as_str(), r.driver.as_str(), r.state, r.detail.as_str()));
         }
     }
     if !explicit {
-        let devices = f.rows[..f.n].iter().filter(|r| matches!(r.section, "pci" | "soc" | "display" | "usb"));
+        // A bridge is counted neither way.
+        let devices = f.rows[..f.n].iter().filter(|r| matches!(r.section, "pci" | "soc" | "display" | "usb") && r.state != "not needed");
         let without = devices.clone().filter(|r| r.driver.as_str() == "-").count();
         let with = devices.count() - without;
         out.line(ctx, "");
@@ -10180,6 +10242,9 @@ fn hw_authority(ctx: &ShellCtx, out: &mut Out, r: &HwRow, name: &str) {
             if hw & hwclass::PCI_IRQ != 0 { ", an interrupt" } else { "" }));
     } else if let Some((_, _, kind)) = hw_kind(hw) {
         out.line_fmt(ctx, format_args!("asked      the device kind '{}'", kind));
+    } else if r.packaged {
+        out.line_fmt(ctx, format_args!("asked      what its contract names, approved at install - godspeed info {}", name));
+        return;
     } else {
         // No device word: a driver the kernel grants no hardware - the USB dongle's, whose host serves
         // every request it makes. The T630's report said "it logged them at spawn" about a grant that
@@ -10413,6 +10478,14 @@ fn hw_why(ctx: &ShellCtx, out: &mut Out, r: &HwRow) {
             dev, r.kind.as_str(), r.takes.as_str()));
         return;
     }
+    if r.state == "not needed" {
+        out.line_fmt(ctx, format_args!("{} is a {}: part of the bus itself, which the firmware set up, so it needs no driver", dev, r.kind.as_str()));
+        return;
+    }
+    if r.packaged {
+        out.line_fmt(ctx, format_args!("{} is driven by the installed package {}: its contract names this device, and the operator approved it at install", dev, name));
+        return;
+    }
     if name == "-" {
         match r.pci {
             Some(d) => out.line_fmt(ctx, format_args!(
@@ -10521,7 +10594,7 @@ fn build_hw_problems(ctx: &ShellCtx, f: &HwFacts) -> Table {
         add(&mut t, "warning", "hardware", "rows left out", format_args!("{} row(s) did not fit - the view holds {}", f.dropped, HW_ROWS));
     }
     // A driver counted once, however many rows name it.
-    let mut seen = [HwText::<20>::EMPTY; HW_ROWS];
+    let mut seen = [HwText::<PACKAGE_NAME>::EMPTY; HW_ROWS];
     let mut nseen = 0usize;
     for r in f.rows[..f.n].iter().filter(|r| matches!(r.section, "pci" | "soc" | "display" | "usb")) {
         let dev = r.device.as_str();
@@ -10531,13 +10604,8 @@ fn build_hw_problems(ctx: &ShellCtx, f: &HwFacts) -> Table {
                 format_args!("{} is not running, so nothing serves this device", name)),
             "not driven" => add(&mut t, "notice", dev, "not driven",
                 format_args!("{} drives the first device of this class, and one device only", r.takes.as_str())),
-            "no driver" => {
-                // A bridge is the bus itself, not a device that wants a service.
-                let bridge = r.pci.is_some_and(|d| d.class >> 16 == 0x06);
-                if !bridge {
-                    add(&mut t, "notice", dev, "no driver", format_args!("{} - nothing in this image asks for it", r.kind.as_str()));
-                }
-            }
+            "no driver" => add(&mut t, "notice", dev, "no driver",
+                format_args!("{} - nothing in this image or installed asks for it", r.kind.as_str())),
             _ => {}
         }
         if r.state == "running" && !seen[..nseen].iter().any(|s| s.as_str() == name) {
@@ -10886,7 +10954,7 @@ fn build_hw_events(ctx: &ShellCtx, f: &HwFacts) -> Option<(Table, u32, u32)> {
         // The device, named as the overview names it: a USB device by its IDs, a driver's device by
         // the row it drives - or the driver's name, when its device is not in the view now.
         let device = if vid != 0 || pid != 0 {
-            HwText::<16>::of(format_args!("{:04x}:{:04x}", vid, pid))
+            HwText::<20>::of(format_args!("{:04x}:{:04x}", vid, pid))
         } else {
             match f.rows[..f.n].iter().find(|r| r.driver.as_str() == name && r.section != "usb") {
                 Some(r) => r.device,

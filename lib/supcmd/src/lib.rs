@@ -161,9 +161,14 @@ pub mod supcmd {
     /// `[OK, count, entries...]` - per entry `b'H'`, the spawn row's device word (u32 LE, `hwclass`),
     /// the service's name (length byte, bytes); or `b'U'`, a USB device it starts a driver for (vid
     /// u16 LE, pid u16 LE, attached 0/1, the reporting host's name, the driver's name, each a length
-    /// byte and bytes); or `b'P'`, a device on a USB host's sockets, whoever drives it (port u16 LE, kind and state as
-    /// `godspeed_usb::devlist` has them, vid u16 LE, pid u16 LE, the host's name). The `hardware` utility's DRIVER column (`docs/hardware-design.md`).
+    /// byte and bytes); or `b'K'`, a device a running installed package drives (what its contract names: a PCI class, or
+    /// [`KIND_KEY`] with a kind of `hwclass`, u32 LE; its place on the PCI bus u32 LE, 0 for one on no bus and
+    /// `u32::MAX` when it is not known; the package's name); or `b'V'`, a USB device one drives (vid u16 LE, pid u16 LE,
+    /// the package's name); or, always last, `b'P'`, a device on a USB host's sockets, whoever drives it (port u16 LE, kind and
+    /// state as `godspeed_usb::devlist` has them, vid u16 LE, pid u16 LE, the host's name). The `hardware` utility's DRIVER column (`docs/hardware-design.md`).
     pub const DEVICES: u8 = b'D';
+    /// A device KIND in a device key, beside a PCI class, which is 24 bits and never reaches this bit.
+    pub const KIND_KEY: u32 = 1 << 24;
     /// Why is this driver's device handled as it is? Read only: `[MARKER, WHY, name...]`, answered
     /// with `[OK, text...]` - the reason the supervisor keeps beside the spawn rows - or `[UNKNOWN]`
     /// for a service with none recorded. `hardware why` (`docs/hardware-design.md` 11).

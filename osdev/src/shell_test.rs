@@ -1027,6 +1027,8 @@ pub fn run(image_path: &Path, smp: u32) {
             check!(r.contains("pci") && r.contains("DEVICE") && r.contains("DRIVER"),
                    "hardware: the PCI bus is read from hw-enumerator, in the shared columns");
             check!(r.contains("device(s) with a driver"), "hardware: the overview ends with its device count");
+            check!(r.lines().any(|l| l.contains("host bridge") && l.contains("not needed")) && !r.lines().any(|l| l.contains("bridge") && l.contains("no driver")),
+                   "hardware: a bridge is not shown as wanting a driver");
             check!(!r.contains("the supervisor did not answer"), "hardware: the supervisor answered which service drives which device");
             // A device of a class this system HAS a driver for is never shown driverless. The Wyse showed
             // its xHCI controller as "no driver" while `xhci` ran: the supervisor answered from its main
@@ -1035,7 +1037,7 @@ pub fn run(image_path: &Path, smp: u32) {
             let wrong = r.lines().filter(|l| driven.iter().any(|k| l.contains(k)) && l.contains("no driver")).count();
             check!(wrong == 0, "hardware: no device a driver exists for is shown without one");
         }
-        None => { println!("shell-test: FAIL - timed out after `hardware`"); fail += 5; }
+        None => { println!("shell-test: FAIL - timed out after `hardware`"); fail += 6; }
     }
     send(&mut write_half, b"hardware cpu,memory | count\r");
     match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(15)) {
@@ -1112,7 +1114,7 @@ pub fn run(image_path: &Path, smp: u32) {
     }
     send(&mut write_half, b"hardware why 00:00.0\r");
     match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(15)) {
-        Some(r) => check!(r.contains("has no service"), "hardware why: a device with no driver says why"),
+        Some(r) => check!(r.contains("needs no driver"), "hardware why: a bridge needs no driver, and it says why"),
         None => { println!("shell-test: FAIL - timed out after `hardware why 00:00.0`"); fail += 1; }
     }
     send(&mut write_half, b"hardware interrupts\r");
@@ -13011,6 +13013,9 @@ pub fn run_kinds(image_path: &Path, persist_path: &str, smp: u32) {
            "the driver reads `edu`'s registers, waits for its interrupt, and moves a buffer through DMA and back, all through gs::driver");
     let listed = run!(b"godspeed list installed\r", 60);
     check!(listed.contains("godspeed/kind-driver") && listed.contains("running"), "and it is listed as running");
+    let hw = run!(b"hardware pci\r", 30);
+    check!(hw.lines().any(|l| l.contains("godspeed/kind-driver") && l.contains("running") && l.contains("1234:11e8")),
+           "`hardware` names the package that drives a PCI device (backlog/229)");
 
     // RESTARTED WHERE ASKED (backlog/fixed/184): a package on the core named, and a word that is no core refused.
     for core in ["0", "1"] {
@@ -13491,6 +13496,10 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
            && log.contains(UAS_DROVE), "a second device on the same host is driven by a second package, by its own capability");
     check!(log.contains("kind-uas: may not move its device to another address"), "and it may not move its device to the other's address");
     check!(log.contains("it has not: refused"), "and an interrupt endpoint the device does not have is refused");
+    let hw = run!(b"hardware usb\r", 30);
+    check!(hw.lines().any(|l| l.contains("46f4:0001") && l.contains("godspeed/kind-stick") && l.contains("running"))
+           && hw.lines().any(|l| l.contains("46f4:0003") && l.contains("godspeed/kind-uas") && l.contains("running")),
+           "`hardware` names the package that drives each of the two");
     // OFF AND ON (`backlog/fixed/168`): `off` is the stick pulled out, `on` is it plugged back, so its package drives it anew.
     let drove = |buf: &Arc<Mutex<Vec<u8>>>| String::from_utf8_lossy(&buf.lock().unwrap()).matches("QEMU HARDDISK\"; status 0").count();
     let before = drove(&buf);

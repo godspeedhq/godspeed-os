@@ -112,8 +112,7 @@ impl DeviceGrant {
 /// The PCI class of a WiFi card, without its interface byte.
 const WIFI_CLASS: u32 = 0x0280;
 
-/// A device KIND in a device key, beside a PCI class, which is 24 bits and never reaches this bit.
-const KIND_KEY: u32 = 1 << 24;
+use godspeed_supcmd::supcmd::KIND_KEY;
 
 /// The device a contract names, as one number: its PCI class, or its kind marked [`KIND_KEY`]. `None` for none.
 pub fn device_key(c: &check::Contract) -> Option<u32> {
@@ -705,6 +704,13 @@ impl Installed {
     /// Is `task` an installed UTILITY - one the shell may ask to run (`supcmd::SPAWN`)?
     pub fn is_utility(&self, task: &str) -> bool {
         self.find(task).and_then(|i| self.e[i]).is_some_and(|e| e.utility)
+    }
+
+    /// The running drivers, for `hardware`: each with its name, the device it holds (`device_key`, and where that is on the PCI bus), and its
+    /// USB device.
+    pub fn drivers<'a>(&'a self, ctx: &'a ServiceContext) -> impl Iterator<Item = (&'a str, Option<(u32, Option<u32>)>, Option<(u16, u16)>)> + 'a {
+        self.e.iter().flatten().filter(|e| e.device.is_some() || e.usb.is_some()).filter(|e| alive(ctx, e.name()))
+            .map(|e| (e.name(), e.device.map(|h| (h.key, h.bdf)), e.usb))
     }
 
     /// `[OK, count, (len, name, state)*]` of what is installed - state 0 not running, 1 running, 2 a utility, run

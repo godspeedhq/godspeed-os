@@ -129,10 +129,19 @@ cpu
 pci
   DEVICE      KIND                 DRIVER         STATE       DETAIL
   00:10.0     USB 3 (xHCI)         xhci           running     AMD 1022:7914, IRQ line 11
-  00:18.0     host bridge          -              no driver   AMD 1022:...., no IRQ line
+  00:18.0     host bridge          -              not needed  AMD 1022:...., no IRQ line
   ...
 
-9 device(s) with a driver, 2 without - hardware <device> for one in full
+9 device(s) with a driver, 1 without - hardware <device> for one in full
+```
+
+**An installed package is named as a driver**, by its whole name, on the PCI device, the USB device or the device on no bus that it holds. The columns are as
+wide as the names shown. A **bridge** reads `not needed` and is counted neither way: it is the bus itself, set up by the firmware.
+
+```
+  DEVICE       KIND                 DRIVER                       STATE       DETAIL
+  00:1b.0      HD audio             audio-driver                 running     Intel 8086:3b56, IRQ line 11
+  00:1f.6      thermal sensor       godspeed/ibex-thermal        running     Intel 8086:3b32, IRQ line 11
 ```
 
 **Which device a driver drives.** A driver the supervisor names by PCI class is given the FIRST device

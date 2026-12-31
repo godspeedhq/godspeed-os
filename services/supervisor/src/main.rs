@@ -153,7 +153,7 @@ fn handle_command(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, ev
         body_len = 1 + why.len();
         supcmd::FAILED
     } else if payload.len() == 2 && payload[1] == supcmd::DEVICES {
-        body_len = devices_answer(usb, ctx.soc() != godspeed_sdk::service_context::soc::NONE, &mut body);
+        body_len = devices_answer(ctx, inst, usb, ctx.soc() != godspeed_sdk::service_context::soc::NONE, &mut body);
         supcmd::OK
     } else if payload.len() > 2 && payload[1] == supcmd::SWITCH {
         match switch_device(ctx, map, usb, &payload[2..]) {
@@ -2559,7 +2559,7 @@ const DEVICES_REPLY_MAX: usize = installed::ANSWER_MAX;
 /// each named service is running is the asker's to read (`task_stat`); whether a PCI device is
 /// present is `hw-enumerator`'s. Bounded: an entry that does not fit is left out and the count says
 /// what was sent.
-fn devices_answer(usb: &UsbState, on_soc: bool, out: &mut [u8; DEVICES_REPLY_MAX]) -> usize {
+fn devices_answer(ctx: &ServiceContext, inst: &installed::Installed, usb: &UsbState, on_soc: bool, out: &mut [u8; DEVICES_REPLY_MAX]) -> usize {
     use godspeed_sdk::service_context::hwclass;
     out[0] = supcmd::OK;
     let mut n = 2usize;
@@ -2589,6 +2589,15 @@ fn devices_answer(usb: &UsbState, on_soc: bool, out: &mut [u8; DEVICES_REPLY_MAX
         if put(&[b"U", &m.vid.to_le_bytes(), &m.pid.to_le_bytes(), &[attached],
                  &[host.len() as u8], host.as_bytes(), &[m.driver.len() as u8], m.driver.as_bytes()], out, &mut n) {
             count += 1;
+        }
+    }
+    for (name, held, dev) in inst.drivers(ctx) {
+        let len = [name.len() as u8];
+        if let Some((key, bdf)) = held {
+            if put(&[b"K", &key.to_le_bytes(), &bdf.unwrap_or(u32::MAX).to_le_bytes(), &len, name.as_bytes()], out, &mut n) { count += 1; }
+        }
+        if let Some((vid, pid)) = dev {
+            if put(&[b"V", &vid.to_le_bytes(), &pid.to_le_bytes(), &len, name.as_bytes()], out, &mut n) { count += 1; }
         }
     }
     for (h, list) in usb.devices.iter().enumerate() {
