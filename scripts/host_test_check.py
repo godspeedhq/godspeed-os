@@ -84,6 +84,8 @@ FILES = [
     "lib/servecmd/src/lib.rs",
     # Records as JSON, YAML and TOML: what each reads back as.
     "sdk/rust/src/record.rs",
+    # The screen written again when the size of the text changes.
+    "services/console/src/reflow.rs",
 ]
 
 

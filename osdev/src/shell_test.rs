@@ -1044,6 +1044,14 @@ pub fn run(image_path: &Path, smp: u32) {
         Some(r) => check!(r.contains(&format!("{}", smp + 1)), "hardware: two sections pipe as one table (cores + 1 rows)"),
         None => { println!("shell-test: FAIL - timed out after `hardware cpu,memory | count`"); fail += 1; }
     }
+    // The key for larger text (backlog/249), as a laptop's driver sends it, and again for the size it was.
+    for size in ["larger", "normal"] {
+        send(&mut write_half, &[0x86]);
+        match collect_until(&buf, &mut cursor, b" rows", Duration::from_secs(10)) {
+            Some(r) => check!(r.contains(&format!("console: {size} text, ")), &format!("text size: the key makes it {size}")),
+            None => { println!("shell-test: FAIL - text size: nothing said it is {size}"); fail += 1; }
+        }
+    }
     send(&mut write_half, b"hardware banana\r");
     match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(15)) {
         Some(r) => check!(r.contains("no section or device 'banana'"), "hardware: an unknown name says so"),
@@ -13389,6 +13397,13 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     check!(up && log.contains("goes back to nic-driver") && log.contains("nic-driver: e1000 up"),
            "uninstalled, nic-driver has its card again and the network answers");
 
+    // A driver that comes along with what needs it is asked about once with it, and WHICH device it takes is said all the same.
+    send(&mut write_half, b"godspeed install /users/default/peer-frames-0.1.0.gsp\r");
+    let asked = collect_until(&buf, &mut cursor, b"[y/N]", Duration::from_secs(240)).unwrap_or_default();
+    check!(asked.contains("Install all 2") && asked.contains("godspeed/kind-frames is for the PCI device of class 020000 with ID "),
+           "a plan with a driver in it says which device the driver is for, before the one question");
+    let _ = run!(b"n\r", 60);
+
     // A DRIVER THAT NAMES ITS CHIP (backlog/fixed/127). The machine has two network cards and the e1000 is first, so by class
     // alone this package was handed the e1000 and `nic-driver` was stopped for it. Naming `10ec:8139` it gets the
     // RTL8139, and `nic-driver` keeps the e1000.
@@ -13472,7 +13487,7 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     let usb = run!(b"godspeed install /kind-usb-0.1.0.gsp yes\r", 240);
     check!(usb.contains("asks for: device") && usb.contains("its USB device by a capability from its host, checked from disk"),
            "a driver of a USB device installs, and the supervisor has its host give it that device");
-    check!(usb.contains("0403:6010 or 0403:6001"), "its contract names two devices: both are said before the question, and it is given the one that is attached");
+    check!(usb.contains("0403:6010 or 0403:6011 or 0403:6014 or 0403:6015 or 0403:6001"), "its contract names five devices: every one is said before the question, and it is given the one that is attached");
     // The line goes to the adapter's serial port once the package listens, so the adapter has it when it is asked.
     // The package can say so before the install's prompt returns, and the install's output has then been read past
     // it - waiting for it again sat out 30 s while the package's 10 s window closed (3 failures in 6 runs,

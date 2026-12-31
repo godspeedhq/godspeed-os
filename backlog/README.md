@@ -102,6 +102,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [197](197-x201-wifi.md) X201: WiFi
 - [199](fixed/199-x201-a-utility-that-takes-a-while.md) X201: a utility that takes a while was ended after 5 seconds: FIXED
 - [245](245-nothing-says-which-package-drives-a-device.md) Nothing says which package drives a device
+- [249](249-x201-larger-text-by-its-key.md) X201: larger text on the screen, by its own key: OPEN
 - [248](248-spawn-storm-starts-one-task-and-calls-it-the-ceiling.md) `chaos spawn-storm` starts one task and calls it the ceiling: OPEN
 - [244](244-a-storm-s-spawns-can-all-be-refused-with-no-reason-seen.md) A storm's memory-pressure spawns can all be refused, and the reason is not seen
 - [247](fixed/247-plain-hardware-did-not-fit-a-screen.md) Plain `hardware` did not fit a screen: FIXED

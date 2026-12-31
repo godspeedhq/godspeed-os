@@ -139,10 +139,10 @@ pub fn print_fmt(ctx: &ServiceContext, args: core::fmt::Arguments) {
 /// ASCII, so no typed key produces one - and that the program reading the console acts on: Ctrl+Alt+Del
 /// (`CTRL_ALT_DEL_SIGNAL`, the shell reboots), and the audio shortcuts Ctrl+Alt+Up, Ctrl+Alt+Down and
 /// Ctrl+Alt+M (`docs/audio.md`); and a USB host's word that it just printed a device notice
-/// (`NOTICE_SIGNAL`, the shell redraws its prompt); and a laptop's key for how the machine is doing (`STATUS_SIGNAL`, the shell shows `hardware status`). The drivers write them from the SDK's `hid` module; this
+/// (`NOTICE_SIGNAL`, the shell redraws its prompt); and a laptop's key for how the machine is doing (`STATUS_SIGNAL`, the shell shows `hardware status`), or for the size of the text (`TEXT_SIZE_SIGNAL`). The drivers write them from the SDK's `hid` module; this
 /// is the same definition, so the two ends cannot drift.
 pub mod keys {
-    pub use godspeed_sdk::console_signal::{CTRL_ALT_DEL_SIGNAL, MUTE_TOGGLE_SIGNAL, NOTICE_SIGNAL, STATUS_SIGNAL, VOLUME_DOWN_SIGNAL, VOLUME_UP_SIGNAL};
+    pub use godspeed_sdk::console_signal::{CTRL_ALT_DEL_SIGNAL, MUTE_TOGGLE_SIGNAL, NOTICE_SIGNAL, STATUS_SIGNAL, TEXT_SIZE_SIGNAL, VOLUME_DOWN_SIGNAL, VOLUME_UP_SIGNAL};
 }
 
 /// Report a failed operation in one line, in the house style: `<what>: <why>`.

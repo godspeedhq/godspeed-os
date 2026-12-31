@@ -48,6 +48,7 @@
 use godspeed as gs;
 use godspeed::{ipc::Message, ServiceContext};
 
+mod reflow;
 mod render;
 mod term;
 
@@ -85,6 +86,9 @@ const REQ_DIMS: u8 = 1;
 /// BOUNDED (32 KiB / 512 lines), and a view that begins in the middle of a session while presenting
 /// itself as the beginning is the same wrong answer as a truncated directory listing (§26.7).
 const REQ_HISTORY: u8 = 3;
+
+/// Request byte: the size of the text. `[REQ_TEXT, 0 normal | 1 larger | 2 the other one]`. The reply is `REQ_DIMS`'s, for the size there is now.
+const REQ_TEXT: u8 = 4;
 
 /// Reply buffer for one `REQ_HISTORY`. Under the 4 KiB message ceiling (§8.5).
 ///
@@ -441,6 +445,12 @@ fn serve_request(ctx: &ServiceContext, reply_cap: gs::cap::Cap, term: &mut Term,
     let reply = match req.first() {
         Some(&REQ_DIMS) => {
             let (rows, cols) = term.dims();
+            [rows as u8, (rows >> 8) as u8, cols as u8, (cols >> 8) as u8]
+        }
+        Some(&REQ_TEXT) => {
+            let larger = term.set_text(match req.get(1) { Some(0) => Some(false), Some(1) => Some(true), _ => None });
+            let (rows, cols) = term.dims();
+            ctx.log_fmt(format_args!("console: {} text, {} cols x {} rows", if larger { "larger" } else { "normal" }, cols, rows));
             [rows as u8, (rows >> 8) as u8, cols as u8, (cols >> 8) as u8]
         }
         Some(&REQ_HISTORY) => {

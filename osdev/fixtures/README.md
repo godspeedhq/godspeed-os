@@ -41,7 +41,7 @@ before `LAYOUT_RELEASE`; the suite says so).
 | `kind-frames-0.0.9.gsp` | `osdev test driver-packages` | the same, asking for 560 KiB of device memory: more than the card is given at boot, so it is refused |
 | `peer-nic-0.1.0.gsp` | `osdev test driver-packages` | a service that may send to `nic-driver` and does nothing: the operator is asked whether it may see the network |
 | `peer-frames-0.1.0.gsp` | `osdev test driver-packages` | a service that may send to `godspeed/kind-frames`, which it requires: refused while that one carries the network |
-| `kind-usb-0.1.0.gsp` | `osdev test driver-packages` | names two devices, and drives the one that is here, QEMU's FTDI serial adapter (`0403:6001`), through its host with `gs::driver::bus` |
+| `kind-usb-0.1.0.gsp` | `osdev test driver-packages` | names five devices, and drives the one that is here, QEMU's FTDI serial adapter (`0403:6001`), through its host with `gs::driver::bus` |
 | `kind-stick-0.1.0.gsp` | `osdev test driver-packages` | a SCSI INQUIRY to QEMU's USB stick (`46f4:0001`) through `ehci`, asked for and then told of (`notify_bulk_in`) |
 | `kind-uas-0.1.0.gsp` | `osdev test driver-packages` | a second device on the same `ehci` (`46f4:0003`): reads its product name, then asks who it is every second, so that it says when it loses its device |
 | `usb-thief-0.1.0.gsp` | `osdev test driver-packages` | a service that may send to `ehci` and `xhci` and was given no device: it asks each for its device two ways, and must be refused every time |

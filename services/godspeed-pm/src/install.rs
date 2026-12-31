@@ -12,6 +12,7 @@
 //! **No privilege is ever granted** - not asked, not grantable. A package gets send peers, and only the ones it requests
 //! and the operator approved; `supervisor` is never one of them.
 
+use core::fmt::Write as _;
 use godspeed::{self as gs, ipc::Message, ServiceContext};
 use godspeed_supcmd::supcmd;
 
@@ -328,6 +329,17 @@ pub fn plan(ctx: &ServiceContext, r: &mut Rows, which: &str) {
         pkg.as_str(), f.version(), p.n as u32 + 1 - fetch, fetch, p.kept));
 }
 
+/// Which device a driver asks for, in one sentence. A list of sixteen fits, and one that did not would be refused and not cut: it is agreed to.
+struct DeviceText { b: [u8; 400], n: usize }
+impl DeviceText { fn as_str(&self) -> &str { core::str::from_utf8(&self.b[..self.n]).unwrap_or("") } }
+impl core::fmt::Write for DeviceText {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        self.b.get_mut(self.n..self.n + s.len()).ok_or(core::fmt::Error)?.copy_from_slice(s.as_bytes());
+        self.n += s.len();
+        Ok(())
+    }
+}
+
 /// `godspeed install <pkg>[@ver]` with no answer yet: what the contract requests, for the shell to ask about. Columns
 /// `peer gives note`, one row per send peer, and the release in the status note; none is no rows. Three columns, so
 /// the status row has a note to carry the release in.
@@ -343,17 +355,17 @@ pub fn requests(ctx: &ServiceContext, r: &mut Rows, which: &str) {
         r.entry(&[C::S("console"), C::S("the screen and the keyboard while it runs"), C::S("an app is given it by its kind")]);
     }
     if checked.kind == godspeed_package::Kind::Driver {
-        let class = checked.contract.pci_class.map_or(cell(format_args!("none named")), |c| {
-            let ids = checked.contract.pci_id;
-            if ids.is_empty() { cell(format_args!("{:06x}", c)) } else { cell(format_args!("{:06x} with ID {}, and no other", c, ids)) }
-        });
-        let usb = checked.contract.usb;
-        let gives = match checked.contract.device_kind {
-            _ if !usb.is_empty() => cell(format_args!("the USB device {}, through its USB host: started while it is attached", usb)),
-            Some((_, kind)) => cell(format_args!("the board's {} device: its registers, as the kernel knows them for this board", kind)),
-            None => cell(format_args!("the PCI device of class {}: its registers{}", class.as_str(),
-                if checked.contract.pci_irq { " and its interrupt" } else { "" })),
+        let (usb, ids) = (checked.contract.usb, checked.contract.pci_id);
+        let mut gives = DeviceText { b: [0; 400], n: 0 };
+        let irq = if checked.contract.pci_irq { " and its interrupt" } else { "" };
+        let said = match (checked.contract.device_kind, checked.contract.pci_class) {
+            _ if !usb.is_empty() => write!(gives, "the USB device {}, through its USB host: started while it is attached", usb),
+            (Some((_, kind)), _) => write!(gives, "the board's {} device: its registers, as the kernel knows them for this board", kind),
+            (None, None) => write!(gives, "the PCI device of class none named: its registers{}", irq),
+            (None, Some(c)) if ids.is_empty() => write!(gives, "the PCI device of class {:06x}: its registers{}", c, irq),
+            (None, Some(c)) => write!(gives, "the PCI device of class {:06x} with ID {}, and no other: its registers{}", c, ids, irq),
         };
+        if said.is_err() { return r.fail("check", which, "what device it asks for is too long to show, so it cannot be agreed to"); }
         r.entry(&[C::S("device"), C::S(gives.as_str()),
                   C::S("if a built-in driver drives that device, it is stopped while this one is installed, and started again when it is uninstalled")]);
         // DMA memory is its own row, and the shell asks about it by a question of its own (13.1): whether an IOMMU

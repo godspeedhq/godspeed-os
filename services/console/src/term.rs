@@ -38,7 +38,8 @@
 use godspeed::driver::Framebuffer;
 
 use crate::render;
-use crate::render::{CELL_H, CELL_W};
+use crate::reflow::{reflow, Old, Step};
+use crate::render::{cell_h, cell_w};
 
 // KEY SEMANTICS - a note, deliberately NOT a doc comment.
 //
@@ -228,6 +229,7 @@ pub(crate) struct Fb {
     pub(crate) org_y: usize,  // top edge of the text area
     pub(crate) cols: usize,   // text columns within the safe area
     pub(crate) rows: usize,   // text rows within the safe area
+    pub(crate) larger: bool,  // the larger text is on
     pub(crate) col: usize,    // cursor column
     pub(crate) row: usize,    // cursor row
     pub(crate) fg: u32,       // foreground pixel value (already in the device's channel layout)
@@ -321,6 +323,7 @@ impl Term {
                 org_y: 0,
                 cols: 0,
                 rows: 0,
+                larger: false,
                 col: 0,
                 row: 0,
                 fg: 0,
@@ -364,6 +367,13 @@ impl Term {
     /// the font-scale rule that produce it all live here.
     pub fn dims(&self) -> (u16, u16) {
         (self.s.rows as u16, self.s.cols as u16)
+    }
+
+    /// The larger text on or off, or the other one than now. Returns whether it is on. The caller flushes.
+    pub fn set_text(&mut self, larger: Option<bool>) -> bool {
+        let larger = larger.unwrap_or(!self.s.larger);
+        set_text(&mut self.s, larger);
+        self.s.larger
     }
 
     /// Write a byte sequence to the terminal.
@@ -471,9 +481,7 @@ fn init(s: &mut Fb, fb: Framebuffer) {
     let pct = safe_pct(s.width, s.height);
     s.org_x = s.width * pct / 100;
     s.org_y = s.height * pct / 100;
-    let sc = render::cell_scale(s);
-    s.cols = ((s.width - 2 * s.org_x) / (CELL_W * sc)).min(MAX_COLS);
-    s.rows = ((s.height - 2 * s.org_y) / (CELL_H * sc)).min(MAX_ROWS);
+    measure(s);
     s.col = 0;
     s.row = 0;
     s.fg = (FG_RGB.0 << rs) | (FG_RGB.1 << gs) | (FG_RGB.2 << bs);
@@ -490,6 +498,44 @@ fn init(s: &mut Fb, fb: Framebuffer) {
     s.cursor_visible = true;
     clear(s);
     render::present();
+}
+
+/// How many cells the text area holds, with the text there is now.
+fn measure(s: &mut Fb) {
+    let sc = render::cell_scale(s);
+    s.cols = ((s.width - 2 * s.org_x) / (cell_w(s) * sc)).min(MAX_COLS);
+    s.rows = ((s.height - 2 * s.org_y) / (cell_h(s) * sc)).min(MAX_ROWS);
+}
+
+/// Change the size of the text, keeping what is on the screen: it is written again at the new width as if it had been printed there, so a line that
+/// was wrapped is joined and wrapped anew, and what no longer fits goes into the scrollback like any line that leaves the top. The cursor stays on
+/// the character it was on.
+#[inline(never)]
+fn set_text(s: &mut Fb, larger: bool) {
+    if s.larger == larger || s.mem.is_none() { return; }
+    let (grid, attr) = (s.grid, s.attr);
+    let (cols, rows, row, col) = (s.cols, s.rows, s.row, s.col);
+    let (reverse, visible) = (s.reverse, s.cursor_visible);
+    s.larger = larger;
+    s.cursor_visible = false;
+    measure(s);
+    clear(s);
+    (s.col, s.row) = (0, 0);
+    s.repaint_pending = true;
+    let lit = |c: usize, r: usize| attr[r][c / 8] & (1 << (c % 8)) != 0;
+    let used = |r: usize| (0..cols).rev().find(|&c| grid[r][c] != b' ' || lit(c, r)).map_or(0, |c| c + 1);
+    let (new_cols, new_rows) = (s.cols, s.rows);
+    let at = reflow(Old { cols, rows, col, row, used }, new_cols, new_rows, |step| match step {
+        Step::Cell(c, r) => {
+            s.reverse = lit(c, r);
+            put_printable_cell(s, grid[r][c]);
+        }
+        Step::Line => advance_line(s),
+    });
+    (s.col, s.row) = at;
+    // Where the cursor was drawn is a place on the old screen, and may not be on this one.
+    (s.cur_col, s.cur_row) = at;
+    (s.reverse, s.cursor_visible) = (reverse, visible);
 }
 
 // ---------------------------------------------------------------------------
@@ -798,7 +844,7 @@ fn blank_block(s: &mut Fb, col: usize, row: usize, cols: usize, rows: usize) {
         return;
     }
     let sc = render::cell_scale(s);
-    let (cw, ch) = (CELL_W * sc, CELL_H * sc);
+    let (cw, ch) = (cell_w(s) * sc, cell_h(s) * sc);
     let x0 = s.org_x + col * cw;
     let y0 = s.org_y + row * ch;
     let colour = render::paper(s);
@@ -857,7 +903,7 @@ fn draw_cursor(s: &mut Fb) {
     let (c, r) = (s.col, s.row);
     redraw_cell(s, c, r);
     let sc = render::cell_scale(s);
-    let (cellw, cellh) = (CELL_W * sc, CELL_H * sc);
+    let (cellw, cellh) = (cell_w(s) * sc, cell_h(s) * sc);
     let x0 = s.org_x + c * cellw;
     let y0 = s.org_y + r * cellh;
     let th = (CURSOR_TH * sc).min(cellh);
@@ -981,7 +1027,7 @@ fn blank_row_tail(s: &mut Fb, r: usize, from: usize, cols: usize) {
         return;
     }
     let sc = render::cell_scale(s);
-    let (cw, ch) = (CELL_W * sc, CELL_H * sc);
+    let (cw, ch) = (cell_w(s) * sc, cell_h(s) * sc);
     let x0 = s.org_x + from * cw;
     let y0 = s.org_y + r * ch;
     let bg = s.bg;

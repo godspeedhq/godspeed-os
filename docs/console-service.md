@@ -641,3 +641,11 @@ still edits the line when it is not**.
 that §10.4 records as deleted. PgUp now opens the `scrollback` utility one page back
 (`utilities/54_scrollback.md`), which reads the ring through `REQ_HISTORY`; there is no scrolled
 state at the prompt for output or End to return from.)*
+
+## Two sizes of text
+
+The screen has a normal size (9x20 pixels a character) and a larger one (14x32), both rasters of the same font. `REQ_TEXT` (byte 4, then 0 for normal, 1 for larger, 2 for the other one) changes it, and is
+answered with the new columns and rows, as `REQ_DIMS` is. The shell asks for it when a keyboard's driver puts `TEXT_SIZE_SIGNAL` on the console stream, as a ThinkPad's Fn+Space does.
+
+What is on the screen is written again at the new width (`services/console/src/reflow.rs`): a wrapped line is joined and wrapped anew, what no longer fits goes to the scrollback, and the cursor stays on its
+character. The size is not kept over a restart of the service.

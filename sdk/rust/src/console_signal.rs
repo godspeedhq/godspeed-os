@@ -43,3 +43,7 @@ pub const NOTICE_SIGNAL: u8 = 0x84;
 /// driver only says that it was pressed. The shell shows `hardware status` at its prompt, and anything else ignores it. Outside ASCII, so
 /// no typed key produces it, and read from here by both ends.
 pub const STATUS_SIGNAL: u8 = 0x85;
+
+/// Console-stream signal for a key that changes the size of the text, as a ThinkPad's Fn+Space does. The driver only says that it was pressed.
+/// The shell asks the `console` service for the other size at its prompt, and anything else ignores it. Outside ASCII, as above.
+pub const TEXT_SIZE_SIGNAL: u8 = 0x86;

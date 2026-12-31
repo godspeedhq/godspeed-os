@@ -130,13 +130,12 @@ impl Ids {
     }
 }
 
-/// `10ec:8139`, `10ec:8139 or 10ec:8138`, and past three how many more: a sentence is bounded, and never cut in an ID.
+/// `10ec:8139`, `10ec:8139 or 10ec:8138`: every one, since this is what the operator is asked to agree to. At most 204 bytes.
 impl core::fmt::Display for Ids {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        for (i, (v, d)) in self.iter().take(3).enumerate() {
+        for (i, (v, d)) in self.iter().enumerate() {
             write!(f, "{}{:04x}:{:04x}", if i > 0 { " or " } else { "" }, v, d)?;
         }
-        if self.n > 3 { write!(f, " or {} more", self.n - 3)?; }
         Ok(())
     }
 }

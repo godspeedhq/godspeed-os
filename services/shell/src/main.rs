@@ -990,6 +990,19 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 ctx.end_command();
                 line.reprint(&ctx);
             }
+            // A laptop's key for larger text (Fn+Space). The `console` service writes the screen again at the other size, what is being typed
+            // included, so there is nothing to draw here.
+            gs::io::keys::TEXT_SIZE_SIGNAL => {
+                const TEXT_OTHER_SIZE: [u8; 2] = [4, 2]; // `REQ_TEXT` in `services/console`
+                ctx.begin_command();
+                let done = gs::call::request_watched(ctx, "console", &Message::from_bytes(&TEXT_OTHER_SIZE), 2, ctx);
+                ctx.end_command();
+                if done.is_err() {
+                    term::print(ctx, "\r\n");
+                    term::println(ctx, "the size of the text was not changed: the screen's service did not answer");
+                    line.reprint(&ctx);
+                }
+            }
             // A USB host printed a device notice over the prompt (`USB: WiFi dongle connected (xhci)`): end its
             // line and draw the prompt again under it, with what was being typed. The hosts sent an Enter for
             // this until 2026-10-24, which RAN a half-typed line here, and answered a `[y/N]` waiting elsewhere.
@@ -18559,19 +18572,32 @@ fn install_asks(ctx: &ShellCtx, spec: &str, q: &mut [u8; 512]) -> Option<([u8; 5
     let nb = t.cell_bytes(status, 2);
     let nl = nb.len().min(note.len());
     note[..nl].copy_from_slice(&nb[..nl]);
+    say_device(ctx, &t, "It");
     let mut peers = [0u8; 256];
     let mut pn = 0usize;
     for r in 0..t.nrows() {
         if r == status { continue; }
         let p = t.cell_bytes(r, 0);
-        // WHICH device, before the question: "device" alone does not say what is being agreed to.
-        if p == b"device" { term::println_fmt(ctx, format_args!("It is for {}.", core::str::from_utf8(t.cell_bytes(r, 1)).unwrap_or("a device"))); }
         if pn + p.len() + 2 > peers.len() { break; }
         if pn > 0 { peers[pn] = b','; pn += 1; }
         peers[pn..pn + p.len()].copy_from_slice(p);
         pn += p.len();
     }
     Some((note, nl, peers, pn))
+}
+
+/// WHICH device a driver is for, before the question: "device" alone does not say what is being agreed to. False when the answer names none.
+fn say_device(ctx: &ShellCtx, t: &Table, who: &str) -> bool {
+    let Some(r) = (0..t.nrows()).find(|&r| t.cell_bytes(r, 0) == b"device") else { return false };
+    let Ok(what) = core::str::from_utf8(t.cell_bytes(r, 1)) else { return false };
+    for part in [who, " is for ", what, ".\n"] { term::print(ctx, part); }
+    true
+}
+
+/// The same for a driver in a plan, which is asked about once with all the others.
+#[inline(never)]
+fn plan_device(ctx: &ShellCtx, r: &PlanRow, q: &mut [u8; 512]) -> bool {
+    build_godspeed_table(ctx, fmt_into(q, format_args!("install {}@{}", r.pkg(), r.ver())), None).is_some_and(|t| say_device(ctx, &t, r.pkg()))
 }
 
 fn install_one(ctx: &ShellCtx, spec: &str, from: Option<&str>, yes: bool, q: &mut [u8; 512]) -> bool {
@@ -18772,6 +18798,12 @@ fn install_plan(ctx: &ShellCtx, spec: &str, from: Option<&str>, yes: bool, q: &m
     for r in &rows[..n] {
         term::print_fmt(ctx, format_args!("  {:<28} {:<9} {:<10} asks for: {}", r.pkg(), r.ver(), r.kind(), r.asks()));
         if r.bl > 0 { term::println_fmt(ctx, format_args!("   (needed by {})", r.by())); } else { term::println(ctx, ""); }
+    }
+    for r in &rows[..n] {
+        if r.asks().split(", ").any(|p| p == "device") && !plan_device(ctx, r, q) {
+            term::println_fmt(ctx, format_args!("godspeed: which device {} is for could not be read - nothing was installed", r.pkg()));
+            return Some(false);
+        }
     }
     let typing = rows[..n].iter().any(|r| r.asks().split(", ").any(|p| p == "typing"));
     if !confirm(ctx, yes, format_args!("Install all {} and grant them?{} [y/N]: ", n, if typing { "" } else { " (no privilege)" })) {

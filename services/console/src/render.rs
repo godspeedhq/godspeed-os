@@ -24,19 +24,24 @@ use crate::term::Fb;
 use noto_sans_mono_bitmap::{get_raster, get_raster_width, FontWeight, RasterHeight};
 
 /// Noto weight + raster height for the console. `get_raster_width`/`RasterHeight::val` are `const fn`,
-/// so the per-cell pixel box (`CELL_W` x `CELL_H`) is known at compile time and the char-grid geometry
+/// so the per-cell pixel box (`cell_w` x `cell_h`) needs no table of its own and the char-grid geometry
 /// is computed from it. Size20 is about 9x20 px - smooth on a TV at 1:1, and upscaled by `cell_scale`
 /// on a denser panel.
 pub(crate) const FONT_WEIGHT: FontWeight = FontWeight::Regular;
-pub(crate) const RASTER_HEIGHT: RasterHeight = RasterHeight::Size20;
-pub(crate) const CELL_W: usize = get_raster_width(FONT_WEIGHT, RASTER_HEIGHT);
-pub(crate) const CELL_H: usize = RASTER_HEIGHT.val();
+const NORMAL: RasterHeight = RasterHeight::Size20;
+/// The larger text (`Term::set_text`): the font's own larger raster, 14x32, so that its edges stay smooth. Twice the normal one would not be.
+const LARGER: RasterHeight = RasterHeight::Size32;
+
+/// The raster the console is drawing with, and its cell in raster pixels, before `cell_scale`.
+fn raster_height(s: &Fb) -> RasterHeight { if s.larger { LARGER } else { NORMAL } }
+pub(crate) fn cell_w(s: &Fb) -> usize { get_raster_width(FONT_WEIGHT, raster_height(s)) }
+pub(crate) fn cell_h(s: &Fb) -> usize { raster_height(s).val() }
 
 /// First reserved cell byte for the **box-drawing** glyphs. The grid stores these high bytes;
 /// `draw_box_glyph` renders them with procedural strokes.
 pub(crate) const BOX_FIRST: u8 = 0xB3;
 
-/// Integer font-scale factor for the current framebuffer. The glyph raster is a fixed CELL_W x CELL_H
+/// Integer font-scale factor for the current framebuffer. The glyph raster is a fixed cell_w x cell_h
 /// pixels; on a genuinely dense panel (the Dell Wyse 5070's native 3840x2160) that renders as a wall of
 /// tiny text, so each glyph pixel is upscaled to a `scale x scale` block.
 ///
@@ -237,8 +242,8 @@ fn put_glyph_row(s: &mut Fb, off: usize, rowpix: &[u8], sc: usize) {
 /// pixels). The reserved high bytes render as procedural box-drawing strokes.
 pub(crate) fn draw_glyph(s: &mut Fb, ch: u8, col: usize, row: usize) {
     let sc = cell_scale(s);
-    let x0 = s.org_x + col * CELL_W * sc;
-    let y0 = s.org_y + row * CELL_H * sc;
+    let x0 = s.org_x + col * cell_w(s) * sc;
+    let y0 = s.org_y + row * cell_h(s) * sc;
     if ch >= BOX_FIRST && box_arms(ch) != (false, false, false, false) {
         draw_box_glyph(s, ch, x0, y0);
         return;
@@ -253,10 +258,10 @@ pub(crate) fn draw_glyph(s: &mut Fb, ch: u8, col: usize, row: usize) {
         return;
     }
     // Noto raster: `raster()` is `height` rows of `width` intensity bytes; the crate guarantees those
-    // dims equal CELL_H x CELL_W for this weight/size, so iterating the raster covers the whole cell.
+    // dims equal cell_h x cell_w for this weight/size, so iterating the raster covers the whole cell.
     // An unknown char falls back to a blank cell. Each raster pixel is upscaled to an `sc x sc` block
     // so the fixed-size glyph stays readable on a dense panel; sc == 1 is the original 1:1 path.
-    let rc = match get_raster(ch as char, FONT_WEIGHT, RASTER_HEIGHT) {
+    let rc = match get_raster(ch as char, FONT_WEIGHT, raster_height(s)) {
         Some(rc) => rc,
         None => {
             clear_cell(s, x0, y0);
@@ -264,7 +269,7 @@ pub(crate) fn draw_glyph(s: &mut Fb, ch: u8, col: usize, row: usize) {
         }
     };
     let raster = rc.raster();
-    let (cw, chh) = (CELL_W * sc, CELL_H * sc);
+    let (cw, chh) = (cell_w(s) * sc, cell_h(s) * sc);
     // The cell lies fully inside the framebuffer (cols/rows are sized to fit) - but guard, so the
     // contiguous run path below stays on whole rows (fall back to the general blit otherwise).
     if s.bpp != 4 || x0 + cw > s.width || y0 + chh > s.height {
@@ -289,7 +294,8 @@ pub(crate) fn draw_glyph(s: &mut Fb, ch: u8, col: usize, row: usize) {
 pub(crate) fn clear_cell(s: &mut Fb, x0: usize, y0: usize) {
     let sc = cell_scale(s);
     let color = paper(s);
-    fill_rect(s, x0, y0, CELL_W * sc, CELL_H * sc, color);
+    let (w, h) = (cell_w(s) * sc, cell_h(s) * sc);
+    fill_rect(s, x0, y0, w, h, color);
 }
 
 /// Draw a procedural box-drawing glyph at pixel origin (x0, y0). Each present arm is a stroke from the
@@ -297,7 +303,7 @@ pub(crate) fn clear_cell(s: &mut Fb, x0: usize, y0: usize) {
 pub(crate) fn draw_box_glyph(s: &mut Fb, ch: u8, x0: usize, y0: usize) {
     clear_cell(s, x0, y0);
     let sc = cell_scale(s);
-    let (cellw, cellh) = (CELL_W * sc, CELL_H * sc);
+    let (cellw, cellh) = (cell_w(s) * sc, cell_h(s) * sc);
     let (up, down, left, right) = box_arms(ch);
     let th = (cellw / 5).max(2); // stroke thickness in px
     let vx = cellw.saturating_sub(th) / 2; // left edge of the vertical stroke band
