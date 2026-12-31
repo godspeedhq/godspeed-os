@@ -37,6 +37,7 @@ macro_rules! say {
 
 mod bound;
 mod hubs;
+mod stream;
 
 use godspeed as gs;
 use godspeed::driver::{delay, Part};
@@ -324,6 +325,7 @@ fn serve_wake(
         }
         Woke::Timeout => {}
     }
+    if host.end_unread(ctx, hw) { host.resume(ctx, hw, ring); }
     host.look(ctx, hw);
 }
 
@@ -436,6 +438,8 @@ struct Parts {
     bulk: Part,
     pipes: Part,
     ins: Part,
+    /// The one stream (`stream.rs`).
+    stream: Part,
 }
 
 /// Lay the arena out, said once; `None`, said with the part that did not fit, is no arena.
@@ -447,6 +451,7 @@ fn lay_out(ctx: &ServiceContext, a: godspeed::driver::Arena) -> Option<Parts> {
         bulk: l.take("bulk transfers", bound::BULK_BYTES, 4096)?,
         pipes: l.take("bound devices' endpoints", bound::PIPES_BYTES, 4096)?,
         ins: l.take("bound devices' data", bound::INS_BYTES, 4096)?,
+        stream: l.take("a device's stream", stream::BYTES, 4096)?,
     }))();
     match laid {
         Ok(p) => {
@@ -1173,6 +1178,7 @@ fn wait_for_connection(
         }
         if host.socks.pending() { return; } // `hardware <device> off` or `on`
         host.report_if_changed(ctx);
+        host.end_unread(ctx, &hw);
         host.resume(ctx, &hw, None); // the status reads above stopped it
         host.look(ctx, &hw);
         gs::task::sleep_ms(ctx, HOTPLUG_POLL_MS); // no HID attached: park - and actually park
@@ -1371,6 +1377,7 @@ fn poll_devices(
     let mut mouse = godspeed_usb::hid::MouseTracker::new(); // mouse button/motion state
     loop {
         let work_t0 = wait::Since::now(ctx);
+        if host.end_unread(ctx, &hw) { host.resume(ctx, &hw, Some(ring)); }
         host.look(ctx, &hw);
         for i in 0..n {
             let qh = i * POLL_STRIDE;

@@ -18,7 +18,7 @@ hw_pci_bar   = 0
 # NO INTERRUPT (`hw_pci_irq`), on purpose. An EHCI of those years has no message interrupts, and the two controllers of
 # such a PC share one line. This one's driver looks instead: every 250 ms for a device plugged in, and every 10 ms while a
 # keyboard or mouse is on it (`src/main.rs`).
-hw_dma       = "64KiB"
+hw_dma       = "640KiB"
 hw_confine   = false
 console_push = true
 resource_mint = true

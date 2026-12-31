@@ -1,6 +1,6 @@
 # 205. X201: the graphics chip, its outputs and the brightness
 
-**Status: OPEN - outputs, monitors and brightness work, 2026-12-30; nobody has looked at the brightness, and no picture is changed yet.** Part of
+**Status: OPEN - outputs, monitors and brightness work, 2026-12-30, and the screen was seen to dim and come back on 2026-12-31. No picture is changed yet.** Part of
 `backlog/178`.
 
 The graphics chip is `8086:0046`, inside the first-generation Core processor, with its outputs in the chipset. Two packages in the X201 repository:
@@ -32,7 +32,6 @@ makes the signal that dims the light.
 
 ## What is left
 
-- Somebody has to look at the screen while `display brightness 20` runs.
 - The brightness keys. They are the embedded controller's, and which keys arrive at the keyboard driver is not known.
 - A picture on the VGA port and on the dock. The driver would have to set the outputs' clocks, the pipe and the DisplayPort link by itself, and the
   `console` would have to draw at another size.

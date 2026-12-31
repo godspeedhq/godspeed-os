@@ -32,6 +32,16 @@ pub const OP_INTERRUPT_IN: u8 = 0x2A;
 /// `[op]` -> `[op, status]`: from now on keep a bulk IN armed and send `NOTE_BULK_IN` when a transfer came, and answer `OP_BULK_IN` at
 /// once (`ehci`; `xhci` and `dwc2` always do, and answer `ST_BAD_REQUEST`). It lasts as long as the driver has the device.
 pub const OP_BULK_NOTIFY: u8 = 0x2B;
+/// `[op, interface, setting, endpoint, packet size (2 LE)]` -> `[op, status]`: put the interface in the setting in which it sends on that
+/// isochronous IN endpoint, and collect what it sends. The packet size is the endpoint's `wMaxPacketSize` as its descriptor writes it, and
+/// the endpoint one that sends in every microframe. One stream at a time for a host. `ehci` takes it, for a high-speed device; `xhci`
+/// and `dwc2` answer `ST_BAD_REQUEST`.
+pub const OP_STREAM_START: u8 = 0x31;
+/// `[op]`, sent as a request with an attachment -> `[op, status, packets lost (4 LE), packets damaged (4 LE)]`, and beside it the packets that came,
+/// each as its length (2 LE) and its bytes. The host stops a stream nobody has collected from for 2 seconds.
+pub const OP_STREAM_IN: u8 = 0x32;
+/// `[op]` -> `[op, status]`: stop the stream and put the interface back in its first setting, in which it sends nothing.
+pub const OP_STREAM_STOP: u8 = 0x33;
 /// The most one interrupt transfer carries: a high-speed endpoint's largest packet.
 pub const INTERRUPT_MAX: usize = 1024;
 /// `[op, notice]`, never answered: names a notice that arrived in place of an answer.

@@ -1,6 +1,6 @@
 # 201. X201: the fingerprint reader
 
-**Status: OPEN - the reader answers its driver; no finger has been drawn over it yet.** Part of `backlog/178`.
+**Status: FIXED 2026-12-31 - a finger drawn over it is read, and `fingerprint` shows its outline.** Part of `backlog/178`.
 
 The laptop's reader is a UPEK one on USB, `147e:2016`. Two packages in the X201 repository: `upek-finger`, the driver, and `fingerprint`, the command
 that asks for a finger and shows roughly what passed. Neither recognises anybody, and the full picture is never kept, sent or logged.
@@ -17,7 +17,6 @@ upek-finger: ready, a sensor of 192 by 512 points that a finger is drawn over, o
 
 Killed, it came back and said the same.
 
-## What is left
+## What it does not do
 
-- A finger drawn over it.
 - Comparing fingers, and logging in with one, would be a service above this, and are not part of it.

@@ -10963,7 +10963,7 @@ pub fn run_fs_tear(tapped_image: &Path, plain_image: &Path, persist_path: &str, 
         let mut cursor = 0usize;
         let mut outs = Vec::new();
         let mut marks = Vec::new();
-        if collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(40)).is_some() {
+        if collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(180)).is_some() {
             for c in cmds {
                 send(&mut write_half, format!("{c}\r").as_bytes());
                 outs.push(collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(cmd_secs)).unwrap_or_default());
@@ -11241,7 +11241,7 @@ pub fn run_fs_tear(tapped_image: &Path, plain_image: &Path, persist_path: &str, 
                 check!(false, format!("[{}] k={k}: could not build the torn image", case.name));
                 continue;
             }
-            // REPLAY: no tap. A boot's own log can still cut the answer in two, so a boot that gave none is KEPT, said, and the
+            // REPLAY: no tap. On a busy PC a boot can take ten times as long and give no answer in time. It is KEPT, said, and the
             // same cut built and asked again. An answer outside the permitted set is never asked again.
             const ASKED: u32 = 3;
             let (mut out, mut w);

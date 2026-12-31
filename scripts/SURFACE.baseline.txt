@@ -301,6 +301,9 @@ gs driver::bus field Place.n_out:u8
 gs driver::bus field Place.outs:[u8;4]
 gs driver::bus field Place.root:u8
 gs driver::bus field Place.slot:u8
+gs driver::bus field Streamed.damaged:u32
+gs driver::bus field Streamed.lost:u32
+gs driver::bus method Streamed::fn packets(&self)->impl Iterator<Item=&'b[u8]>+ 'b
 gs driver::bus method UsbDevice::fn bulk_in(&self,_:&mut[u8])->Result<usize,UsbError>
 gs driver::bus method UsbDevice::fn bulk_out(&self,_:u8,_:&[u8])->Result<(),UsbError>
 gs driver::bus method UsbDevice::fn control_in(&self,_:[u8;8],_:&mut[u8])->Result<usize,UsbError>
@@ -313,10 +316,14 @@ gs driver::bus method UsbDevice::fn interrupt_in(&self,_:&mut[u8])->Result<usize
 gs driver::bus method UsbDevice::fn notify_bulk_in(&self)->Result<(),UsbError>
 gs driver::bus method UsbDevice::fn place(&self)->Option<Place>
 gs driver::bus method UsbDevice::fn replug(&self)->Result<(),UsbError>
+gs driver::bus method UsbDevice::fn stream_in<'b>(&self,_:&'b mut[u8])->Result<Streamed<'b>,UsbError>
+gs driver::bus method UsbDevice::fn stream_start(&self,_:u8,_:u8,_:u8,_:u16)->Result<(),UsbError>
+gs driver::bus method UsbDevice::fn stream_stop(&self)->Result<(),UsbError>
 gs driver::bus method UsbDevice::fn take_held(&self)->Option<crate::ipc::Request>
 gs driver::bus method UsbError::fn as_str(&self)->&'static str
 gs driver::bus struct Bound derive(Clone,Copy,Debug,Eq,PartialEq)
 gs driver::bus struct Place derive(Clone,Copy,Debug,Eq,PartialEq)
+gs driver::bus struct Streamed<'b>
 gs driver::bus struct UsbDevice<'a>
 gs driver::bus use godspeed_sdk::usbfn as wire
 gs driver::bus variant UsbError::BadRequest

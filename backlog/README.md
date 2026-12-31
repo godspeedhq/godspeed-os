@@ -88,6 +88,10 @@ stays in CLAUDE.md and is not a backlog item.
 - [221](221-a-gigabit-cable-carries-a-tenth-of-what-it-could.md) A gigabit cable carries a tenth of what it could
 - [225](225-nothing-makes-a-file-of-a-given-size.md) Nothing makes a file of a given size
 - [226](226-no-file-larger-than-116-mb-can-be-made.md) No file larger than about 116 MB can be made
+- [231](231-x201-more-from-the-webcam-and-bluetooth-commands.md) X201: more from the `webcam` and `bluetooth` commands
+- [230](230-x201-fn-keys-and-the-keyboard-light.md) X201: the blue Fn keys, and the light over the keyboard
+- [229](229-x201-hardware-says-no-driver-for-parts-a-package-drives.md) X201: `hardware` says "no driver" for parts an installed package drives
+- [228](228-x201-usb-memory-sticks.md) X201: USB memory sticks
 - [227](227-x201-three-beeps-over-and-over-from-the-speaker.md) X201: three beeps, over and over, from the speaker
 - [224](224-x201-no-random-numbers-so-no-secure-connections.md) X201: no random numbers, so no secure connections
 - [222](222-a-late-answer-from-the-network-driver-is-taken-for-another.md) A late answer from the network driver is taken for the answer to something else
@@ -96,10 +100,10 @@ stays in CLAUDE.md and is not a backlog item.
 - [196](196-x201-sending-a-capability-waits-and-an-answer-is-matched-by-a-byte.md) X201: a capability cannot be sent without waiting, and a request through one finds its answer by a byte
 - [197](197-x201-wifi.md) X201: WiFi
 - [199](fixed/199-x201-a-utility-that-takes-a-while.md) X201: a utility that takes a while was ended after 5 seconds: FIXED
-- [200](200-x201-bluetooth.md) X201: Bluetooth: OPEN
-- [201](201-x201-fingerprint-reader.md) X201: the fingerprint reader: OPEN
+- [200](fixed/200-x201-bluetooth.md) X201: Bluetooth: FIXED
+- [201](fixed/201-x201-fingerprint-reader.md) X201: the fingerprint reader: FIXED
 - [202](fixed/202-x201-a-ninth-package-could-not-be-installed.md) X201: a ninth package could not be installed: FIXED
-- [203](203-x201-webcam.md) X201: the webcam: OPEN
+- [203](fixed/203-x201-webcam.md) X201: the webcam: FIXED
 - [205](205-x201-graphics.md) X201: the graphics chip, its outputs and the brightness: OPEN
 - [204](fixed/204-x201-a-package-that-needs-a-usb-driver-was-not-started-at-boot.md) X201: a package that needs a USB device's driver was not started at boot: FIXED
 - [206](fixed/206-a-small-register-window-began-at-its-page.md) a register window smaller than a page began at the start of the page

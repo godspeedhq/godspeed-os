@@ -111,3 +111,21 @@ shown to fail on the code of today first.
   go on only when it was taken. Another sender could fill the last place in between, and the send would then wait for the receiver to take a message.
 - **Recorded limit:** a supervisor that was itself restarted does not know which binding a running driver was given, and takes it to be the present one. If the
   host bound the device afresh in that same moment, the driver is left with a dead capability until it is restarted; it is told it has no device.
+
+## 11. A stream (`ehci`, 2026-12-31)
+
+A camera sends pictures over isochronous transfers: a place in every microframe, and a packet that is missed is gone. That does not fit "ask, and wait for the
+answer", so a stream is started, collected from and stopped, by three more requests on the same capability.
+
+| Request | Answer |
+|---|---|
+| `OP_STREAM_START`: interface, the setting that sends, endpoint, bytes a microframe | the device is sending |
+| `OP_STREAM_IN` | the packets since the last time, each after its length, beside the reply (`gs::attach`), and how many were lost or damaged |
+| `OP_STREAM_STOP` | the device is out of that setting |
+
+- **The host holds the device's setting, not the driver**, so a driver that dies leaves no camera on. The host stops a stream when its device is unbound or given to
+  a new driver, and when nobody has collected for 2 seconds.
+- **One stream at a time**, of at most 2048 bytes a microframe: the ring is 512 KiB of the arena and holds 128 frames, and a larger packet would leave fewer than 32.
+- **A loss is said, never hidden.** Which packet it was is not known, so the driver throws away the picture it was putting together.
+- The ring starts after the device has taken its setting. A camera can take longer over that than the ring lasts, and what passed was counted as lost.
+- No confinement was given up: the ring is inside the arena `ehci` already asks for, which grew from 64 to 640 KiB.

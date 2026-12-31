@@ -160,7 +160,7 @@ and why; read them for the reasoning, not to find out what the library contains.
   of its own: `UsbDevice::granted` waits for the device `ehci` gives its driver (`docs/usb-device-capability-design.md`), or finds the USB host a driver was
   given as its peer (`xhci` or `dwc2`) (or, for a host spawned after
   it, one it may reacquire by name - a package may not, so that widens nothing), and `info`, `place`,
-  `control_in`, `control_out`, `control_out_once`, `bulk_out`, `bulk_in`, `interrupt_in` (on `ehci`) and `replug` ask it for the bound
+  `control_in`, `control_out`, `control_out_once`, `bulk_out`, `bulk_in`, `interrupt_in` and, for a camera's stream, `stream_start`, `stream_in` and `stream_stop` (all four on `ehci`), and `replug` ask it for the bound
   device's transfers over the function protocol (`gs::driver::bus::wire`), each bounded, with a host's notice named
   back by `OP_SYNC`. One control transfer carries at most 256 bytes, and one IN on `ehci` 3584 (`wire::CONTROL_IN_MAX`), because a
   camera's configuration descriptor is longer and USB has no way to ask for the rest. A BUS, not a class: it moves transfers and knows nothing of what the device is, so the rule

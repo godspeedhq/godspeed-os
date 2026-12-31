@@ -308,6 +308,40 @@ impl<'a> UsbDevice<'a> {
         self.transfer_in(wire::OP_INTERRUPT_IN, out)
     }
 
+    /// Start a stream: put `interface` in the `setting` in which it sends on its isochronous IN endpoint `ep`, and have the host collect it. `packet` is
+    /// that endpoint's `wMaxPacketSize` as its descriptor writes it. This is how a camera sends pictures: a packet in every microframe, and none
+    /// sent twice. Collect with [`stream_in`](UsbDevice::stream_in) every 10 to 20 ms, and stop with [`stream_stop`](UsbDevice::stream_stop); **a
+    /// stream nobody has collected from for 2 seconds is stopped by the host, and the device sends nothing more**, so a driver that dies leaves no
+    /// camera on. `Failed`: the host carries another device's stream, or the device did not take the setting. `BadRequest`: the packets
+    /// of a microframe are more than 2048 bytes together, which the host cannot hold for long enough. Only `ehci` does it, for a high-speed device.
+    pub fn stream_start(&self, interface: u8, setting: u8, ep: u8, packet: u16) -> Result<(), UsbError> {
+        let [lo, hi] = packet.to_le_bytes();
+        let r = self.ask(&[wire::OP_STREAM_START, interface, setting, ep, lo, hi])?;
+        status(r.bytes(), wire::OP_STREAM_START)
+    }
+
+    /// What the stream has sent since the last call. `buf` has room for it, best 64 KiB ([`attach::MAX`](crate::attach::MAX)), and must hold at least one
+    /// millisecond of the stream: 8 microframes' packets and 2 bytes for each. Nothing yet is no packets and no error.
+    pub fn stream_in<'b>(&self, buf: &'b mut [u8]) -> Result<Streamed<'b>, UsbError> {
+        let Some(cap) = self.cap else { return Err(UsbError::BadRequest) };
+        let tag = self.tag.get().wrapping_add(1);
+        self.tag.set(tag);
+        let mut said = [0u8; 11];
+        let (n, got) = crate::attach::invoke(self.ctx, crate::cap::Cap(cap), crate::cap::WRITE, &[tag, wire::OP_STREAM_IN], &mut said, &[], buf, HOST_SECS)
+            .map_err(|e| if e == crate::Error::Revoked { UsbError::NoDevice } else { UsbError::Host(e) })?;
+        let p = said[..n].get(1..).unwrap_or(&[]);
+        status(p, wire::OP_STREAM_IN)?;
+        let word = |at: usize| p.get(at..at + 4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
+        let (Some(lost), Some(damaged)) = (word(2), word(6)) else { return Err(UsbError::Host(crate::Error::Malformed)) };
+        Ok(Streamed { lost, damaged, bytes: &buf[..got] })
+    }
+
+    /// Stop the stream: the interface goes back to its first setting, in which it sends nothing.
+    pub fn stream_stop(&self) -> Result<(), UsbError> {
+        let r = self.ask(&[wire::OP_STREAM_STOP])?;
+        status(r.bytes(), wire::OP_STREAM_STOP)
+    }
+
     fn transfer_in(&self, op: u8, out: &mut [u8]) -> Result<usize, UsbError> {
         let r = self.ask(&[op])?;
         let p = r.bytes();
@@ -375,6 +409,27 @@ impl<'a> UsbDevice<'a> {
                 }
             }
         }
+    }
+}
+
+/// What a stream sent ([`UsbDevice::stream_in`]).
+pub struct Streamed<'b> {
+    /// Packets that were not collected in time, and packets the bus damaged. A picture they belong to is not whole.
+    pub lost: u32,
+    pub damaged: u32,
+    bytes: &'b [u8],
+}
+
+impl<'b> Streamed<'b> {
+    /// The packets, in the order they came.
+    pub fn packets(&self) -> impl Iterator<Item = &'b [u8]> + 'b {
+        let mut rest = self.bytes;
+        core::iter::from_fn(move || {
+            let (head, more) = rest.split_first_chunk::<2>()?;
+            let (packet, more) = more.split_at_checked(u16::from_le_bytes(*head) as usize)?;
+            rest = more;
+            Some(packet)
+        })
     }
 }
 

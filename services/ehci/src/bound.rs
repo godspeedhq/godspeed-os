@@ -35,6 +35,7 @@ use godspeed::driver::bus::wire as usbfn;
 use godspeed::{ipc::Message, ServiceContext};
 
 use crate::hubs::{self, Hubs};
+use crate::stream::{self, Stream};
 use crate::{await_hw, control_data, pick_up, wait as wait_reg, Ep, Parts, CMD_ASE, CMD_IAAD, DATA_BUF, OP_ASYNCLISTADDR,
             OP_CTRLDSSEGMENT, OP_USBCMD, OP_USBSTS, QH_BYTES, QTD_ACTIVE, QTD_BYTES, QTD_DATA, QTD_HALTED, QTD_SETUP, QTD_STATUS, RECOVERY, STS_ASS, STS_IAA};
 
@@ -183,6 +184,8 @@ pub struct Host {
     report_said: bool,
     /// A request without the device's capability was refused, and said once.
     refused_said: bool,
+    /// The one stream this host carries, and whose it is (`stream.rs`).
+    stream: Option<Stream>,
     /// Since this host started: what turns up at first ([`SETTLED_MS`]) was there before it, and is not news.
     began: Since,
     /// What is in each socket, and what the operator switched off (`hardware <device> off`).
@@ -195,7 +198,7 @@ pub struct Host {
 
 impl Host {
     pub fn new(ctx: &ServiceContext) -> Host {
-        Host { me: crate::host(ctx), dev: [None; MAX], last: None, binds: 0, instance: ctx.instance(), report_said: false, refused_said: false, began: Since::now(ctx),
+        Host { me: crate::host(ctx), dev: [None; MAX], last: None, binds: 0, instance: ctx.instance(), report_said: false, refused_said: false, stream: None, began: Since::now(ctx),
                socks: Sockets::new(crate::host(ctx)), hub_root: 0, hubs: Hubs::NONE }
     }
 
@@ -276,6 +279,7 @@ impl Host {
             let Some(b) = d.filter(&gone) else { continue };
             *d = None;
             any = true;
+            if let Some(s) = self.stream.as_mut().filter(|s| s.gen == b.gen) { s.abandoned = true; }
             revoke(ctx, b.res);
             if let Some(c) = b.driver { gs::cap::remove(ctx, c); }
             say!(ctx, "the USB device {:04x}:{:04x} bound for a driver of its own is gone", b.vid, b.pid);
@@ -328,6 +332,7 @@ impl Host {
             return false;
         };
         revoke(ctx, b.res.take());
+        if let Some(s) = self.stream.as_mut().filter(|s| s.gen == gen) { s.abandoned = true; }
         if let Some(c) = b.driver.take() { gs::cap::remove(ctx, c); }
         // What the last driver asked for and did not collect is not this one's.
         if b.came.take().is_some() || b.halted { b.bulk_in.armed = None; }
@@ -361,6 +366,42 @@ impl Host {
         say!(ctx, "{:04x}:{:04x} given to its driver, and to nobody else", b.vid, b.pid);
         if !core::mem::replace(&mut b.shown, true) { crate::notify(ctx, format_args!("{} connected, driven by {}", b, name)); }
         true
+    }
+
+    /// End a stream whose driver stopped collecting, or that has no driver or device any more. Then the schedule needs `resume`: true.
+    pub fn end_unread(&mut self, ctx: &ServiceContext, hw: &Hw) -> bool {
+        if !self.stream.as_ref().is_some_and(|s| s.unread(ctx)) { return false; }
+        say!(ctx, "nobody collects the stream any more - stopped");
+        self.end_stream(ctx, hw);
+        true
+    }
+
+    /// Stop the stream, and its device sending. False when the device did not take that.
+    fn end_stream(&mut self, ctx: &ServiceContext, hw: &Hw) -> bool {
+        let Some(s) = self.stream.take() else { return true };
+        stream::stop(ctx, hw);
+        // A device that has left sends nothing.
+        let Some(b) = self.dev.iter_mut().flatten().find(|b| b.gen == s.gen) else { return true };
+        let ok = setting(ctx, hw, b, s.interface, 0);
+        if !ok { say!(ctx, "{:04x}:{:04x} did not take the setting in which it sends nothing", b.vid, b.pid); }
+        ok
+    }
+
+    /// `usbfn::OP_STREAM_START` for the device bound as `gen`: the status.
+    fn start_stream(&mut self, ctx: &ServiceContext, hw: &Hw, gen: u32, p: &[u8]) -> u8 {
+        let Some(b) = self.dev.iter().flatten().find(|b| b.gen == gen) else { return usbfn::ST_NO_DEVICE };
+        let Some((interface, sending, ep, packet)) = stream::asked(p).filter(|_| b.ep0.speed == 2) else { return usbfn::ST_BAD_REQUEST };
+        let Some(mut s) = Stream::new(ctx, gen, interface, b.ep0.addr, ep, packet) else { return usbfn::ST_BAD_REQUEST };
+        if self.stream.as_ref().is_some_and(|s| s.gen != gen && !s.unread(ctx)) { return usbfn::ST_FAILED; } // another device's
+        self.end_stream(ctx, hw);
+        let Some(b) = self.dev.iter_mut().flatten().find(|b| b.gen == gen) else { return usbfn::ST_NO_DEVICE };
+        let ok = setting(ctx, hw, b, interface, sending);
+        // After that, since a camera can take longer over it than the ring lasts.
+        s.start(ctx, hw);
+        self.stream = Some(s);
+        if ok { return usbfn::ST_OK; }
+        self.end_stream(ctx, hw); // and out of the setting again, which it may have taken without saying so
+        usbfn::ST_FAILED
     }
 
     /// Is a driver waiting to be told of its device's transfers?
@@ -481,6 +522,29 @@ impl Host {
         let out = &mut all[1..];
         out[0] = op;
         let mut moved = false;
+        // The stream is the host's, not one device's: asked for here, by the device the capability names.
+        let gen = self.dev.iter().flatten().find(|b| b.res == Some(id)).filter(|_| right & gs::cap::WRITE != 0).map(|b| b.gen);
+        if let (usbfn::OP_STREAM_START..=usbfn::OP_STREAM_STOP, Some(gen), Some(hw)) = (op, gen, hw) {
+            let mut n = 2;
+            out[1] = match (op, self.stream.as_mut().filter(|s| s.gen == gen)) {
+                (usbfn::OP_STREAM_START, _) => self.start_stream(ctx, hw, gen, p),
+                (_, None) => usbfn::ST_FAILED, // no stream of its own
+                (usbfn::OP_STREAM_IN, Some(s)) => match s.collect(ctx, hw, reply) {
+                    Ok((lost, bad)) => {
+                        out[2..6].copy_from_slice(&lost.to_le_bytes());
+                        out[6..10].copy_from_slice(&bad.to_le_bytes());
+                        n = 10;
+                        usbfn::ST_OK
+                    }
+                    // Asked without an attachment, or its call is over.
+                    Err(_) => usbfn::ST_BAD_REQUEST,
+                },
+                _ => if self.end_stream(ctx, hw) { usbfn::ST_OK } else { usbfn::ST_FAILED },
+            };
+            if op != usbfn::OP_STREAM_IN { self.resume(ctx, hw, ring); }
+            let _ = gs::ipc::reply(ctx, reply, &Message::from_bytes(&all[..1 + n]));
+            return;
+        }
         // Which device, by the kernel's word for which capability this came through. One to a device that has left names none.
         let dev = self.dev.iter_mut().enumerate().find_map(|(i, d)| d.as_mut().filter(|b| b.res == Some(id)).map(|b| (i, b)))
             .filter(|_| right & gs::cap::WRITE != 0);
@@ -528,6 +592,14 @@ impl Host {
         if let (true, Some(hw)) = (moved, hw) { self.resume(ctx, hw, ring); }
         let _ = gs::ipc::reply(ctx, reply, &Message::from_bytes(&all[..1 + n]));
     }
+}
+
+/// Put `interface` of `b` in `setting`: SET_INTERFACE. False when the device did not take it.
+fn setting(ctx: &ServiceContext, hw: &Hw, b: &mut Bound, interface: u8, setting: u8) -> bool {
+    let setup = [0x01, 0x0B, setting, 0, interface, 0, 0, 0];
+    let ok = (0..CONTROL_TRIES).any(|_| control_data(ctx, hw.mmio, hw.dma, hw.op, hw.said, &b.ep0, &setup, 0, false, &[]).is_some());
+    if ok { restarted(b, &setup); }
+    ok
 }
 
 /// End every use of a device's capability, if one was given.
