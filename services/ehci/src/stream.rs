@@ -140,7 +140,8 @@ impl Stream {
                 let t = token(self.next, u);
                 if t & ACTIVE != 0 { lost += self.begun as u32; continue; }
                 self.begun = true;
-                if t & ERRORS != 0 { bad += 1; }
+                // A damaged packet's length is not to be trusted, nor its bytes: counted, and not handed over.
+                if t & ERRORS != 0 { bad += 1; continue; }
                 let len = ((t >> 16) as usize & 0xFFF).min(self.per);
                 if len == 0 { continue; }
                 if n + 2 + len > buf.len() {

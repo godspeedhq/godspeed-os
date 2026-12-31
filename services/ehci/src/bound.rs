@@ -396,7 +396,9 @@ impl Host {
         self.end_stream(ctx, hw);
         let Some(b) = self.dev.iter_mut().flatten().find(|b| b.gen == gen) else { return usbfn::ST_NO_DEVICE };
         let ok = setting(ctx, hw, b, interface, sending);
-        // After that, since a camera can take longer over it than the ring lasts.
+        // What the last stream left is wiped: it may have been another device's.
+        hw.dma.stream.zero();
+        // After the setting, since a camera can take longer over it than the ring lasts.
         s.start(ctx, hw);
         self.stream = Some(s);
         if ok { return usbfn::ST_OK; }
