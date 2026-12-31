@@ -1,0 +1,231 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+# Finding a driver for the hardware in front of you
+
+**Status: PROPOSED 2026-12-31. Nothing here is built, and nothing is to be built until the operator approves it.**
+
+A machine should be able to say which of its devices have no driver, find the packages that drive them, and install them, with or without a network. Support for
+hardware should grow by packages other people write, not by the system growing.
+
+## 0. In one paragraph
+
+Most of this exists. A driver is already a signed package, its contract already names the device it drives, a machine already lists its devices and what drives each, and a
+package already travels as one file to a machine with no network. What is missing is one lookup: from a device to the packages for it. This proposes **one more signed file
+in the registry, `devices.toml`, made from the contracts**, one command that reads it (`godspeed drivers`), and one that writes down what a machine has
+(`hardware inventory`). No change to MISCIS, no new system call, no database, no new service, no new package format and no new utility.
+
+## 1. What exists
+
+| Needed | Today |
+|---|---|
+| a driver outside the system image | a `driver` package, granted one device (`docs/developer-services-design.md` 13) |
+| what a driver drives, stated and signed | its contract: `hw_pci_class`, `hw_pci_id`, `hw_usb` or `hw_device`. The manifest holds the contract's digest and the publisher signs the manifest |
+| authority apart from metadata | the supervisor gives a package only what its contract asks for AND the operator approved. Memory for DMA, the network and typing each have a question of their own, which `yes` does not answer |
+| a machine's devices and their drivers | `hardware`, `hardware problems` |
+| activation without a restart | installing starts the driver, and a built-in one stands down for that device alone |
+| recovery | five restarts, then left down and said so; the built-in driver comes back; an upgrade that does not start puts the old version back |
+| verified distribution | the registry: signed root, timestamp, snapshot, index, manifest, files |
+| no network | a `.gsp` file, installed with every check but freshness; `download serial` brings one over the console cable |
+| dependencies | `[requires]`, at most 8, planned before anything is asked |
+| conformance | GDCS, with simulated and physical runs reported apart |
+| starting a driver | `godspeed new driver`, `gs::driver`, `docs/driver-porting.md` |
+
+The ThinkPad X201's drivers were made this way, as packages, from the published interfaces.
+
+## 2. What is missing
+
+1. **No way from a device to a package.** `godspeed search` matches names.
+2. **A contract names one chip.** A driver for a family of chips has to name the whole class, which claims too much, or be published once for each chip.
+3. **No inventory a program can read back.** `hardware report` is text for a person.
+4. **A Godspeed machine fetches only for its own architecture.** The `godspeed` tool on a workstation can fetch for another (`--arch`).
+5. **A machine uses one drive** (`docs/drives.md`: several drives are designed, not built). A machine with its own disk cannot read a package from a USB stick. **This
+   is the largest gap in the offline story**, and has nothing to do with drivers.
+6. **A release cannot be withdrawn.** Only a publisher's key can be revoked, which takes everything it signed.
+7. **A physical result has nowhere to go.** GDCS's hardware mode is waiting, and the registry holds no evidence.
+
+## 3. Where this differs from what was asked for
+
+| Asked for | Proposed | Why |
+|---|---|---|
+| compatibility metadata in the package | the contract, and nothing beside it | A second list can disagree with the one that grants the device. The contract is what the supervisor enforces |
+| ACPI and device tree identifiers | not now | The system finds no device by either. A device on no bus is named by kind (`hw_device`), and an identifier nothing can look up is dead weight |
+| subsystem IDs, revisions, machine models | in the inventory, not in matching | No driver has needed one yet. The inventory keeps them, so a rule can be added when one does (CLAUDE.md 26.2) |
+| `driver install missing` | the list, then `godspeed install a,b` | A driver may reach all of memory, or see all traffic. "Install whatever is missing" asks somebody to approve what they have not read |
+| a choice made when several match | shown, never chosen | The rule already kept when two registries offer one name |
+| a `driver` utility | `godspeed drivers` | A driver is a package. Two package managers would be two of everything |
+| a review of every package | an automatic check of every package, and a person's review of publishers | A person reading each release does not scale, and suggests a safety nobody checked |
+| "supported" | never said | A driver that runs is not one that works. The words are in section 5 |
+
+## 4. The device index
+
+One text file, `devices.toml`, signed the way `namespaces.toml` is tied in: the snapshot names its version and digest. The registry's Worker writes it when a release is
+finalised, from the contract it has just checked. Nobody types it.
+
+```toml
+format = 1
+version = 12
+device = "pci 8086:10ea 020000 example/intel-82577"
+device = "pci 10ec:8168 020000 example/rtl8168"
+device = "pci - 040300 example/hd-audio"
+device = "usb 147e:2016 example/upek-finger"
+device = "kind keyboard_controller example/pc-keyboard"
+```
+
+- **It holds the newest release's claims.** Versions, dependencies and files are found through the package's own index, as now.
+- **It is a hint, and grants nothing.** The contract is read again after the fetch, and the supervisor grants from that. A false line can only make the system offer a
+  package, which the operator then sees by name and publisher.
+- **It is read a line at a time**, as the snapshot is, so its length costs no memory.
+- **A mirror, or a registry of your own, has it too**: `godspeed-trust publish` writes it by the same rule.
+
+**It changes the snapshot's format.** The readers are strict on purpose, and today's would refuse a line they do not know. Withdrawing a release (section 8) changes
+the index's format in the same way. Both should be made together, before anybody outside the project depends on either.
+
+**The contract's change:** `hw_pci_id` and `hw_usb` also accept a list, of at most 16. The supervisor already looks a device up by its ID; it would try each. One package
+is still given one device.
+
+## 5. Matching
+
+Two rules, the same on the machine and in the tool, in one shared function (`godspeed-package`):
+
+1. **Exact:** the vendor and device ID, or the device kind, is one the package names.
+2. **By class:** the package names a class and no chip. Shown apart, as `may drive it`.
+
+A package with no binary for the target's architecture, or built for a system release the target cannot start, is shown with that reason and cannot be picked. Rows are
+sorted by rule, then name, so two runs agree. Where a built-in driver runs, packages are shown only when that device is asked about.
+
+What may be said about a pair of device and driver:
+
+| Word | Means |
+|---|---|
+| `claimed` | the signed contract names this chip |
+| `may drive it` | it names only the class |
+| `shown on` | a report names this package version, this chip and this machine (section 7) |
+
+What may be said about a device keeps `hardware`'s words: `running`, `not needed`, `no driver`, and `installed, not running`. One is added: `not known`, for what this
+system has no way to see. `hardware` cannot list what is on no bus it reads, and says so rather than counting the machine as covered.
+
+## 6. The inventory
+
+`hardware inventory` prints it, and `hardware inventory to <file>` saves it. It is short text in the shape of the registry's own files, so it needs no new reader (a mock):
+
+```toml
+format = 1
+arch = "x86_64"
+os = "0.36.0"
+device = "pci 00:19.0 8086:10ea 020000 rev 06 sub 17aa:2153 running example/intel-82577 0.3.0"
+device = "pci 00:16.0 8086:3b64 078000 rev 06 sub 17aa:215f no-driver"
+device = "usb 147e:2016 ff0000 no-driver"
+unseen = "devices on no bus this system reads"
+```
+
+It holds no serial number, network address, disk name, machine name or user name. It is a claim by whoever carries it, so it is read as untrusted: bounded, strict, and
+used only to choose what to offer.
+
+## 7. The commands
+
+```text
+hardware inventory [to <file>]                  what this machine has, for a program to read
+godspeed drivers                                packages for this machine's devices that have no driver
+godspeed drivers <device>                       every package for one device, whatever drives it now
+godspeed drivers for <file>                     the same, for the machine that wrote the file
+godspeed fetch <pkg>,... offline for <file>     each as a .gsp, for that machine's architecture
+godspeed install <pkg or file>,...              as today
+```
+
+```text
+(typed: godspeed drivers)
+DEVICE     KIND              PACKAGE                 VERSION  CLAIM
+00:1f.6    thermal sensor    example/ibex-thermal    0.2.1    claimed, shown on 1 machine
+00:16.0    serial            -                       -        nothing published drives 8086:3b64
+2 devices without a driver; 1 has a package - `godspeed install example/ibex-thermal`
+Not seen: devices on no bus this system reads.
+```
+
+*(A mock.)* The workstation's `godspeed` tool gets the same `drivers for <file>`, so the second computer need not run GodspeedOS.
+
+**With a network:** `godspeed drivers`, read, `godspeed install`, `hardware`.
+
+**Without one:** `hardware inventory` on the machine; carry it; `godspeed drivers for` and `fetch ... offline for` on another; carry the files back; `godspeed install
+<file>.gsp`; `hardware`. The match, the plan and the checks are the same code. Only the carrying differs:
+
+| Carried by | Today |
+|---|---|
+| the console cable | works: `download serial`. The inventory comes back as text on the same console |
+| a USB stick | only on a machine whose one drive is that stick, until several drives work (section 2, item 5) |
+
+**What a release should carry.** Finding a driver needs a network, so the drivers worth building in are the ones that get a machine there: network cards, disks, USB hosts,
+the keyboard. The rest should be packages.
+
+## 8. Publishing
+
+Any publisher the registry knows may publish. The registry checks each release itself and refuses it when one of these fails: the signature by a key of that publisher;
+the contract against the schema and the driver rules; a device named; a binary for each architecture claimed, no larger than a machine accepts; a licence stated; a
+version never published before.
+
+GDCS's result and a report from real hardware are **shown, not required**: requiring hardware nobody else has would keep out the very drivers wanted.
+
+- **Evidence.** A report is a small signed file beside the release: the package's digest, the GDCS version, the machine, the chip and what was shown. It is kept apart
+  because a release never changes and evidence comes later. Whoever signs it is named, since the author saying "it works here" is worth less than somebody else saying it.
+- **Withdrawing.** A release can be marked `withdrawn` with a reason. It is no longer offered or installed anew. A machine that already runs it keeps running it and says
+  so in `godspeed list updates`: nothing stops a driver from a distance. A stolen key is still answered by revoking the key.
+- **Firmware** a device needs is inside the driver's binary, with its maker's licence beside it, as the X201's WiFi driver does. If that licence forbids passing it
+  on, the package cannot be published, and says which file the operator must bring.
+
+## 9. Trust
+
+- A contributor gains nothing by publishing: a package does nothing until an operator installs it, and then has the one device it named.
+- **DMA is the limit of that.** Where nothing confines a device (every Pi, the VisionFive, and some devices on a PC), a driver with DMA memory can reach all of memory
+  (CLAUDE.md 6.4). The index cannot fix it, and a longer list of drivers makes it matter more. The question at install says so today and stays.
+- GDCS conformance is not a safety verdict, and no listing may word it as one.
+- Once installed, a driver never needs the registry again.
+
+## 10. When things go wrong
+
+| Case | What happens | Whose part |
+|---|---|---|
+| no network at all | section 7, by cable or stick | `hardware`, `godspeed` |
+| the fetching machine is another architecture | the inventory decides | `godspeed` |
+| several packages match | all shown, none chosen | operator |
+| a driver does not start | said so; the built-in, or the version before, is back | supervisor, `godspeed-pm` |
+| a driver keeps crashing | left down after five restarts; the built-in returns | supervisor |
+| a package it needs is missing | refused before anything is fetched, naming it | `godspeed-pm` |
+| an upgrade starts but works worse | **not noticed by the system.** `godspeed install <pkg>@<old>` goes back | operator |
+| a file damaged on the way | refused by its digest | `godspeed-pm` |
+| a withdrawn release, or a revoked key | refused when online. A file made before cannot know; its age is shown and asked about | `godspeed-pm` |
+| a claim for a chip never tried | shown as `claimed` | the reader's |
+| the registry is down | installed drivers are not affected; `godspeed drivers` says it cannot ask | |
+| power lost while installing | the package's folder is unfinished and is not started; install again | `godspeed-pm`, `fs` |
+| an incomplete inventory | the devices listed are matched; `unseen` says the list is not everything | `hardware` |
+| a new system release cannot start a driver | said at boot with the reason; the built-in drives the device, if there is one | supervisor |
+
+To be checked while building, rather than believed: the power-loss row, by cutting power during an install in QEMU.
+
+## 11. Versions
+
+`gs::driver` is promised only from v1 (`docs/compatibility.md`). Until then a system release may leave a published driver unable to start, and has: `backlog/208`. So
+**a registry other people fill should wait for v1**. An index before that is useful to this project and would fill with stale packages if opened wider.
+
+## 12. Changes to what is promised
+
+| Part | Change | Needed? |
+|---|---|---|
+| MISCIS, system calls | none | |
+| supervisor | tries each ID of a list instead of one | only for the list |
+| contract schema | `hw_pci_id`, `hw_usb` accept a list | needed when one driver serves two chips |
+| registry formats | a `devices` line in the snapshot; `withdrawn` in an index | yes; both at once |
+| commands | `hardware inventory`, `godspeed drivers`, `for <file>` | yes |
+
+## 13. Order
+
+1. **The inventory and the list of IDs.** Useful alone, and nothing outside this repository changes.
+2. **`devices.toml` and `godspeed drivers`**, with withdrawing, in one format change. The X201's drivers, published, are the first real test.
+3. **`for <file>`**, over the console cable first. A USB stick waits for several drives, which is its own work.
+4. **Evidence**, when GDCS can run on hardware.
+5. **A public list of machines.** A web page made from `devices.toml` and the reports. An inventory reaches it only when somebody sends it, as a pull request. Not
+   before there are reports worth reading.
+
+## 14. To decide
+
+1. Is `godspeed drivers` right, rather than a `driver` command?
+2. Should the X201's drivers be published under `godspeed/`, from their private repository, to test step 2? A package is public.
+3. Do the format changes go into the next release, while nobody else depends on the old ones?
+4. Do several drives (a USB stick beside a disk) come before step 3?
