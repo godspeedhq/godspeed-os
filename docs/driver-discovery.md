@@ -9,8 +9,8 @@ hardware should grow by packages other people write, not by the system growing.
 ## 0. In one paragraph
 
 Most of this exists. A driver is already a signed package, its contract already names the device it drives, a machine already lists its devices and what drives each, and a
-package already travels as one file to a machine with no network. What is missing is one lookup: from a device to the packages for it. This proposes **one more signed file
-in the registry, `devices.toml`, made from the contracts**, one command that reads it (`godspeed drivers`), and one that writes down what a machine has
+package already travels as one file to a machine with no network. What is missing is one lookup: from a device to the packages for it. This proposes **a small file
+for each device in the registry, made from the contracts**, one command that reads it (`godspeed drivers`), and one that writes down what a machine has
 (`hardware inventory`). No change to MISCIS, no new system call, no database, no new service, no new package format and no new utility.
 
 ## 1. What exists
@@ -35,12 +35,13 @@ The ThinkPad X201's drivers were made this way, as packages, from the published 
 
 1. **No way from a device to a package.** `godspeed search` matches names.
 2. **A contract names one chip.** A driver for a family of chips has to name the whole class, which claims too much, or be published once for each chip.
-3. **No inventory a program can read back.** `hardware report` is text for a person.
-4. **A Godspeed machine fetches only for its own architecture.** The `godspeed` tool on a workstation can fetch for another (`--arch`).
-5. **A machine uses one drive** (`docs/drives.md`: several drives are designed, not built). A machine with its own disk cannot read a package from a USB stick. **This
+3. **The registry's own signed list does not reach millions of packages** (section 4.1).
+4. **No inventory a program can read back.** `hardware report` is text for a person.
+5. **A Godspeed machine fetches only for its own architecture.** The `godspeed` tool on a workstation can fetch for another (`--arch`).
+6. **A machine uses one drive** (`docs/drives.md`: several drives are designed, not built). A machine with its own disk cannot read a package from a USB stick. **This
    is the largest gap in the offline story**, and has nothing to do with drivers.
-6. **A release cannot be withdrawn.** Only a publisher's key can be revoked, which takes everything it signed.
-7. **A physical result has nowhere to go.** GDCS's hardware mode is waiting, and the registry holds no evidence.
+7. **A release cannot be withdrawn.** Only a publisher's key can be revoked, which takes everything it signed.
+8. **A physical result has nowhere to go.** GDCS's hardware mode is waiting, and the registry holds no evidence.
 
 ## 3. Where this differs from what was asked for
 
@@ -55,29 +56,60 @@ The ThinkPad X201's drivers were made this way, as packages, from the published 
 | a review of every package | an automatic check of every package, and a person's review of publishers | A person reading each release does not scale, and suggests a safety nobody checked |
 | "supported" | never said | A driver that runs is not one that works. The words are in section 5 |
 
-## 4. The device index
+## 4. The device index, for millions of drivers
 
-One text file, `devices.toml`, signed the way `namespaces.toml` is tied in: the snapshot names its version and digest. The registry's Worker writes it when a release is
-finalised, from the contract it has just checked. Nobody types it.
+**Decided 2026-12-31: designed for millions of packages from the first day.** One file of every device would be fetched whole by every machine at every change, so
+there is none. **Each device has a file of its own**, and a machine asks only for the devices it has:
+
+```text
+devices/pci/8086/10ea.toml        packages that name this chip
+devices/usb/147e/2016.toml
+devices/kind/keyboard_controller.toml
+```
 
 ```toml
 format = 1
-version = 12
-device = "pci 8086:10ea 020000 example/intel-82577"
-device = "pci 10ec:8168 020000 example/rtl8168"
-device = "pci - 040300 example/hd-audio"
-device = "usb 147e:2016 example/upek-finger"
-device = "kind keyboard_controller example/pc-keyboard"
+driver = "example/intel-82577 x86_64,aarch64,riscv64"
+driver = "other/e1000e x86_64"
 ```
 
-- **It holds the newest release's claims.** Versions, dependencies and files are found through the package's own index, as now.
+- **The registry writes them**, from the contract and the manifest it has just checked, when a release is finalised. Nobody edits one, and all can be made again.
+- **The architectures are in the line**, taken from the manifest, which already lists a binary for each. So a Pi is never offered a driver that has only a PC's.
 - **It is a hint, and grants nothing.** The contract is read again after the fetch, and the supervisor grants from that. A false line can only make the system offer a
   package, which the operator then sees by name and publisher.
-- **It is read a line at a time**, as the snapshot is, so its length costs no memory.
-- **A mirror, or a registry of your own, has it too**: `godspeed-trust publish` writes it by the same rule.
+- **Drivers that name only a class are not in a chip's file.** They are listed by class (`devices/pci-class/040300`), and only when asked for.
+- **Many packages for one chip:** those shown on hardware first, 40 to a page, as `godspeed search` pages today. At most 16 devices a package, so nobody can claim them all.
 
-**It changes the snapshot's format.** The readers are strict on purpose, and today's would refuse a line they do not know. Withdrawing a release (section 8) changes
-the index's format in the same way. Both should be made together, before anybody outside the project depends on either.
+### 4.1 What signs a million small files
+
+Today's snapshot is one signed document with a line for every package. It has the same fault, found while checking this: a machine fetches all of it (about 100 bytes a
+package, so about 100 MB for a million), and the Worker rebuilds it from every package's index at every publish. So the package index changes with the device index:
+
+**A tree of digests.** The snapshot names one digest, the top page's. Each page has at most 16 lines, each the digest of a page below, and the last level lists files and
+their digests. A file's place is the first digits of the SHA-256 of its path. Four levels give 65,536 last pages, so two million files are about 30 to a page.
+
+| | one list | the tree |
+|---|---|---|
+| a machine fetches, for one lookup, at a million packages | about 100 MB | four pages of about 1 KB, a last page of about 3 KB, and the file |
+| the registry rewrites, for one publish | the whole list | the pages on the way down, for each file changed |
+| what is trusted | the snapshot's signature | the same: every page is checked against the one above it |
+
+- **Pages are named by their digest**, so a publish in the middle of a machine's lookup changes nothing under it. Old pages are swept after the snapshots naming them expire.
+- **Publishes close together are signed together**, so the one signer is not asked once for each.
+- **"Not there" can be shown too:** the last page is checked, and the file is not on it.
+- **It is still files.** Any web server can hold them, so a mirror and a registry of your own keep working, and `godspeed-trust` writes the same tree.
+
+The sizes are worked out, not measured. Step 2 makes a registry of a million made-up packages on a PC and measures both columns before the format is settled.
+
+### 4.2 What else does not reach millions
+
+| Today | At millions |
+|---|---|
+| `search` and `list available` read every name | words of names get files in the same tree; listing everything stays paged and slow, and says so |
+| the publishers' keys are one document, held in at most 8 KiB on a machine | a file for each publisher, in the tree, signed offline as now. **Not solved here:** one person signing for every new publisher does not scale either |
+| an index holds at most 40 releases | the newest 40, older ones in a second file |
+
+The registry's formats change once, for all of this and for withdrawing a release (section 8), before anybody outside the project depends on them.
 
 **The contract's change:** `hw_pci_id` and `hw_usb` also accept a list, of at most 16. The supervisor already looks a device up by its ID; it would try each. One package
 is still given one device.
@@ -89,7 +121,7 @@ Two rules, the same on the machine and in the tool, in one shared function (`god
 1. **Exact:** the vendor and device ID, or the device kind, is one the package names.
 2. **By class:** the package names a class and no chip. Shown apart, as `may drive it`.
 
-A package with no binary for the target's architecture, or built for a system release the target cannot start, is shown with that reason and cannot be picked. Rows are
+The manifest lists the architectures a package has a binary for: `x86_64`, `aarch64`, `armv7`, `riscv64`. A package with none for the target's, or built for a system release the target cannot start, is shown with that reason and cannot be picked. Rows are
 sorted by rule, then name, so two runs agree. Where a built-in driver runs, packages are shown only when that device is asked about.
 
 What may be said about a pair of device and driver:
@@ -150,7 +182,7 @@ Not seen: devices on no bus this system reads.
 | Carried by | Today |
 |---|---|
 | the console cable | works: `download serial`. The inventory comes back as text on the same console |
-| a USB stick | only on a machine whose one drive is that stick, until several drives work (section 2, item 5) |
+| a USB stick | only on a machine whose one drive is that stick, until several drives work (section 2, item 6) |
 
 **What a release should carry.** Finding a driver needs a network, so the drivers worth building in are the ones that get a machine there: network cards, disks, USB hosts,
 the keyboard. The rest should be packages.
@@ -158,7 +190,7 @@ the keyboard. The rest should be packages.
 ## 8. Publishing
 
 Any publisher the registry knows may publish. The registry checks each release itself and refuses it when one of these fails: the signature by a key of that publisher;
-the contract against the schema and the driver rules; a device named; a binary for each architecture claimed, no larger than a machine accepts; a licence stated; a
+the contract against the schema and the driver rules; a device named; a binary for at least one architecture, each no larger than a machine accepts; a licence stated; a
 version never published before.
 
 GDCS's result and a report from real hardware are **shown, not required**: requiring hardware nobody else has would keep out the very drivers wanted.
@@ -211,16 +243,16 @@ To be checked while building, rather than believed: the power-loss row, by cutti
 | MISCIS, system calls | none | |
 | supervisor | tries each ID of a list instead of one | only for the list |
 | contract schema | `hw_pci_id`, `hw_usb` accept a list | needed when one driver serves two chips |
-| registry formats | a `devices` line in the snapshot; `withdrawn` in an index | yes; both at once |
+| registry formats | the tree of digests, device files, `withdrawn` in an index | yes; all at once |
 | commands | `hardware inventory`, `godspeed drivers`, `for <file>` | yes |
 
 ## 13. Order
 
 1. **The inventory and the list of IDs.** Useful alone, and nothing outside this repository changes.
-2. **`devices.toml` and `godspeed drivers`**, with withdrawing, in one format change. The X201's drivers, published, are the first real test.
+2. **The tree, the device files and `godspeed drivers`**, with withdrawing, in one format change, measured at a million packages first. The X201's drivers, published, are the first real test.
 3. **`for <file>`**, over the console cable first. A USB stick waits for several drives, which is its own work.
 4. **Evidence**, when GDCS can run on hardware.
-5. **A public list of machines.** A web page made from `devices.toml` and the reports. An inventory reaches it only when somebody sends it, as a pull request. Not
+5. **A public list of machines.** A web page made from the device files and the reports. An inventory reaches it only when somebody sends it, as a pull request. Not
    before there are reports worth reading.
 
 ## 14. To decide
