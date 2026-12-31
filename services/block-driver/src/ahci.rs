@@ -1023,7 +1023,7 @@ pub fn run(ctx: &ServiceContext, hba: &Registers) -> ! {
     let mut s0 = [0u8; 512];
     match ahci.read_block(ctx, 0, &mut s0) {
         Ok(()) => ctx.log_fmt(format_args!(
-            "block-driver: AHCI read self-test OK - sector 0 [{:02x} {:02x} {:02x} {:02x} …]",
+            "block-driver: AHCI read self-test OK - sector 0 [{:02x} {:02x} {:02x} {:02x} ...]",
             s0[0], s0[1], s0[2], s0[3]
         )),
         Err(e) => ctx.log_fmt(format_args!("block-driver: AHCI read self-test FAILED: {}", e)),

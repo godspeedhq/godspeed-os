@@ -60,7 +60,7 @@ STATE = os.path.join(ROOT, "build", "board_console", "state.json")
 LOG = os.path.join(ROOT, "build", "serial_output.log")
 QUIT = "\x1d"  # Ctrl+]
 LINE_MAX = 512
-KEYS = {"q": b"q", "enter": b"\r", "esc": b"\x1b", "ctrl-c": b"\x03"}
+KEYS = {"q": b"q", "enter": b"\r", "esc": b"\x1b", "ctrl-c": b"\x03", "pgup": b"\x1b[5~", "pgdn": b"\x1b[6~"}
 
 # The commands that change or remove a file they are given.
 CHANGES = r"\b(delete|move|rename|write|copy|edit|fmt|seal)"

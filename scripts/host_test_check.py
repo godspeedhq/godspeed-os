@@ -88,6 +88,8 @@ FILES = [
     "sdk/rust/src/record.rs",
     # The screen written again when the size of the text changes.
     "services/console/src/reflow.rs",
+    # What has left the top of the screen: which lines are kept, and that they come back whole.
+    "services/console/src/history.rs",
 ]
 
 

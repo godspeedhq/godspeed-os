@@ -528,20 +528,15 @@ The kernel is not touched by this work.
 
 ### 10.2 The ring
 
-32 KiB of bytes and 512 line slots, evicting oldest-first on whichever bound binds first.
+1 MiB of text and 8192 lines, evicting oldest-first on whichever bound binds first (`services/console/src/history.rs`).
 Both bounds are real: a screen of blank lines must not be able to evict a screen of real
-ones, so there is a ceiling on count as well as on bytes. Measured on the first boot, the
-ring filled at 512 lines / 26,008 bytes - about 51 bytes a line, so the two ceilings are
-well matched rather than one being decorative.
+ones, so there is a ceiling on count as well as on bytes.
 
-**The bound is the STACK, not the memory limit**, and that is worth knowing before anyone
-raises it. The service may use 8 MiB, but `Term` is a local of `service_main` and the user
-stack is 256 KiB. The first cut (64 KiB + 1024 lines) put `Term::new` at 180 KiB and
-`service_main` at 118 KiB - 299 KiB together, which faults on the first store of its own
-prologue. See §10.7, item 3.
+The memory is asked for once at the start (`Term::keep_history`), out of the 8 MiB that the service may use. It was on the
+stack until 2026-12-31, and could be no more than 32 KiB there (`backlog/fixed/259`). Refused, nothing is kept and the log says so; the screen works all the same.
 
-Addressing is **monotonic**: `wpos` counts every byte ever written and never wraps, and the
-storage index is `wpos % SB_BYTES`. That turns "has this line been overwritten?" into one
+Addressing is **monotonic**: `end` counts every byte ever written and never wraps, and the
+storage index is that modulo the room. That turns "has this line been overwritten?" into one
 comparison rather than an interval-overlap test against a wrapped region, which is where a
 ring like this usually goes wrong. A line may straddle the end of the buffer; readers copy
 it in two pieces.

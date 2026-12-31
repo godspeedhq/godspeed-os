@@ -625,6 +625,23 @@ pub fn run(image_path: &Path, smp: u32) {
     let s6 = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(10));
     check!(s6.is_some(), "scrollback: Esc also leaves");
 
+    // WHAT IS ON THE SCREEN IS PART OF IT (`backlog/fixed/259`). It was not, so PgUp skipped a whole screen, and leaving the view left an empty one.
+    // The line typed is not the marker: what `echo` prints begins a row, and the typed one does not.
+    send(&mut write_half, b"echo zz-on-screen\r");
+    let _ = collect_until(&buf, &mut cursor, b"\nzz-on-screen", Duration::from_secs(10));
+    let _ = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(10));
+    send(&mut write_half, b"half");
+    send(&mut write_half, b"\x1b[5~");
+    let _ = collect_until(&buf, &mut cursor, FRAME_END, Duration::from_secs(10));
+    send(&mut write_half, b"\x1b[6~");
+    let p1 = collect_until(&buf, &mut cursor, FRAME_END, Duration::from_secs(10)).unwrap_or_default();
+    check!(p1.contains("\nzz-on-screen"), "scrollback: the page after PgUp's is the screen that was there");
+    send(&mut write_half, b"\x1b[6~");
+    let p2 = collect_until(&buf, &mut cursor, b"gsh> half", Duration::from_secs(10)).unwrap_or_default();
+    check!(p2.contains("Hzz-on-screen"), "scrollback: PgDn past the end leaves, and the screen and the half-typed line are drawn again");
+    send(&mut write_half, b"\x03");
+    let _ = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(10));
+
     // THE SOAK THAT `backlog/fixed/37` LEFT BEHIND. Open it, touch nothing for 8 seconds, then page. The
     // old failure was the view going permanently deaf; the fingerprint was the shell printing that
     // the console had stopped answering, so waiting for its ABSENCE is immune to how the success

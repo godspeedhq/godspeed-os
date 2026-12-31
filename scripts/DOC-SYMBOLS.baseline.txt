@@ -155,3 +155,4 @@ chacha20_force_soft                # a build switch or backend of a RustCrypto o
 extern_impl                        # a build switch or backend of a RustCrypto or getrandom crate, named by the SSH trial (backlog/148) - external
 poly1305_backend                   # a build switch or backend of a RustCrypto or getrandom crate, named by the SSH trial (backlog/148) - external
 sha2_backend                       # a build switch or backend of a RustCrypto or getrandom crate, named by the SSH trial (backlog/148) - external
+scroll_view                        # the function backlog/fixed/37 was about, deleted with its mode - a dated record

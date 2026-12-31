@@ -35,8 +35,9 @@
 //! static because several cores could log at once; a service is one task, so the lock is not merely
 //! unnecessary, it would be an unowned global (invariant 9).
 
-use godspeed::driver::Framebuffer;
+use godspeed::{driver::Framebuffer, memory::Region, ServiceContext};
 
+use crate::history::{record, History, LINES, TEXT, WORDS};
 use crate::render;
 use crate::reflow::{reflow, Old, Step};
 use crate::render::{cell_h, cell_w};
@@ -48,125 +49,6 @@ use crate::render::{cell_h, cell_w};
 // out, so the only way to reach the newest line and keep looking was to not press the key named
 // "End". "The view is at offset 0" and "there is no view" are different states with different
 // actions.
-//
-// It carried three slashes until Audit 7. The item it documented went with the scroll-request
-// mechanism (`bbd24478`), and a doc comment left with no item does not warn you - it silently
-// attaches to the NEXT one. So `SB_BYTES`, a scrollback BYTE CAPACITY, was documented as "End -
-// jump to the NEWEST line", citing a constant that had been deleted in the same commit.
-
-pub(crate) const SB_BYTES: usize = 32 * 1024;
-
-/// Most lines retained, whatever their length. A screen of blank lines must not be able to evict a
-/// screen of real ones, so there is a ceiling on COUNT as well as on bytes.
-pub(crate) const SB_LINES: usize = 512;
-
-/// Lines that have scrolled off the top, kept so they can be scrolled back to.
-///
-/// **WHY THIS IS HERE AND NOT IN THE KERNEL.** §11.4's boot/panic floor deliberately has no
-/// scrollback - reaching the bottom of the screen clears it and starts again, because a panic must
-/// not depend on a data structure that could itself be corrupt. This is the `console` SERVICE, which
-/// owns the terminal model, and history is exactly that.
-///
-/// **THE BYTE RING IS ADDRESSED MONOTONICALLY.** `wpos` counts every byte ever written and never
-/// wraps; the storage index is `wpos % SB_BYTES`. That turns "has this line been overwritten yet?"
-/// into one comparison - `line.pos + SB_BYTES <= wpos` - instead of an interval-overlap test against
-/// a wrapped region, which is where a ring like this usually goes wrong. A line may straddle the end
-/// of the buffer; readers copy it in two pieces.
-///
-/// **ATTRIBUTES ARE NOT RETAINED, and that is a stated limitation rather than an oversight.** The
-/// shadow grid carries one reverse-video bit per cell; scrollback keeps characters only, halving the
-/// memory. A reverse-video line scrolled back to therefore shows as plain text. Full-screen apps
-/// (`edit`, `observe`, the pager) are where reverse video actually lives, and those OWN the screen -
-/// their output is not scrollback material in the first place.
-pub(crate) struct Scrollback {
-    buf: [u8; SB_BYTES],
-    /// Monotonic write position of each retained line, oldest-first as a ring over `SB_LINES`.
-    pos: [u64; SB_LINES],
-    len: [u16; SB_LINES],
-    /// Slot the next line will be written to.
-    head: usize,
-    /// Lines currently retained.
-    count: usize,
-    /// Total bytes ever written. Never wraps; `% SB_BYTES` gives the storage index.
-    wpos: u64,
-    /// Lines that have aged out of the ring.
-    ///
-    /// This is what lets the view say "the oldest line KEPT" rather than implying it is the start of
-    /// the session. A scrollback that silently begins in the middle of history, presented as the
-    /// beginning, is the same class of wrong answer as a truncated directory listing (§26.7).
-    aged: u64,
-}
-
-impl Scrollback {
-    pub(crate) const fn new() -> Self {
-        Scrollback {
-            buf: [b' '; SB_BYTES],
-            pos: [0; SB_LINES],
-            len: [0; SB_LINES],
-            head: 0,
-            count: 0,
-            wpos: 0,
-            aged: 0,
-        }
-    }
-
-    /// Lines retained right now.
-    pub(crate) fn len(&self) -> usize { self.count }
-
-    /// Lines that have aged out - history that existed and is gone.
-    pub(crate) fn aged(&self) -> u64 { self.aged }
-
-    /// Bytes of history currently held, for a status report. Not `SB_BYTES` until the ring wraps.
-    pub(crate) fn bytes(&self) -> u64 { self.wpos.min(SB_BYTES as u64) }
-
-    /// Push one line that has just left the top of the screen.
-    ///
-    /// Trailing blanks are dropped: the shadow grid is space-filled to its full width, so storing it
-    /// verbatim would spend 208 bytes on every line regardless of content and cut what fits by an
-    /// order of magnitude.
-    pub(crate) fn push(&mut self, line: &[u8]) {
-        let mut n = line.len();
-        while n > 0 && line[n - 1] == b' ' { n -= 1; }
-        let n = n.min(u16::MAX as usize).min(SB_BYTES);
-        let start = self.wpos;
-        for (k, &c) in line[..n].iter().enumerate() {
-            self.buf[((start + k as u64) % SB_BYTES as u64) as usize] = c;
-        }
-        self.wpos = start + n as u64;
-        // EVICT WHAT THIS WRITE OVERWROTE, before recording the new line. A line survives while any
-        // of its bytes are still inside the last SB_BYTES written.
-        while self.count > 0 {
-            let oldest = (self.head + SB_LINES - self.count) % SB_LINES;
-            if self.pos[oldest] + SB_BYTES as u64 > self.wpos { break; }
-            self.count -= 1;
-            self.aged += 1;
-        }
-        // And evict on COUNT, so a flood of blank lines cannot push out everything.
-        if self.count == SB_LINES {
-            self.count -= 1;
-            self.aged += 1;
-        }
-        self.pos[self.head] = start;
-        self.len[self.head] = n as u16;
-        self.head = (self.head + 1) % SB_LINES;
-        self.count += 1;
-    }
-
-    /// Copy retained line `i` (0 = oldest kept) into `out`, returning how many bytes it holds.
-    ///
-    /// Out of range yields 0 rather than panicking: a view clamps its own indices, and a rendering
-    /// routine is the wrong place to discover that it did not.
-    pub(crate) fn line(&self, i: usize, out: &mut [u8]) -> usize {
-        if i >= self.count { return 0; }
-        let slot = (self.head + SB_LINES - self.count + i) % SB_LINES;
-        let n = (self.len[slot] as usize).min(out.len());
-        let start = self.pos[slot];
-        for k in 0..n {
-            out[k] = self.buf[((start + k as u64) % SB_BYTES as u64) as usize];
-        }
-        n
-    }
-}
 
 /// What the text's size is changed to.
 pub(crate) enum Text { Normal, Larger, Smaller, Other, At(usize) }
@@ -275,7 +157,9 @@ pub(crate) struct Fb {
     // `Scrollback`: the framebuffer console has NO scrollback of its own, so without this the top of
     // any output taller than the screen is gone permanently - which is why `help` and `trace` grew
     // pagers, and why they can stop needing them.
-    pub(crate) sb: Scrollback,
+    pub(crate) sb: History,
+    /// The memory of it, asked for once: the text and the index. None, and nothing is kept.
+    sb_mem: Option<(Region, Region)>,
 
 
 
@@ -344,7 +228,8 @@ impl Term {
                 cur_row: 0,
                 grid: [[b' '; MAX_COLS]; MAX_ROWS],
                 attr: [[0; ATTR_STRIDE]; MAX_ROWS],
-                sb: Scrollback::new(),
+                sb: History::new(),
+                sb_mem: None,
                 blend_lut: [0; 256],
             },
         }
@@ -356,6 +241,12 @@ impl Term {
         init(&mut self.s, fb);
     }
 
+    /// Ask for the memory that the history is kept in. False, and there is none: the screen works all the same.
+    pub fn keep_history(&mut self, ctx: &ServiceContext) -> bool {
+        self.s.sb_mem = Region::alloc(ctx, TEXT).ok().zip(Region::alloc(ctx, LINES * WORDS * 4).ok());
+        self.s.sb_mem.is_some()
+    }
+
     /// Scrollback state: lines retained, lines aged out, bytes held.
     ///
     /// `aged` is the honest half. A view that reaches the oldest RETAINED line and calls it the
@@ -363,7 +254,7 @@ impl Term {
     /// as a truncated directory listing reported as a total (§26.7). This is the number that lets
     /// the top of the view say "oldest kept" rather than "start".
     pub fn scrollback(&self) -> (usize, u64, u64) {
-        (self.s.sb.len(), self.s.sb.aged(), self.s.sb.bytes())
+        (self.s.sb.len(), self.s.sb.aged(), self.s.sb.bytes(TEXT))
     }
 
     /// Terminal geometry as `(rows, cols)`. **The single source of truth** - the kernel no longer
@@ -407,35 +298,28 @@ impl Term {
         }
     }
 
-    /// Copy history lines from `from` onward into `out` as `[len, bytes...]` records.
-    ///
-    /// Returns `(lines written, bytes used, lines retained, any line has aged out)`.
-    ///
-    /// **THIS PAINTS NOTHING, AND THAT IS THE ENTIRE POINT OF IT.** `scroll_view` moves the terminal's
-    /// own view, and to do that it must `paint_view` + `present` BEFORE it can return - a full
-    /// repaint of the framebuffer, synchronously, inside the caller's blocking request. On a
-    /// 3840x2160 panel that is the most expensive thing this service ever does, and the caller was
-    /// giving it one second while sitting on the same core (`backlog/fixed/37`). Reading the ring is a
-    /// bounded memcpy: it cannot take a framebuffer's worth of time because it never touches one.
-    ///
-    /// The caller pages the result itself, so a keypress costs no repaint here at all.
-    pub fn history_into(&self, from: usize, out: &mut [u8]) -> (usize, usize, usize, bool) {
-        let total = self.s.sb.len();
-        let aged  = self.s.sb.aged() > 0;
-        let (mut n, mut used, mut i) = (0usize, 0usize, from);
-        let mut line = [0u8; MAX_COLS];
-        while i < total && n < 255 {
-            let ln = self.s.sb.line(i, &mut line);
-            // Stop on the record that would not fit whole. A truncated line is a wrong answer that
-            // looks like a right one; the caller asks again from here (§26.7).
-            if used + 1 + ln > out.len() { break; }
-            out[used] = ln as u8;
-            out[used + 1..used + 1 + ln].copy_from_slice(&line[..ln]);
-            used += 1 + ln;
+    /// Lines that can be read back, how many of them are still on the screen, and how many are gone. The screen's are the rows above the cursor's: the
+    /// history and the screen are one text, so that whoever reads back starts from what they were looking at.
+    pub fn history(&self) -> (usize, usize, u64) {
+        (self.s.sb.len() + self.s.row, self.s.row, self.s.sb.aged())
+    }
+
+    /// Write those lines into `out` from line `from`, as `History::records` does. Returns how many lines and how many bytes. It paints nothing: a repaint
+    /// inside somebody's request is what once made this service look dead (`backlog/fixed/37`).
+    pub fn history_into(&mut self, from: usize, out: &mut [u8]) -> (usize, usize) {
+        let kept = self.s.sb.len();
+        let (mut n, mut used) = match &mut self.s.sb_mem {
+            Some((text, index)) if from < kept => self.s.sb.records(text.bytes(), index.words_mut(), from, render::char_of_cell, out),
+            _ => (0, 0),
+        };
+        while from + n >= kept && from + n < kept + self.s.row {
+            let row = &self.s.grid[from + n - kept][..self.s.cols];
+            let len = row.iter().rposition(|&b| b != b' ').map_or(0, |i| i + 1);
+            let Some(bytes) = record(row[..len].iter(), render::char_of_cell, &mut out[used..]) else { break };
+            used += bytes;
             n += 1;
-            i += 1;
         }
-        (n, used, total, aged)
+        (n, used)
     }
 
     /// Draw (`on`) or lift (`!on`) the underline cursor where it stands, and show it: the idle blink
@@ -975,7 +859,9 @@ fn scroll(s: &mut Fb) {
     // only moment a line leaves the screen - every other path that changes the display either stays
     // on screen or clears it deliberately. Retaining it here means scrollback cannot miss output,
     // whatever produced it, without any producer knowing scrollback exists.
-    s.sb.push(&s.grid[0][..cols]);
+    if let Some((text, index)) = &mut s.sb_mem {
+        s.sb.push(text.bytes_mut(), index.words_mut(), &s.grid[0][..cols]);
+    }
     // Shift the shadow up one row in RAM; blank the freed bottom row.
     for r in 0..rows - 1 {
         for c in 0..cols {

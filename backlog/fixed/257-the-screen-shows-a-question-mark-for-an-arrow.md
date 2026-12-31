@@ -1,6 +1,13 @@
 # 257. The screen shows a question mark for an arrow
 
-**Status: OPEN - seen on the X201 on 2026-12-31, the fix is below.**
+**Status: FIXED - seen on the X201 on 2026-12-31, and fixed the same day.** There, now:
+
+```
+piped 6 bytes -> /users/default/arrow-t2.txt
+renamed /users/default/to -> arrow-t3.txt
+```
+
+A copy says it the same way, and that line comes from `copier`; it was not run on the X201.
 
 `echo 3 | write /users/default/text-size` prints `piped 2 bytes → /users/default/text-size` on the serial line, and on the machine's own screen a `?` stands where the arrow is.
 

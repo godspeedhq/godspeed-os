@@ -37,13 +37,17 @@ it twice to see one page is the interface forgetting what it was just told.
 PgDn at a live prompt is inert on purpose. You are already at the bottom; opening a viewer that is
 already scrolled to the end is a no-op dressed as an action.
 
+PgUp, and `scrollback`, start from what is on the screen: the history and the screen's own rows are one text, so the page before the one you were
+looking at is the page you get, with nothing left out in between. PgDn past the last page closes a view that PgUp opened. On leaving, the screen
+is drawn again as it was (`backlog/fixed/259`).
+
 Inside, every key is the one it is everywhere else (`0_conventions.md` rule 10a): arrows move a
 line, PgUp/PgDn a page, Home/End the ends, `q` or Esc leaves. Leaving restores the prompt and the
 half-typed line, cursor where you left it.
 
 ## 3. The history is BOUNDED, and the status line says so
 
-32 KiB or 512 lines, whichever runs out first. When anything has been evicted the status line reads
+1 MiB or 8192 lines, whichever runs out first: over two hundred screens of the X201. When anything has been evicted the status line reads
 `older lines aged out`.
 
 That is not a detail. A view that begins in the middle of a session while presenting itself as the
@@ -88,31 +92,23 @@ So the whole history is read **when the view opens**, and nothing is asked for a
 keypress is local: paint from memory, read a key, paint. There is no request left in the hot path to
 go wrong.
 
-### Why it fits, and why it is not allocated
+### Where it is kept
 
-The console's ring is `SB_BYTES` = 32 KiB over `SB_LINES` = 512 lines. The shell's user stack is
-`USER_STACK_PAGES` * 4 KiB = 256 KiB. So the entire history fits in a stack arena with room to
-spare - the whole thing, never a window onto it. `stack_fit_check.py` holds that claim rather than
-this paragraph: `cmd_scrollback` does not reach the top five deepest frames in the tree, and
-`cmd_edit` is larger.
+The console asks for the memory of its ring once, when it starts, and the shell for its copy once, at the first `scrollback` or PgUp
+(`gs::memory::Region`). Neither asks again or gives it back: the size is fixed, and read off `services/console/src/history.rs`. Refused, the console
+keeps no history and says so in the log, the screen works all the same, and the shell says that there is no memory to read it into.
 
-Allocating was considered and rejected for a reason worth keeping. `alloc_mem` exists, but a service
-cannot use it: it returns a raw address and `services/` is `#![deny(unsafe_code)]`, so it would need
-a new safe arena wrapper in the SDK's audited layer. More decisively, **allocating creates a failure
-mode that reserving does not have.** "Insufficient memory, minimum N KiB" is a branch that can only
-exist because we chose to allocate. The bound is known when the image is built, so the space is
-reserved when the image is built, and there is nothing to be short of. That is §26.6.1's point
-exactly: a fixed footprint you can read off the source, with no allocator to fail mid-operation.
+The copy comes in parts of up to 64 KiB, beside the console's reply (`gs::attach`), or of 2 KiB in the message when every place for one is taken. Each
+request has a second, and the first that is not answered ends the copy.
 
-A file was considered too, and is the right answer to a different question - a dump you can keep,
-search and pipe. It is not the right answer to "show me what just scrolled past", because it makes
-an everyday view depend on storage being present and healthy.
+A file is the right answer to a different question - a dump you can keep, search and pipe. It is not the right answer to "show me what just scrolled
+past", because it makes an everyday view depend on storage being present and healthy.
 
 ### What the status line promises
 
-It counts what is actually held. If the arena ever could not take everything the ring reports it
+It counts what is actually held. If not everything the console reports was read it
 says `truncated` rather than naming lines that are not there (§26.7) - the same discipline as
-`older lines aged out`. Both numbers come from the same 32 KiB, so it should never fire.
+`older lines aged out`.
 
 ## 4b. `save <path>` - the history as a real file
 
@@ -166,7 +162,7 @@ passed on an empty string and one that passed on the words "storage unavailable"
 something only the real output can say - here `read ... | count` reporting `N lines,`.
 
 Two kinds of marker are safe. An **escape sequence**, because the ring stores the rendered grid
-(`sb.push(&s.grid[0][..cols])`) and escapes are consumed by the terminal, never stored - the frame
+(`History::push`) and escapes are consumed by the terminal, never stored - the frame
 cases wait on `ESC[J`. Or a string introduced **after** the output under test, which is what the
 dump case does.
 
@@ -183,7 +179,7 @@ not evidence about a 4K console.**
 
 ## 7. Implementation
 
-`cmd_scrollback` in `services/shell/src/main.rs`, over `ServiceContext::console_history`, which is
+`cmd_scrollback` in `services/shell/src/main.rs`, over `gs::attach::request`, which is
 opcode `REQ_HISTORY` in `services/console/src/main.rs` and `Term::history_into` in
 `services/console/src/term.rs`. Frames go through the same `FrameBuf` and `LineBuf` that `paginate`
 and `help` use, so a repaint is a dozen console messages rather than two per row.

@@ -48,6 +48,7 @@
 use godspeed as gs;
 use godspeed::{ipc::Message, ServiceContext};
 
+mod history;
 mod reflow;
 mod render;
 mod term;
@@ -72,44 +73,19 @@ const REQ_DIMS: u8 = 1;
 // `REQ_HISTORY` replaced it by moving the WORK, not by widening the number. Deleted rather than
 // left dead so the shape cannot be reintroduced by a future caller finding it in the header.
 
-/// Request byte: READ the scrollback as data. `[REQ_HISTORY, from_lo, from_hi]`, where `from` is a
-/// line index with 0 = the oldest line still KEPT. The reply is
-/// `[n, total_lo, total_hi, aged]` followed by `n` records of `[len, bytes...]`.
-///
-/// **The difference from `REQ_SCROLL` is which side does the work, and it is the whole reason this
-/// exists.** `REQ_SCROLL` moves this terminal's view, which forces a full repaint before the reply
-/// can be computed - on a 4K panel that is the most expensive operation here, and the caller waits
-/// on it with a deadline from the same core (`backlog/fixed/37`). This hands the caller BYTES and lets it
-/// paint its own screen, so the cost on this side is a bounded memcpy out of the ring.
-///
-/// `aged` is a flag rather than a count because only its truth matters to a reader: the history is
-/// BOUNDED (32 KiB / 512 lines), and a view that begins in the middle of a session while presenting
-/// itself as the beginning is the same wrong answer as a truncated directory listing (§26.7).
+/// Request byte: read back what has been on the screen. `[REQ_HISTORY, from: u64]`, where `from` counts lines from the first one ever kept, so that a
+/// reader who asks in parts is not thrown out by lines that arrive in between. The reply is `[lines: u16, total: u16, on the screen: u16, gone: u64]`,
+/// and `lines` records of `[length: u16, text]`, from `from` or from the oldest line kept, whichever is later. The records are beside the reply when the caller has room
+/// there (`gs::attach`), else behind it in the message. This service copies, and the reader paints (`backlog/fixed/37`).
 const REQ_HISTORY: u8 = 3;
 
 /// Request byte: the size of the text. `[REQ_TEXT, 0 normal | 1 one larger | 2 the other of normal and largest | 3 one smaller | 4, N size N, from 1]`. The reply is `REQ_DIMS`'s, then
 /// which size it now is, from 1, and of how many. 0 of 0 where there is no screen.
 const REQ_TEXT: u8 = 4;
 
-/// Reply buffer for one `REQ_HISTORY`. Under the 4 KiB message ceiling (§8.5).
-///
-/// **A POWER OF TWO, AND THAT IS A HARD REQUIREMENT OF THE CALL PATH, not a round number.**
-/// `call_deadline_into` cannot spare a whole length field for the caller's buffer size, so it
-/// encodes it as a 4-bit power-of-two CLASS, rounded DOWN. A caller with a 3584-byte buffer
-/// therefore declares 2048, and the kernel refuses any reply larger than that.
-///
-/// This was 3584 for one image, chosen so a screenful arrived in one request. The Dell Wyse printed
-///     call: reply of 3568 bytes exceeds the caller's 2048-byte buffer - refused (not truncated)
-/// on every keypress and `scrollback` reported no history at all. The buffer was genuinely 3584; it
-/// was the DECLARATION that rounded down. Loud and conservative, exactly as that encoding intends -
-/// a refusal rather than a smashed frame (§26.7).
-///
-/// Two requests per screen is the cost, and it is small: both go out in the fetch phase with no
-/// console writes between them, which is what actually fixed the latency (`54_scrollback.md` §4a).
+/// The most of a history's records that is copied at a time, and the length of what stands before them.
 const HISTORY_MAX: usize = 2048;
-
-/// `[n, total_lo, total_hi, aged]`.
-const HISTORY_HDR: usize = 4;
+const HISTORY_HDR: usize = 14;
 
 // (A note detached from the progress counter it explained, kept as a plain comment so it attaches to
 // nothing - the `passes` count in `service_main` is today's form of it.) Present because the first
@@ -153,6 +129,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // materialises all of it twice during the move. See `Term::blank`.
     let mut term = Term::blank();
     term.attach(fb);
+    if !term.keep_history(&ctx) {
+        ctx.log("console: no memory for the scrollback - what leaves the top of the screen is not kept");
+    }
     let (rows, cols) = term.dims();
     ctx.log_fmt(format_args!("console: terminal {} cols x {} rows", cols, rows));
     ctx.log("console: serving the display");
@@ -459,15 +438,25 @@ fn serve_request(ctx: &ServiceContext, reply_cap: gs::cap::Cap, term: &mut Term,
             return;
         }
         Some(&REQ_HISTORY) => {
-            let from = u16::from_le_bytes([req.get(1).copied().unwrap_or(0),
-                                           req.get(2).copied().unwrap_or(0)]) as usize;
-            let mut out = [0u8; HISTORY_MAX];
-            let (n, used, total, aged) = term.history_into(from, &mut out[HISTORY_HDR..]);
-            out[0] = n as u8;
-            out[1] = total as u8;
-            out[2] = (total >> 8) as u8;
-            out[3] = u8::from(aged);
-            let msg = Message::from_bytes(&out[..HISTORY_HDR + used]);
+            let asked = req.get(1..9).and_then(|b| b.try_into().ok()).map_or(0, u64::from_le_bytes);
+            let (total, shown, gone) = term.history();
+            let from = asked.saturating_sub(gone) as usize;
+            let mut out = [0u8; HISTORY_HDR + HISTORY_MAX];
+            let room = gs::attach::room(ctx, reply_cap).unwrap_or(0);
+            let (mut n, mut used) = (0, 0);
+            loop {
+                let left = if room > 0 { (room - used).min(HISTORY_MAX) } else { HISTORY_MAX };
+                let (lines, bytes) = term.history_into(from + n, &mut out[HISTORY_HDR..HISTORY_HDR + left]);
+                if room > 0 && gs::attach::write(ctx, reply_cap, used, &out[HISTORY_HDR..HISTORY_HDR + bytes]).is_err() { break; }
+                n += lines;
+                used += bytes;
+                if room == 0 || lines == 0 { break; }
+            }
+            out[..2].copy_from_slice(&(n as u16).to_le_bytes());
+            out[2..4].copy_from_slice(&(total as u16).to_le_bytes());
+            out[4..6].copy_from_slice(&(shown as u16).to_le_bytes());
+            out[6..HISTORY_HDR].copy_from_slice(&gone.to_le_bytes());
+            let msg = Message::from_bytes(&out[..if room > 0 { HISTORY_HDR } else { HISTORY_HDR + used }]);
             if gs::ipc::reply(ctx, reply_cap, &msg).is_err() {
                 ctx.log("console: could not reply to a history request - the caller will see it as unavailable");
             }

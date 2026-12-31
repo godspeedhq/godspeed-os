@@ -129,8 +129,9 @@ stays in CLAUDE.md and is not a backlog item.
 - [254](254-an-installed-driver-has-nowhere-to-keep-a-setting.md) An installed driver has nowhere to keep a setting: OPEN
 - [255](255-settings-that-are-forgotten-at-a-restart.md) Settings that are forgotten at a restart: OPEN
 - [256](256-nothing-says-which-packages-are-official.md) Nothing says which packages are official: OPEN
-- [257](257-the-screen-shows-a-question-mark-for-an-arrow.md) The screen shows a question mark for an arrow: OPEN
+- [257](fixed/257-the-screen-shows-a-question-mark-for-an-arrow.md) The screen shows a question mark for an arrow: FIXED
 - [258](258-the-screen-shows-plain-ascii-and-one-style.md) The screen shows plain ASCII, and one style: OPEN
+- [259](fixed/259-the-scrollback-is-small.md) The scrollback is small: FIXED
 - [204](fixed/204-x201-a-package-that-needs-a-usb-driver-was-not-started-at-boot.md) X201: a package that needs a USB device's driver was not started at boot: FIXED
 - [206](fixed/206-a-small-register-window-began-at-its-page.md) a register window smaller than a page began at the start of the page
 - [207](fixed/207-x201-memory-sticks.md) X201: which memory is in the slots

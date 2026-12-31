@@ -77,7 +77,7 @@ words, not a guess made at the prompt:
 | storage is not available | `storage unavailable - do NOT run 'drives flash' (data may be intact; awaiting storage recovery)` |
 | no answer came back (a lost reply, or `fs` died holding it) | `move: OUTCOME UNKNOWN - ... it MAY HAVE SUCCEEDED. Not re-sent - ...` |
 
-Success prints `moved <src> → <dst>`.
+Success prints `moved <src> -> <dst>`.
 
 **This table used to say the first two were indistinguishable** - "the same line; `fs` distinguishes
 them in its log". That was true and it was the wrong place to leave it: the reason was already in

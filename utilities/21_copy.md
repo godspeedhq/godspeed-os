@@ -30,7 +30,7 @@ usage:
 
 `copy <src> <dst>` reads `src` and writes `dst` (`read` + `write` underneath), so cross-drive
 copy is just read-here, write-there - the no-shared-memory data path (§2.5,
-`docs/persistence.md` §6.1). Success prints `copied <src> → <dst> (N bytes)`. `src` is left
+`docs/persistence.md` §6.1). Success prints `copied <src> -> <dst> (N bytes)`. `src` is left
 untouched.
 
 `copy <src> <dst> recursive` duplicates a whole directory subtree. It is the safe default's
@@ -39,7 +39,7 @@ opt-in: a plain `copy` of a directory is refused with `copy: source is a directo
 `mkdir … parents`, `delete … recursive`). Refuses to copy a directory into its own subtree
 (`copy /a /a/inner recursive`) - that would never terminate - and refuses the root. The
 destination directory must not already exist. A file that fails to copy prints `copy: skipped
-(copy failed): <path>` and the walk continues; the closing line is `copied <src> → <dst> (N
+(copy failed): <path>` and the walk continues; the closing line is `copied <src> -> <dst> (N
 dirs, M files)`, where M counts only the files that copied.
 
 ## 4. Implementation

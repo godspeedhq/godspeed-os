@@ -62,27 +62,20 @@ pub(crate) fn cell_scale(s: &Fb) -> usize {
     (s.height / 600).clamp(1, 3)
 }
 
+/// The box lines, each with the cell byte that stands for it.
+const BOX: [(char, u8); 11] = [('─', 0xC4), ('│', 0xB3), ('┌', 0xDA), ('┐', 0xBF), ('└', 0xC0), ('┘', 0xD9), ('├', 0xC3), ('┤', 0xB4), ('┬', 0xC2), ('┴', 0xC1), ('┼', 0xC5)];
+
 /// Map a decoded Unicode codepoint to the internal **cell byte** the grid stores. ASCII passes through
 /// (rendered via Noto); the light box-drawing block (`U+2500..U+253C`) maps to the reserved high bytes
 /// (rendered procedurally); anything else becomes `?` - visible, never silently dropped (§3.12).
 pub(crate) fn cell_for_codepoint(cp: u32) -> u8 {
-    if cp < 0x80 {
-        return cp as u8;
-    }
-    match cp {
-        0x2500 => 0xC4, // ─
-        0x2502 => 0xB3, // │
-        0x250C => 0xDA, // ┌
-        0x2510 => 0xBF, // ┐
-        0x2514 => 0xC0, // └
-        0x2518 => 0xD9, // ┘
-        0x251C => 0xC3, // ├
-        0x2524 => 0xB4, // ┤
-        0x252C => 0xC2, // ┬
-        0x2534 => 0xC1, // ┴
-        0x253C => 0xC5, // ┼
-        _ => b'?',
-    }
+    if cp < 0x80 { return cp as u8; }
+    BOX.iter().find(|(c, _)| *c as u32 == cp).map_or(b'?', |&(_, cell)| cell)
+}
+
+/// The character that a cell byte stands for: the way back, for whoever reads the screen's text.
+pub(crate) fn char_of_cell(cell: u8) -> char {
+    BOX.iter().find(|(_, b)| *b == cell).map_or(if cell < 0x80 { cell as char } else { '?' }, |&(c, _)| c)
 }
 
 /// Which of the four arms a box-drawing cell byte has: `(up, down, left, right)`. The procedural

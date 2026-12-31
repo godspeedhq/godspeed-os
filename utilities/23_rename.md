@@ -34,7 +34,7 @@ usage:
 is cheap and reclamation-free. `<newname>` is one component: `fs` refuses a slash or a control
 byte (`rename: failed - bad new name`) - to move across directories, use `move`. Renaming to a
 name that already exists in the directory is a defined error (`rename: failed - name already
-exists`), not an overwrite. Success prints `renamed <path> → <newname>`; a request whose answer
+exists`), not an overwrite. Success prints `renamed <path> -> <newname>`; a request whose answer
 never came prints `rename: OUTCOME UNKNOWN - ...` and is not re-sent.
 
 ## 4. Implementation

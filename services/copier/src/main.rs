@@ -414,7 +414,7 @@ fn finish_copy(ctx: &ServiceContext, job: &mut Job) {
     let (src, slen, dst, dlen, total) = (job.src, job.slen, job.dst, job.dlen, job.total);
     job.out.write(b"copied ");
     job.out.write(&src[..slen]);
-    job.out.write(" \u{2192} ".as_bytes());
+    job.out.write(b" -> ");
     job.out.write(&dst[..dlen]);
     use core::fmt::Write as _;
     let _ = write!(job.out, " ({} bytes)\n", total);

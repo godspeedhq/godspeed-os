@@ -505,6 +505,8 @@ pub struct ShellCtx {
     audio_tag: core::cell::Cell<u8>,
     /// The driver that last said how bright the screen is (`brightness_notice`).
     bright_from: core::cell::RefCell<Option<String8L>>,
+    /// What has been on the screen, as last read back (`scrollback`, PgUp).
+    screen_text: core::cell::RefCell<Option<ScreenText>>,
     /// The job table: what `background` started, what `jobs` lists, what `foreground` attaches to.
     /// Owned here for the reason `pipe_stack_hwm` and `last_write_err` are - a module-level `static`
     /// is the anonymous singleton invariant 9 forbids.
@@ -755,6 +757,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         wifi_card: core::cell::Cell::new(None),
         audio_tag: core::cell::Cell::new(0),
         bright_from: core::cell::RefCell::new(None),
+        screen_text: core::cell::RefCell::new(None),
         jobs: core::cell::RefCell::new(JobTable::new()),
         typeahead: core::cell::RefCell::new(TypeAhead::new()),
         file_coming: core::cell::Cell::new(false),
@@ -1297,7 +1300,7 @@ fn handle_csi(ctx: &ShellCtx, line: &mut Line, hist: &mut History, nav: &mut usi
             // PageUp OPENS `scrollback`, one page back - the key does what it was pressed for.
             // PageDown from a live prompt stays inert: you are already at the bottom, and opening a
             // viewer already scrolled to the end is a no-op dressed as an action.
-            5     => { let _ = scrollback_view(ctx, 0, true); line.reprint(ctx); }
+            5     => { let _ = scrollback_view(ctx, 0, Some(line.rows_above(ctx))); line.reprint(ctx); }
             // 2 = Insert, 6 = PageDown, 11.. = F-keys: no shell action, ignored.
             2 | 6 | 11..=24 => { let _ = have_param; }
             n => ctx.log_fmt(format_args!("shell: key sequence ESC[{}~ not recognised", n)),
@@ -2539,6 +2542,11 @@ impl Line {
     /// `set` cannot do this: it starts with an absolute `CHA` to the column after the prompt, which
     /// assumes the prompt is still on the screen. It is not - `scrollback` clears on the way out,
     /// the same as `help` and `edit` - so the prompt has to be printed, not jumped to.
+    /// How many rows the prompt and the text before the cursor fill above the cursor's own.
+    fn rows_above(&self, ctx: &ShellCtx) -> usize {
+        let cols = (ctx.console_dims().1 as usize).max(1);
+        (self.prompt.len() + core::str::from_utf8(&self.buf[..self.cur]).map_or(self.cur, |s| s.chars().count())) / cols
+    }
     fn reprint(&self, ctx: &ShellCtx) {
         term::print(ctx, self.prompt);
         if self.len > 0 {
@@ -3194,7 +3202,7 @@ fn resolve_one_import(ctx: &ShellCtx, stmt: &[u8], is_from: bool, script: &mut [
     let mut alen = [0u8; IMPORT_MAX];
     let mut nreq = 0usize;
     if is_from {
-        if nt < 4 || toks[2] != "import" { term::println(ctx, "import: expected 'from <path> import <name> …'"); return; }
+        if nt < 4 || toks[2] != "import" { term::println(ctx, "import: expected 'from <path> import <name> ...'"); return; }
         let mut i = 3;
         while i < nt && nreq < IMPORT_MAX {
             let name = toks[i]; i += 1;
@@ -5415,7 +5423,7 @@ fn run_lines_in(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut 
             while ve < b.len() && !b[ve].is_ascii_whitespace() { ve += 1; }
             let in_pos = skip_ws(b, ve);
             if ve <= vs || !matches_kw(b, in_pos, b"in") {
-                term::println(ctx, "gsh: for: expected 'for <var> in <list> { … }'");
+                term::println(ctx, "gsh: for: expected 'for <var> in <list> { ... }'");
                 failed += 1;
                 pos = find_open_brace(b, pos + 3).and_then(|o| find_matching_brace(b, o)).map(|e| e + 1).unwrap_or(b.len());
                 continue;
@@ -6215,12 +6223,12 @@ fn cmd_assert(ctx: &ShellCtx, cwd: &mut Cwd, rest: &str, depth: u8) -> Result<()
         }
         "contains" | "lacks" | "empty" => {
             term::println_fmt(ctx, format_args!(
-                "assert: '{}' checks a pipe - use: <producer> | assert {} …", verb, verb));
+                "assert: '{}' checks a pipe - use: <producer> | assert {} ...", verb, verb));
             Err(ShellError::Unknown)
         }
         _ => {
             term::println(ctx, 
-                "usage: assert ok|fails <command>   or   <producer> | assert contains|lacks|empty …");
+                "usage: assert ok|fails <command>   or   <producer> | assert contains|lacks|empty ...");
             Err(ShellError::Unknown)
         }
     }
@@ -6464,7 +6472,7 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
         "run" => help_block(ctx, "run", "run a script of commands from a file", &[
             ("run <path>", "execute each line/command as if typed; reports ran N, failed M", "run /suite.gsh"),
             ("run <path> save <out>", "also write the run report to a file (the utility owns the file)", "run /suite.gsh save /report.txt"),
-            ("# … (in the file)", "lines starting with # are comments; ';' separates commands", "run /test.gsh"),
+            ("# ... (in the file)", "lines starting with # are comments; ';' separates commands", "run /test.gsh"),
         ], true),
         "fmt" => help_block(ctx, "fmt", "format a .gsh script to the GodspeedOS standard (in place)", &[
             ("fmt <path>", "format the script IN PLACE - one canonical layout, no options", "fmt /script.gsh"),
@@ -6521,7 +6529,7 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
             ("assert fails <command>", "the command must fail (negative test)", "assert fails read /nope"),
             ("assert fails-with <V> <command>", "must fail with the named Err variant", "assert fails-with FileNotFound read /nope"),
             ("<producer> | assert contains <text>", "piped output must contain <text>", "roster | where role=core | assert contains Matthew"),
-            ("… | assert lacks <text> / empty", "must NOT contain / must be empty", "dir / | assert lacks secret"),
+            ("... | assert lacks <text> / empty", "must NOT contain / must be empty", "dir / | assert lacks secret"),
         ], true),
         "echo" => help_block(ctx, "echo", "print text", &[
             ("echo <text>", "print text verbatim", "echo hello world"),
@@ -6809,7 +6817,7 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
             ("dir <path>", "list the directory at <path>", "dir /docs"),
             ("dir bytes", "sizes as an exact byte count, not KiB/MiB/GiB", "dir bytes /docs"),
             ("dir [path] | <verb>", "piped: emits records name/type/size", "dir | where size>0"),
-            ("dir | select … / sort …", "project / order the listing", "dir | sort reverse size"),
+            ("dir | select ... / sort ...", "project / order the listing", "dir | sort reverse size"),
         ], true),
         "home" => help_block(ctx, "home", "go to your home folder", &[
             ("home", "go to /users/default, where a session starts", "home"),
@@ -6890,7 +6898,7 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
             ("find <name>", "matches names containing <name>", "find report"),
             ("find <glob>", "glob match: * = any run, ? = one char", "find *.txt"),
             ("find <pattern> <path>", "search only under <path>", "find *.txt /docs"),
-            ("find … | <verb>", "piped: records name/type/path", "find *.txt | where type=file"),
+            ("find ... | <verb>", "piped: records name/type/path", "find *.txt | where type=file"),
         ], true),
         "tree" => help_block(ctx, "tree", "print the directory hierarchy", &[
             ("tree", "tree of the current directory", "tree"),
@@ -6900,7 +6908,7 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
             ("<producer> | match <pattern>", "keep piped lines matching <pattern>", "read /log | match error"),
             ("match <pattern> <path>", "keep lines of <path> that match", "match error /log"),
             ("match except <pattern> [path]", "keep the lines that do NOT match", "read /log | match except debug"),
-            ("match \"<two words>\" …", "quote a multi-word pattern", "match \"out of memory\" /log"),
+            ("match \"<two words>\" ...", "quote a multi-word pattern", "match \"out of memory\" /log"),
         ], true),
         "count" => help_block(ctx, "count", "count lines/words/bytes (byte stream) or ROWS (record stream)", &[
             ("<producer> | count", "count piped bytes, or rows of a record stream", "status | count"),
@@ -6921,8 +6929,8 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
         ], true),
         "where" => help_block(ctx, "where", "keep records whose field matches (record-pipe stage)", &[
             ("<records> | where <col><op><val>", "ops: = != > < >= <=, and the word `contains`", "status | where mem>0"),
-            ("… | where state=BlockRecv", "textual when either side is non-numeric", "status | where state=BlockRecv"),
-            ("… | where <col> contains <text>", "substring match - a WORD, because a symbol for it was unreadable", "caps events | where rights contains send"),
+            ("... | where state=BlockRecv", "textual when either side is non-numeric", "status | where state=BlockRecv"),
+            ("... | where <col> contains <text>", "substring match - a WORD, because a symbol for it was unreadable", "caps events | where rights contains send"),
         ], true),
         "paginate" => help_block(ctx, "paginate", "read long output a screenful at a time (pipe stage)", &[
             ("<producer> | paginate", "page any long output - text or records", "read /long.txt | paginate"),
@@ -6931,12 +6939,12 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
             ("", "in a script or a capture it just prints - there is nobody to press a key", "run /s.gsh"),
         ], true),
         "select" => help_block(ctx, "select", "keep only some columns, in order (record-pipe stage)", &[
-            ("<records> | select <col> [col…]", "project the named columns", "status | select name core state"),
+            ("<records> | select <col> [col...]", "project the named columns", "status | select name core state"),
         ], true),
         "fields" => help_block(ctx, "fields", "make records of text, from a drawing of its line (pipe stage)", &[
             ("<text> | fields \"<drawing>\"", "draw one line, with a name where each value is", "read /log.txt | fields \"name: text\""),
             ("  <name> = lower case", "letters, digits and _; the rest must be there as drawn", "read /log.txt | fields \"[date time] name: text\""),
-            ("… | where, select, sort, count", "then it is a table like any other", "read /log.txt | fields \"name: text\" | where name=ehci | select text"),
+            ("... | where, select, sort, count", "then it is a table like any other", "read /log.txt | fields \"name: text\" | where name=ehci | select text"),
         ], true),
         "replace" => help_block(ctx, "replace", "put one text in place of another (pipe stage)", &[
             ("<text> | replace \"<old>\" \"<new>\"", "every place, exactly as written; no file is changed", "read /log.txt | replace \"ehci\" \"usb\""),
@@ -6950,11 +6958,11 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
         ], true),
         "from" => help_block(ctx, "from", "parse text into records (record-pipe stage)", &[
             ("<text> | from json", "parse a flat JSON array of objects", "read /svc.json | from json"),
-            ("read x.json | from json | …", "bridge text → records, then filter", "read /svc.json | from json | where core=1"),
+            ("read x.json | from json | ...", "bridge text -> records, then filter", "read /svc.json | from json | where core=1"),
         ], true),
         c @ ("sum" | "min" | "max" | "avg") => help_block(ctx, c, "reduce a numeric column of a record stream (record-pipe stage)", &[
             ("<records> | sum <col>", "total / min / max / mean of a numeric column", "status | sum mem"),
-            ("… | avg <col>", "a non-numeric or missing column is loud, never a silent 0", "status | avg queue"),
+            ("... | avg <col>", "a non-numeric or missing column is loud, never a silent 0", "status | avg queue"),
         ], true),
         _ => return false,
     }
@@ -7462,7 +7470,7 @@ fn sub_help(ctx: &ShellCtx, util: &str, sub: &str) -> bool {
             ("match except <pattern> [path]", "drop matching lines, keep the rest", "read /log | match except debug"),
         ], false),
         ("sort", "reverse") => help_block(ctx, "sort reverse", "order the lines descending", &[
-            ("sort reverse [path]", "sort Z→A / high→low", "read /names.txt | sort reverse"),
+            ("sort reverse [path]", "sort Z->A / high->low", "read /names.txt | sort reverse"),
         ], false),
         ("drives", "flash") => help_block(ctx, "drives flash", "format a drive as GSFS (ERASES it; asks y/N)", &[
             ("drives flash", "format the only drive, no label", "drives flash"),
@@ -7575,7 +7583,7 @@ static HELP: &[HelpRow] = &[
     Row("selfcheck [part] [save <out>]", "run the built-in self-check suite, or one named part of it"),
     Row("fcap", "file-as-capability self-check (diagnostic; fcap help)"),
     Row("fmt <script>", "format a .gsh script to the standard layout, in place (fmt check: report only)"),
-    Row("assert ok|fails <cmd>", "verify success/failure (also: … | assert contains X)"),
+    Row("assert ok|fails <cmd>", "verify success/failure (also: ... | assert contains X)"),
     Gap,
     Sec("System"),
     Row("about [sbom [name]]", "identity: version + arch, cores, credits; `sbom` lists what the image is made of"),
@@ -7623,7 +7631,7 @@ static HELP: &[HelpRow] = &[
     Row("pwd", "print the folder you are in"),
     Row("home", "go to your home folder (/users/default)"),
     Row("read <path>", "print a file"),
-    Row("write [append|prepend] <path>", "create/overwrite/append/prepend (also: <prod> | write …)"),
+    Row("write [append|prepend] <path>", "create/overwrite/append/prepend (also: <prod> | write ...)"),
     Row("edit <path>", "full-screen text editor (^S save, ^Q quit)"),
     Row("mkdir <path>[,path,...] [parents]", "create a directory or a comma-list"),
     Row("copy <src> <dst> [recursive]", "copy a file or subtree"),
@@ -7654,7 +7662,7 @@ static HELP: &[HelpRow] = &[
     Row("churn verify / tear / reset", "after a cut: torn? | make one torn, to prove it can tell | clean up"),
     Gap,
     Sec("Pipes"),
-    Row("<producer> | [filter |…] <sink>", "compose stages (Appendix D)"),
+    Row("<producer> | [filter |...] <sink>", "compose stages (Appendix D)"),
     Row("  e.g. read /f | upper", "filter a file through a service"),
     Row("  e.g. tree / | write /out", "capture output to a file"),
     Row("  e.g. greet | upper | write /g", "producer | filter | sink"),
@@ -8100,45 +8108,102 @@ fn help_csi(ctx: &ShellCtx) -> Option<HelpKey> {
     }
 }
 
-/// One `console_history` reply. Matches `HISTORY_MAX` in `services/console`.
-///
-/// **MUST BE A POWER OF TWO.** `call_deadline_into` encodes this buffer's size as a 4-bit
-/// power-of-two class rounded DOWN, so 3584 declares 2048 and the kernel refuses every reply above
-/// that - which is what a Dell Wyse did on every keypress, with `scrollback` reporting no history
-/// while the buffer was in fact large enough. The assert below is the compile-time form of the
-/// warning the SDK already carries, because a comment did not stop it happening.
-const SB_FETCH: usize = 2048;
-const _: () = assert!(SB_FETCH.is_power_of_two(),
-                      "SB_FETCH must be a power of two - call_deadline_into rounds the declared \
-                       capacity DOWN to one, so anything else silently shrinks the reply limit");
+/// The room for what is read back, and for where each line of it starts: all that `services/console/src/history.rs` keeps and a screen besides, with one
+/// more part of [`gs::attach::MAX`] bytes, which is unpacked where it lands.
+const HIST_TEXT: usize = (1 << 20) + 2 * gs::attach::MAX;
+const HIST_LINES: usize = 8192 + 128;
 
-/// The WHOLE scrollback, held for the life of one viewing.
-///
-/// **FETCHED ONCE WHEN THE VIEW OPENS, SO A KEYPRESS COSTS NO IPC AT ALL.** That is the property
-/// this arena exists to buy, and it is what finally ends `backlog/fixed/37` rather than mitigating it.
-///
-/// The console is both the service this reads FROM and the service it draws TO - one service, one
-/// 16-deep queue - so any request made mid-frame can queue behind painting this very utility just
-/// asked for. That coupling produced three separate failures on a Dell Wyse: a per-keypress view
-/// request waiting on a 4K repaint, then a per-frame fetch waiting on the frame before it, then a
-/// reply larger than a declared buffer class. Every one of them needed a request in the hot path.
-/// With the history already in hand there is no request in the hot path to go wrong.
-///
-/// **SIZED FROM THE RING, NOT GUESSED.** `term::SB_BYTES` is 32 KiB and `term::SB_LINES` is 512, so
-/// this holds all of it - the whole history, never a window onto it. The user stack is 256 KiB
-/// (`USER_STACK_PAGES`), and this frame is entered from the prompt, so ~34 KiB sits comfortably
-/// inside it; `stack_fit_check.py` is what actually holds that claim.
-///
-/// It is a bounded arena in the §26.6.1 sense and not a heap: the maximum is a constant, readable
-/// here. Allocating instead would have meant a new safe wrapper in the SDK (a service cannot
-/// dereference `alloc_mem`'s address - `services/` is `#![deny(unsafe_code)]`) and, worse, a failure
-/// mode: "insufficient memory" is a branch that can only exist if we chose to allocate. The bound is
-/// known when the image is built, so the space is reserved when the image is built, and there is
-/// nothing to be short of.
-const SB_FRAME: usize = 32 * 1024;
+/// What has been on the screen, read back whole when a view opens, so that a key costs no request: the service that is read is the one that draws, and a
+/// request between two frames waits behind the painting (`backlog/fixed/37`). The memory is asked for once, at the first use, and kept.
+struct ScreenText {
+    text: gs::memory::Region,
+    /// Where each line starts, and where the last one ends.
+    starts: gs::memory::Region,
+    lines: usize,
+    /// How many of the lines, the last ones, are still on the screen.
+    shown: usize,
+    /// Older lines are gone.
+    aged: bool,
+    /// Not all of it was read.
+    short: bool,
+}
 
-/// Lines one viewing can hold. `term::SB_LINES` in the console.
-const SB_ROWS: usize = 512;
+impl ScreenText {
+    fn alloc(ctx: &ShellCtx) -> Option<ScreenText> {
+        let starts = gs::memory::Region::alloc(ctx, (HIST_LINES + 1) * 4).ok()?;
+        Some(ScreenText { text: gs::memory::Region::alloc(ctx, HIST_TEXT).ok()?, starts, lines: 0, shown: 0, aged: false, short: false })
+    }
+
+    fn line(&mut self, i: usize) -> &str {
+        let s = self.starts.words_mut();
+        let (a, b) = (s[i] as usize, s[i + 1] as usize);
+        core::str::from_utf8(&self.text.bytes()[a..b]).unwrap_or("")
+    }
+
+    /// Read it all again. False when the console did not answer.
+    fn load(&mut self, ctx: &ShellCtx) -> bool {
+        const HDR: usize = 14;
+        (self.lines, self.shown) = (0, 0);
+        self.starts.words_mut()[0] = 0;
+        let (mut from, mut used) = (0u64, 0usize);
+        loop {
+            let mut req = [3u8; 9];
+            req[1..].copy_from_slice(&from.to_le_bytes());
+            let text = self.text.bytes_mut();
+            if used + gs::attach::MAX > text.len() { self.short = true; return true; }
+            let mut buf = [0u8; 64];
+            // One second at most for each part, and the first that is not answered ends it.
+            let got = match gs::attach::request(ctx, "console", &req, &mut buf, &[], &mut text[used..used + gs::attach::MAX], 1) {
+                Ok((k, got)) if k >= HDR => got,
+                // Every place for an attachment is taken: smaller parts, in the message.
+                Err(gs::Error::Busy) => {
+                    let Some(m) = ask_watched(ctx, "console", &Message::from_bytes(&req), 1) else { self.short = true; return self.lines > 0 };
+                    let p = m.payload_bytes();
+                    if p.len() < HDR { self.short = true; return self.lines > 0; }
+                    buf[..HDR].copy_from_slice(&p[..HDR]);
+                    text[used..used + p.len() - HDR].copy_from_slice(&p[HDR..]);
+                    p.len() - HDR
+                }
+                _ => { self.short = true; return self.lines > 0; }
+            };
+            let word = |i: usize| u16::from_le_bytes([buf[i], buf[i + 1]]) as usize;
+            let (n, total, gone) = (word(0), word(2), u64::from_le_bytes(buf[6..HDR].try_into().unwrap_or([0; 8])));
+            self.shown = word(4);
+            self.aged = gone > 0;
+            // Each line down onto the end of the last one, over the length that stood between them.
+            let starts = self.starts.words_mut();
+            let (mut at, end) = (used, used + got);
+            for _ in 0..n {
+                if at + 2 > end || self.lines == HIST_LINES { break; }
+                let len = u16::from_le_bytes([text[at], text[at + 1]]) as usize;
+                if at + 2 + len > end { break; }
+                text.copy_within(at + 2..at + 2 + len, used);
+                at += 2 + len;
+                used += len;
+                self.lines += 1;
+                starts[self.lines] = used as u32;
+            }
+            from = from.max(gone) + n as u64;
+            self.short = from < gone + total as u64;
+            if n == 0 || !self.short || self.lines == HIST_LINES { return true; }
+        }
+    }
+}
+
+/// Read back what has been on the screen and hand it to `f`. None, having said why, when it cannot be had.
+fn with_screen_text<R>(ctx: &ShellCtx, f: impl FnOnce(&mut ScreenText) -> R) -> Option<R> {
+    let mut held = ctx.screen_text.borrow_mut();
+    if held.is_none() { *held = ScreenText::alloc(ctx); }
+    let Some(t) = held.as_mut() else {
+        term::println(ctx, "scrollback: there is no memory to read it into");
+        return None;
+    };
+    if !t.load(ctx) {
+        term::println(ctx, "scrollback: the console did not answer - no history to show");
+        return None;
+    }
+    Some(f(t))
+}
 
 /// `scrollback save <path>` - the whole history, unclipped, as a file.
 ///
@@ -8149,37 +8214,16 @@ fn scrollback_save(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellErro
     let mut pbuf = [0u8; PATH_MAX];
     let path = match resolve_or_err(ctx, cwd, arg, &mut pbuf) { Some(p) => p, None => return Err(ShellError::Unknown) };
 
-    let mut buf = [0u8; SB_FETCH];
-    let mut store = [0u8; SB_FRAME];
-    let mut lens = [0u16; SB_ROWS];
-    let (mut have, mut used, mut i) = (0usize, 0usize, 0usize);
-    let total = match ctx.console_history(0, &mut buf) { Some((_, t, _, _)) => t as usize, None => {
-        term::println(ctx, "scrollback: the console did not answer - nothing saved");
-        return Err(ShellError::Unknown);
-    }};
-    while have < SB_ROWS && i < total {
-        let (n, _, _, k) = match ctx.console_history(i as u16, &mut buf) { Some(v) => v, None => break };
-        if n == 0 { break; }
-        let mut off = SB_HDR;
-        let mut full_arena = false;
-        for _ in 0..n {
-            if have >= SB_ROWS || off >= k { break; }
-            let ln = (buf[off] as usize).min(k - off - 1);
-            off += 1;
-            if used + ln > SB_FRAME { full_arena = true; break; }
-            store[used..used + ln].copy_from_slice(&buf[off..off + ln]);
-            used += ln;
-            lens[have] = ln as u16;
-            have += 1;
-            off += ln;
-            i += 1;
-        }
-        if full_arena { break; }
-    }
+    with_screen_text(ctx, |t| scrollback_write(ctx, path, t)).unwrap_or(Err(ShellError::Unknown))
+}
+
+fn scrollback_write(ctx: &ShellCtx, path: &[u8], t: &mut ScreenText) -> Result<(), ShellError> {
+    let have = t.lines;
     if have == 0 {
-        term::println(ctx, "scrollback: nothing has scrolled off the screen yet - nothing saved");
+        term::println(ctx, "scrollback: nothing has been on the screen yet - nothing saved");
         return Ok(());
     }
+    let used = t.starts.words_mut()[have] as usize;
 
     // One newline per line, which the arena does not store.
     let bytes = (used + have) as u64;
@@ -8203,11 +8247,11 @@ fn scrollback_save(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellErro
         return Err(ShellError::Unknown);
     };
     let mut chunk = [0u8; IO_CHUNK];
-    let (mut at, mut c, mut off) = (0usize, 0usize, 0u64);
+    let (mut c, mut off) = (0usize, 0u64);
     for r in 0..have {
-        let n = lens[r] as usize;
-        for b in 0..=n {
-            let byte = if b == n { b'\n' } else { store[at + b] };
+        let text = t.line(r).as_bytes();
+        for b in 0..=text.len() {
+            let byte = text.get(b).copied().unwrap_or(b'\n');
             chunk[c] = byte;
             c += 1;
             if c == IO_CHUNK {
@@ -8222,7 +8266,6 @@ fn scrollback_save(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellErro
                 c = 0;
             }
         }
-        at += n;
     }
     if (c > 0 && !fs_write_at(ctx, path, off, &chunk[..c])) || fs_write_done(ctx, mark).is_err() {
         let why = ctx.last_write_err.borrow();
@@ -8255,7 +8298,7 @@ fn cmd_scrollback(ctx: &ShellCtx, cwd: &Cwd, depth: u8, arg: &str) -> Result<(),
             "scrollback: unknown argument `{}` (try `scrollback help`)", arg));
         return Err(ShellError::Unknown);
     }
-    scrollback_view(ctx, depth, false)
+    scrollback_view(ctx, depth, None)
 }
 
 /// `scrollback` - read back what has already scrolled off the screen.
@@ -8275,45 +8318,25 @@ fn cmd_scrollback(ctx: &ShellCtx, cwd: &Cwd, depth: u8, arg: &str) -> Result<(),
 /// derived view of where the operator is looking, which is the thing §26.4 is about, and it was
 /// exactly the state that could disagree with the shell's idea of it.
 ///
-/// THE HISTORY IS BOUNDED - 32 KiB or 512 lines, whichever runs out first. When anything has aged
-/// out the status line says so, because a view that starts mid-session while presenting itself as
-/// the beginning is the same wrong answer as a truncated directory listing (§26.7).
+/// The history is bounded. When anything is gone the status line says so: a view that starts in the middle must not look like the beginning.
 ///
 /// The full-screen view. Takes no `cwd` because it touches no files - which is also why PgUp can
-/// reach it from the line editor, where no working directory is in scope.
-fn scrollback_view(ctx: &ShellCtx, depth: u8, page_back: bool) -> Result<(), ShellError> {
-    let mut buf = [0u8; SB_FETCH];
-    let (_, total0, aged0, _) = match ctx.console_history(0, &mut buf) {
-        Some(v) => v,
-        None => {
-            term::println(ctx, "scrollback: the console did not answer - no history to show");
-            return Err(ShellError::Unknown);
-        }
-    };
-    let mut total = total0 as usize;
-    let mut aged = aged0;
-    if total == 0 {
-        term::println(ctx, "scrollback: nothing has scrolled off the screen yet");
-        return Ok(());
-    }
+/// reach it from the line editor, where no working directory is in scope. `at_prompt` is PgUp's: how many rows the line being typed fills above the cursor.
+fn scrollback_view(ctx: &ShellCtx, depth: u8, at_prompt: Option<usize>) -> Result<(), ShellError> {
+    with_screen_text(ctx, |t| scrollback_show(ctx, depth, at_prompt, t)).unwrap_or(Err(ShellError::Unknown))
+}
 
+fn scrollback_show(ctx: &ShellCtx, depth: u8, at_prompt: Option<usize>, t: &mut ScreenText) -> Result<(), ShellError> {
+    let (total, kept) = (t.lines, t.lines.saturating_sub(t.shown));
     // NOBODY IS THERE TO PRESS A KEY. Same guard `help`, `docs` and `paginate` carry: a full-screen
     // view waiting on a keystroke inside a script does not degrade, it hangs the run.
     if depth > 0 {
-        let mut i = 0usize;
-        while i < total {
-            let (n, _, _, k) = match ctx.console_history(i as u16, &mut buf) { Some(v) => v, None => break };
-            if n == 0 { break; }
-            let mut off = SB_HDR;
-            for _ in 0..n {
-                if off >= k { break; }
-                let ln = (buf[off] as usize).min(k - off - 1);
-                off += 1;
-                term::println(ctx, core::str::from_utf8(&buf[off..off + ln]).unwrap_or(""));
-                off += ln;
-                i += 1;
-            }
-        }
+        for i in 0..kept { term::println(ctx, t.line(i)); }
+        return Ok(());
+    }
+    if kept == 0 {
+        // The key says nothing: a line about it would be typed into.
+        if at_prompt.is_none() { term::println(ctx, "scrollback: nothing has scrolled off the screen yet"); } else { term::print(ctx, "\r\x1b[K"); }
         return Ok(());
     }
 
@@ -8322,81 +8345,38 @@ fn scrollback_view(ctx: &ShellCtx, depth: u8, page_back: bool) -> Result<(), She
     let cols = if cols == 0 { 80 } else { cols as usize };
     let body = rows.saturating_sub(2).max(1);
     let clip = cols.saturating_sub(1);
-    let mut store = [0u8; SB_FRAME];
-    let mut lens = [0u16; SB_ROWS];
-    let mut cut = [false; SB_ROWS];
-
-    // ---- THE ONLY FETCH. Everything after this is local: paint, read a key, paint.
-    let mut have = 0usize;
-    let mut used = 0usize;
-    let mut i = 0usize;
-    while have < SB_ROWS && i < total {
-        let (n, _, _, k) = match ctx.console_history(i as u16, &mut buf) { Some(v) => v, None => break };
-        if n == 0 { break; }
-        let mut off = SB_HDR;
-        let mut full_arena = false;
-        for _ in 0..n {
-            if have >= SB_ROWS || off >= k { break; }
-            let full = (buf[off] as usize).min(k - off - 1);
-            off += 1;
-            // Clipped, never wrapped: a wrapped line pushes every row below it down and makes the
-            // count in the status line a lie about what is on the screen.
-            let take = full.min(clip);
-            if used + take > SB_FRAME { full_arena = true; break; }
-            store[used..used + take].copy_from_slice(&buf[off..off + take]);
-            used += take;
-            lens[have] = take as u16;
-            cut[have] = full > take;
-            have += 1;
-            off += full;
-            i += 1;
-        }
-        if full_arena { break; }
-    }
-    // WHAT WE HOLD IS WHAT WE COUNT. `total` is what the ring has; `have` is what was read back. They
-    // are equal in every ordinary case, and when they are not the status line must not claim lines
-    // that are not there (§26.7) - the same reason it already reports `older lines aged out`.
-    let short = have < total;
-    let total = have;
-    if total == 0 {
-        term::print(ctx, "\x1b[?25h");
-        term::println(ctx, "scrollback: the console did not answer - no history to show");
-        return Err(ShellError::Unknown);
-    }
-
+    let max_top = total.saturating_sub(body);
     // OPENED ONE PAGE BACK WHEN PgUp BROUGHT US HERE, at the newest line when the command was typed.
     // The key already meant "go back a page", and making the operator press it twice to see one page
     // is the interface forgetting what it was just told.
-    let mut top = if page_back { total.saturating_sub(body * 2) } else { total.saturating_sub(body) };
+    let mut top = if at_prompt.is_some() { total.saturating_sub(body * 2) } else { max_top };
 
     term::print(ctx, "\x1b[?25l");
     loop {
-        let max_top = total.saturating_sub(body);
-        if top > max_top { top = max_top; }
+        top = top.min(max_top);
         term::print(ctx, "\x1b[H");
         term::print_fmt(ctx, format_args!(
             "scrollback {} - what has scrolled off the screen\x1b[K\n", UTIL_VERSION));
 
         // PAINT ONLY. No request is made anywhere in this loop, which is the whole point.
         let mut frame = FrameBuf::new();
-        let mut at = 0usize;
-        for r in 0..top { at += lens[r] as usize; }
-        let shown = (top + body).min(total) - top;
-        for r in top..top + shown {
-            let n = lens[r] as usize;
-            let mut lb = LineBuf::new();
-            RecordSink::put(&mut lb, &store[at..at + n]);
-            if cut[r] { RecordSink::put(&mut lb, b">"); }
-            lb.flush_into(ctx, &mut frame);
-            at += n;
+        let end = (top + body).min(total);
+        for r in top..end {
+            let text = t.line(r);
+            // Clipped, never wrapped: a wrapped line pushes every row below it down and makes the
+            // count in the status line a lie about what is on the screen.
+            let fits = text.char_indices().nth(clip).map_or(text.len(), |(i, _)| i);
+            frame.put(ctx, &text.as_bytes()[..fits]);
+            if fits < text.len() { frame.put(ctx, b">"); }
+            frame.put(ctx, b"\x1b[K\n");
         }
-        for _ in shown..body { frame.put(ctx, b"\x1b[K\n"); }
+        for _ in end - top..body { frame.put(ctx, b"\x1b[K\n"); }
         frame.flush(ctx);
 
         term::print_fmt(ctx, format_args!(
             "[ {}-{} of {}{} ]  [up/down] line  [PgUp/PgDn] page  [Home/End] ends  [q] quit",
-            top + 1, (top + body).min(total), total,
-            if short { ", truncated" } else if aged { ", older lines aged out" } else { "" }));
+            top + 1, end, total,
+            if t.short { ", truncated" } else if t.aged { ", older lines aged out" } else { "" }));
         term::print(ctx, "\x1b[J");
 
         let c = ctx.console_read();
@@ -8409,9 +8389,11 @@ fn scrollback_view(ctx: &ShellCtx, depth: u8, page_back: bool) -> Result<(), She
                     Some(HelpKey::Up) => top = top.saturating_sub(1),
                     Some(HelpKey::Down) => top += 1,
                     Some(HelpKey::PageUp) => top = top.saturating_sub(body),
+                    // The way back out of what PgUp opened: past the last page is the prompt.
+                    Some(HelpKey::PageDown) if at_prompt.is_some() && top == max_top => break,
                     Some(HelpKey::PageDown) => top += body,
                     Some(HelpKey::Top) => top = 0,
-                    Some(HelpKey::End) => top = total.saturating_sub(body),
+                    Some(HelpKey::End) => top = max_top,
                     None => {}
                 },
                 Some(_) => {}
@@ -8419,12 +8401,19 @@ fn scrollback_view(ctx: &ShellCtx, depth: u8, page_back: bool) -> Result<(), She
             _ => {}
         }
     }
+    // The screen as it was: its own rows, but for the line being typed, which its owner prints again.
     term::print(ctx, "\x1b[?25h\x1b[2J\x1b[H");
+    let last = total - at_prompt.unwrap_or(0).min(total - kept);
+    // Not another machine's screen, which this text is not of; and not where the last lines were not read.
+    let first = if ctx.remote.is_some() || t.short { last } else { kept };
+    for r in first..last {
+        // By row and not by line: a full one has gone on to the next by itself.
+        term::print_fmt(ctx, format_args!("\x1b[{};1H", r - first + 1));
+        term::print(ctx, t.line(r));
+    }
+    term::print_fmt(ctx, format_args!("\x1b[{};1H", last - first + 1));
     Ok(())
 }
-
-/// The 4-byte `[n, total_lo, total_hi, aged]` header on a `console_history` reply.
-const SB_HDR: usize = 4;
 
 /// `help` - a browsable document (see `help_browser`), or a plain dump when nobody is watching.
 fn cmd_help(ctx: &ShellCtx, depth: u8, arg: &str) -> Result<(), ShellError> {
@@ -16774,7 +16763,7 @@ fn cmd_gpio(ctx: &ShellCtx, verb: &str, pin_s: &str) -> Result<(), ShellError> {
 #[inline(never)]
 fn build_observe_table(ctx: &ShellCtx, arg: &str) -> Option<Table> {
     if split_first(arg).0 != "now" {
-        term::println(ctx, "observe: the live view can't be piped - use 'observe now | …'");
+        term::println(ctx, "observe: the live view can't be piped - use 'observe now | ...'");
         return None;
     }
     let mut t = Table::new(&["slot", "name", "core", "state", "mem", "queue", "restarts", "ticks"]);
@@ -17292,12 +17281,12 @@ fn pipe_run(ctx: &ShellCtx, cwd: &Cwd, line: &str, out: &mut Out, depth: u8) -> 
     let mut n = 0usize;
     for part in line.split('|') {
         let s = part.trim();
-        if s.is_empty() { term::println(ctx, "usage: <producer> | <stage> [| …]"); return Err(ShellError::Unknown); }
+        if s.is_empty() { term::println(ctx, "usage: <producer> | <stage> [| ...]"); return Err(ShellError::Unknown); }
         if n >= MAX_STAGES { term::println_fmt(ctx, format_args!("pipe: too many stages (max {})", MAX_STAGES)); return Err(ShellError::Unknown); }
         stages[n] = s;
         n += 1;
     }
-    if n < 2 { term::println(ctx, "usage: <producer> | <stage> [| …]"); return Err(ShellError::Unknown); }
+    if n < 2 { term::println(ctx, "usage: <producer> | <stage> [| ...]"); return Err(ShellError::Unknown); }
 
     // Stage 1 - produce into the ONE stream this pipe holds. The producer writes into it where it lies: it used to
     // build its own and hand it back, which put 72 KiB of copies on this frame, under every producer
@@ -17601,7 +17590,7 @@ fn pipe_transform(ctx: &ShellCtx, stage: &str, cmd: &str, s: &mut Stream) -> boo
             Stream::Table(t) => {
                 let mut sa = [""; MAX_ARGS];
                 let sc = tokenize(stage, &mut sa);
-                if sc < 2 { term::println(ctx, "usage: … | select <col> [col …]"); return false; }
+                if sc < 2 { term::println(ctx, "usage: ... | select <col> [col ...]"); return false; }
                 if t.select(&sa[1..sc]) { true }
                 else { term::println(ctx, "select: no such column (check the column names)"); false }
             }
@@ -17614,7 +17603,7 @@ fn pipe_transform(ctx: &ShellCtx, stage: &str, cmd: &str, s: &mut Stream) -> boo
                 let sc = tokenize(stage, &mut sa);
                 let (mut col, mut rev) = ("", false);
                 for a in &sa[1..sc] { if *a == "reverse" { rev = true; } else if col.is_empty() { col = a; } }
-                if col.is_empty() { term::println(ctx, "usage: … | sort [reverse] <col>"); return false; }
+                if col.is_empty() { term::println(ctx, "usage: ... | sort [reverse] <col>"); return false; }
                 if t.sort(col, rev) { true }
                 else { term::println_fmt(ctx, format_args!("sort: no such column '{}'", col)); false }
             }
@@ -17635,7 +17624,7 @@ fn pipe_transform(ctx: &ShellCtx, stage: &str, cmd: &str, s: &mut Stream) -> boo
             Stream::Table(t) => {
                 let mut sa = [""; MAX_ARGS];
                 let sc = tokenize(stage, &mut sa);
-                if sc < 2 { term::println_fmt(ctx, format_args!("usage: … | {} <col>", cmd)); return false; }
+                if sc < 2 { term::println_fmt(ctx, format_args!("usage: ... | {} <col>", cmd)); return false; }
                 let op = match cmd { "sum" => AggOp::Sum, "min" => AggOp::Min, "max" => AggOp::Max, _ => AggOp::Avg };
                 // NO ROWS HAS NO MINIMUM, MAXIMUM OR AVERAGE. They answered 0, which reads as a real
                 // value (`backlog/fixed/80` H20). The sum of no rows IS 0, so `sum` keeps its answer.
@@ -22573,7 +22562,7 @@ fn stream_overwrite(ctx: &ShellCtx, p: &[u8], data: &[u8]) {
         let mut g = ctx.fs();
         let r = g.write(p, data);
         match r {
-            Ok(()) => term::println_fmt(ctx, format_args!("piped {} bytes → {}", data.len(), str_of(p))),
+            Ok(()) => term::println_fmt(ctx, format_args!("piped {} bytes -> {}", data.len(), str_of(p))),
             // A LOST REPLY IS NOT A FAILED WRITE, and neither is an fs that died holding the request
             // (PeerDied). The bytes may be on the disk; saying the write failed would send the operator
             // to re-run a pipe that already ran.
@@ -22603,7 +22592,7 @@ fn stream_overwrite(ctx: &ShellCtx, p: &[u8], data: &[u8]) {
         }
         return;
     }
-    term::println_fmt(ctx, format_args!("piped {} bytes → {}", data.len(), str_of(p)));
+    term::println_fmt(ctx, format_args!("piped {} bytes -> {}", data.len(), str_of(p)));
 }
 
 /// Append or prepend `new` to file `p`, streaming through a temp file: the original is read (via
@@ -22688,7 +22677,7 @@ fn pipe_write(ctx: &ShellCtx, cwd: &Cwd, arg: &str, data: &[u8]) {
             let prepend = mode == WriteMode::Prepend;
             if fs_stream_combine(ctx, p, data, prepend) {
                 term::println_fmt(ctx, format_args!(
-                    "{} {} bytes → {}", if prepend { "prepended" } else { "appended" }, data.len(), str_of(p)));
+                    "{} {} bytes -> {}", if prepend { "prepended" } else { "appended" }, data.len(), str_of(p)));
             } else if !said_stopped(ctx, "pipe", "the file is as it was, or holds the whole change - never half (`read` it)") {
                 term::println_fmt(ctx, format_args!(
                     "pipe: write {} failed (storage, or bad path?)", if prepend { "prepend" } else { "append" }));
@@ -22848,7 +22837,7 @@ fn kill_one(ctx: &ShellCtx, name: &str) -> Result<(), ShellError> {
         // every page fault already kills the running task), and our death notifies the supervisor,
         // which respawns us. The in-flight session is lost - a re-init, not a resume (§14.2/§25). We
         // yield forever after the kill so we never execute again as the dead instance.
-        term::println(ctx, "kill shell: restarting this session - a fresh prompt is coming (in-flight state is lost)…");
+        term::println(ctx, "kill shell: restarting this session - a fresh prompt is coming (in-flight state is lost)...");
         match ctx.kill("shell") {
             Ok(())  => loop { gs::task::yield_now(ctx); },
             Err(_)  => { term::println(ctx, "kill shell: failed"); return Err(ShellError::Unknown); }
@@ -27326,7 +27315,7 @@ fn cmd_copy(ctx: &ShellCtx, cwd: &Cwd, src: &str, dst: &str) -> Result<(), Shell
     dp[..dl].copy_from_slice(dpath);
     match copy_file_streaming(ctx, &sp[..sl], &dp[..dl]) {
         Some(bytes) => {
-            term::println_fmt(ctx, format_args!("copied {} → {} ({} bytes)", str_of(&sp[..sl]), str_of(&dp[..dl]), bytes));
+            term::println_fmt(ctx, format_args!("copied {} -> {} ({} bytes)", str_of(&sp[..sl]), str_of(&dp[..dl]), bytes));
             Ok(())
         }
         None if said_stopped(ctx, "copy", "the destination is incomplete; delete it, or copy again") => Ok(()),
@@ -27453,7 +27442,7 @@ fn cmd_copy_tree(ctx: &ShellCtx, cwd: &Cwd, src: &str, dst: &str) -> Result<(), 
             "copy: INCOMPLETE - a directory was too large to read fully ({} pages); some files were NOT copied", DIR_PAGE_MAX));
     }
     term::println_fmt(ctx, format_args!(
-        "copied {} → {} ({} dirs, {} files)", str_of(&sp[..sl]), str_of(&dp[..dl]), dirs, files));
+        "copied {} -> {} ({} dirs, {} files)", str_of(&sp[..sl]), str_of(&dp[..dl]), dirs, files));
     if skipped > 0 || short || stack.overflow {
         if skipped > 0 {
             term::println_fmt(ctx, format_args!("copy: INCOMPLETE - {} item(s) were NOT copied (each named above)", skipped));
@@ -28758,7 +28747,7 @@ fn cmd_rename(ctx: &ShellCtx, cwd: &Cwd, path: &str, newname: &str) -> Result<()
     let r = g.rename(&pp[..pl], newname.as_bytes());
     let out = match r {
         Ok(()) => {
-            term::println_fmt(ctx, format_args!("renamed {} → {}", str_of(&pp[..pl]), newname));
+            term::println_fmt(ctx, format_args!("renamed {} -> {}", str_of(&pp[..pl]), newname));
             Ok(())
         }
         // A RENAME IS DESTRUCTIVE AND WAS NOT RE-SENT. It may have happened; saying it failed would
@@ -28892,7 +28881,7 @@ fn cmd_move(ctx: &ShellCtx, cwd: &Cwd, src: &str, dst: &str) -> Result<(), Shell
     let r = g.move_to(&sp[..sl], &dp[..dl]);
     let out = match r {
         Ok(()) => {
-            term::println_fmt(ctx, format_args!("moved {} → {}", str_of(&sp[..sl]), str_of(&dp[..dl])));
+            term::println_fmt(ctx, format_args!("moved {} -> {}", str_of(&sp[..sl]), str_of(&dp[..dl])));
             Ok(())
         }
         // The distinction this command used to read off `ctx.fs_unknown` arrives IN THE ANSWER now.
