@@ -164,8 +164,12 @@ fn notify(ctx: &ServiceContext, args: ::core::fmt::Arguments) {
 /// (`backlog/fixed/57`).
 fn answer_ungranted(ctx: &ServiceContext, from: &gs::ipc::Request, capless: &mut bool) {
     let p = from.msg.payload_bytes();
-    let Some(&op) = p.first() else { return };
+    let Some(&op) = p.first() else {
+        if let Some(c) = from.reply { gs::cap::remove(ctx, c); }
+        return;
+    };
     if p == [godspeed_usb::usbdev::ASK] {
+        if let Some(c) = from.reply { gs::cap::remove(ctx, c); }
         rtl::report_device(ctx, None);
         rtl::report_storage(ctx, false);
         return;
@@ -240,8 +244,10 @@ fn dispatch(
     let msg = &from.msg;
     let p = msg.payload_bytes();
     // The supervisor asking for this host's device report again (`usbdev::ASK`): no reply capability, by
-    // design - the answer is the report itself, sent the way every report is (rtl.rs).
+    // design - the answer is the report itself, sent the way every report is (rtl.rs). One that came all the same is
+    // given back, or each would keep a slot of this task's table.
     if from.badge.is_none() && p == [godspeed_usb::usbdev::ASK] {
+        if let Some(c) = from.reply { gs::cap::remove(ctx, c); }
         rtl::report_device(ctx, radio.as_deref());
         rtl::report_storage(ctx, disk.is_some());
         return true;

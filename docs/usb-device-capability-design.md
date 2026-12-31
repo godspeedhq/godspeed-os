@@ -173,4 +173,4 @@ the cable come back with `dwc2`; the keyboard was seen to in QEMU alone. `net sp
 | before, 3 runs, -50 dBm | 685 to 745 KiB/s | 602 to 651 KiB/s |
 | with it, 7 runs, -58 dBm | 709 to 786 KiB/s | 564 to 671 KiB/s |
 
-No difference that the runs can show. In two of the three warm restarts the dongle refused its first firmware block, once on each image: `backlog/160`.
+No difference that the runs can show. In two of four warm restarts the dongle refused its first firmware block, once on each image: `backlog/160`.
