@@ -124,6 +124,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [202](fixed/202-x201-a-ninth-package-could-not-be-installed.md) X201: a ninth package could not be installed: FIXED
 - [203](fixed/203-x201-webcam.md) X201: the webcam: FIXED
 - [205](205-x201-graphics.md) X201: the graphics chip, its outputs and the brightness: OPEN
+- [252](252-x201-displays-by-number-and-a-turned-one.md) X201: displays by number, their margin, and one that is turned: OPEN
 - [204](fixed/204-x201-a-package-that-needs-a-usb-driver-was-not-started-at-boot.md) X201: a package that needs a USB device's driver was not started at boot: FIXED
 - [206](fixed/206-a-small-register-window-began-at-its-page.md) a register window smaller than a page began at the start of the page
 - [207](fixed/207-x201-memory-sticks.md) X201: which memory is in the slots
