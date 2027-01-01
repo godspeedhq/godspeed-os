@@ -1,7 +1,7 @@
 # 282. Several drives: names from the hardware, one in use, and what each holds
 
-**Status: OPEN.** 2027-01-01. Steps 1 and 2 of [what to build](#what-to-build) are built. The first SATA port that has a disk is still the machine's storage, so one put in an earlier
-socket takes the first one's place without a word, and `drives use` can only say which one that is.
+**Status: OPEN.** 2027-01-01. Steps 1, 2 and 3 of [what to build](#what-to-build) are built, the third in QEMU only so far. Which drive is in use is written on it. Only that one, or drive 0 while none is, can be
+changed or opened by a path.
 
 ## The list
 
@@ -105,12 +105,13 @@ already empty.
    - **One that lets a command run out of time is left alone** until the list is asked for again. While that one command runs, the others do wait: the driver does one thing at a time.
    - One pulled out is not listed, and is still counted, so the others keep their names and numbers. One put in its place is asked what it is before anything is read from it.
    - A disc drive's number comes after the disks', so it goes up by one when a disk is added.
-   - `block-driver` itself refuses to write to any disk but the first. That goes when `drives use` can choose another (step 3).
-   - **Not handled:** the disk in use exchanged for another while the machine runs, with nobody asking in between. `fs` goes on with what it knew of the first. The driver can
-     see it, but a loose cable looks the same, so the superblock has to be compared. To do with the mark in step 3.
    - Left: a USB stick beside a SATA disk (`backlog/276`), a second disc drive, and the SD card.
-3. The mark that says "in use", which `drives use` writes and formatting does not. `fs` uses the marked one, and none where there is not exactly one. No disk has the mark today, so each machine
-   needs `drives use` once.
+3. **Built 2027-01-01, in QEMU.** The mark that says "in use", which `drives use` writes and formatting does not (`docs/drives.md` 5). `fs` uses the marked one, and none where there is not exactly
+   one. No disk had the mark before, so **each machine needs `drives use` once**, and says so until then.
+   - Tried with two GSFS drives, another system's and a disc: chosen, found again, moved at a restart, taken back, two marked at once, and the disk driver killed while the drive in use is not the first.
+   - `drives flash` and `drives reset` now send the drive's number, and `fs` erases nothing when it is not the one it would write to. Before, `fs` erased "the drive", whichever it was turned to.
+   - A disk exchanged while the machine runs is seen by the driver, which then answers nothing for it until `fs` has looked at the marks again. **Not tried:** QEMU was not made to exchange one.
+   - Every drive's first blocks are read at the start now, so one that answers slowly makes the start slower. Not measured on a machine with several.
 4. The list and the questions as above, and paths to the others.
 5. The stick the machine was started from: how the system knows which one it was is not looked at yet.
 

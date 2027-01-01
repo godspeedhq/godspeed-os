@@ -169,6 +169,15 @@ impl WriteCache {
 #[derive(Clone, Copy)]
 struct Said { model: [u8; 40], turns: u16 }
 
+/// Is it the one that `fs` named as in use (`OP_USE`), which is the only one written to?
+#[derive(Clone, Copy, PartialEq)]
+enum Used {
+    No,
+    Yes,
+    /// It was, and then it was unplugged or exchanged: nothing more until `fs` has looked at it and named it again.
+    Changed,
+}
+
 struct Ahci<'a> {
     hba: &'a Registers,
     cmd_list: Part,
@@ -182,7 +191,7 @@ struct Ahci<'a> {
     /// A disk beside the first that let a command run out of time is left alone until the list is asked for again (`OP_DISK`), so that one which
     /// fails costs the others one wait and not one for every block.
     gave_up: Cell<bool>,
-    first: bool,
+    used: Cell<Used>,
     /// Owned here, like `forced_fails` - never a static (Commandment VI). Absent entirely on a
     /// shipping build, so a released driver cannot defer a write.
     #[cfg(feature = "volatile-cache-test")]
@@ -203,7 +212,7 @@ impl<'a> Ahci<'a> {
     /// `first` is the disk the machine's files are on, whose start a test build makes fail.
     fn new(hba: &'a Registers, port: u32, [cmd_list, rx_fis, cmd_tbl, data]: [Part; 4], first: bool) -> Ahci<'a> {
         let forced = if first && cfg!(feature = "io-error-test") { 2 } else { 0 };
-        Ahci { hba, cmd_list, rx_fis, cmd_tbl, data, port, first, sectors: Cell::new(0), said: Cell::new(Said { model: [b' '; 40], turns: 0 }),
+        Ahci { hba, cmd_list, rx_fis, cmd_tbl, data, port, used: Cell::new(Used::No), sectors: Cell::new(0), said: Cell::new(Said { model: [b' '; 40], turns: 0 }),
                gave_up: Cell::new(false), forced_fails: Cell::new(forced),
                #[cfg(feature = "volatile-cache-test")] cache: WriteCache::new(),
                #[cfg(feature = "lying-flush-test")] lied: Cell::new(false),
@@ -234,8 +243,12 @@ impl<'a> Ahci<'a> {
 
     /// The list is asked for: one that was changed, or given up on, is asked again what it is.
     fn look_again(&self, ctx: &ServiceContext) {
-        if self.first || !self.plugged() || self.same() && !self.gave_up.get() { return; }
+        if !self.plugged() || self.same() && !self.gave_up.get() { return; }
         self.gave_up.set(false);
+        if self.used.get() == Used::Yes {
+            self.used.set(Used::Changed);
+            ctx.log_fmt(format_args!("block-driver: AHCI port {}: the disk in use was unplugged or exchanged, and is looked at again", self.port));
+        }
         self.sectors.set(0);
         self.introduce(ctx);
     }
@@ -465,7 +478,7 @@ impl<'a> Ahci<'a> {
                         "block-driver: {} lba {} failed (attempt {}/{}): {} - recovering, will retry",
                         op, lba, attempt, MAX_IO_ATTEMPTS, e));
                     self.recover_port(ctx);
-                    if !self.first && (e == COMMAND_TIMEOUT || e == PORT_BUSY) {
+                    if self.used.get() == Used::No && (e == COMMAND_TIMEOUT || e == PORT_BUSY) {
                         ctx.log_fmt(format_args!("block-driver: AHCI port {}: this disk does not answer, and is left alone until `drives` asks again", self.port));
                         self.gave_up.set(true);
                         return Err(e);
@@ -941,8 +954,14 @@ fn wait_port_ready(ctx: &ServiceContext, hba: &Registers, base: usize) -> bool {
 
 /// Which disk a request is for: the last byte of its block number, or the byte after an operation that names no block. 0 when it does not say.
 fn disk_of(body: &[u8]) -> usize {
-    let at = if matches!(body.first(), Some(&(crate::OP_CAPACITY | crate::OP_FLUSH | crate::OP_DISK))) { 1 } else { 8 };
-    body.get(at).copied().unwrap_or(0) as usize
+    let at = if matches!(body.first(), Some(&(crate::OP_CAPACITY | crate::OP_FLUSH | crate::OP_DISK | crate::OP_USE))) { 1 } else { 8 };
+    (body.get(at).copied().unwrap_or(0) & !crate::IN_USE) as usize
+}
+
+/// Is a request for the disk in use, whichever that is?
+fn for_used(body: &[u8]) -> bool {
+    let at = if matches!(body.first(), Some(&(crate::OP_CAPACITY | crate::OP_FLUSH))) { 1 } else { 8 };
+    body.get(at).is_some_and(|b| b & crate::IN_USE != 0)
 }
 
 /// Take up every disk that a port reports and that is not served yet. A port is looked at and not waited for: being sure that one is empty takes
@@ -1178,10 +1197,18 @@ pub fn run(ctx: &ServiceContext, hba: &Registers) -> ! {
                 let (kind, said, sectors) = d.map_or((0, None, 0), |d| (crate::DISK_SATA | if d.plugged() { 0 } else { crate::DISK_GONE }, Some(d.said.get()), d.sectors.get()));
                 crate::answer_disk(ctx, kind, said.map_or(0, |s| s.turns), sectors, said.as_ref().map_or(&[], |s| &s.model[..]), to);
             }
+            crate::OP_USE => {
+                let there = disks.get(disk_of(body)).is_some_and(Option::is_some);
+                if there { for (i, d) in disks.iter().enumerate() { if let Some(d) = d { d.used.set(if i == disk_of(body) { Used::Yes } else { Used::No }); } } }
+                to.send(ctx, &[if there { crate::STATUS_OK } else { crate::STATUS_ERR }]);
+            }
             _ => match disks.get(disk_of(body)).and_then(Option::as_ref) {
-                Some(d) if d.first => d.serve(ctx, body, to),
+                // Another one may have been put in its place. `fs` was told the error, asks what is there (`OP_DISK`), and looks for the mark again.
+                Some(d) if !d.same() || d.used.get() == Used::Changed => to.send(ctx, &[crate::STATUS_ERR]),
+                Some(d) if for_used(body) && d.used.get() == Used::Yes => d.serve(ctx, body, to),
+                _ if for_used(body) => to.send(ctx, &[crate::STATUS_UNNAMED]),
                 // The others are only read. Held here too, so that no mistake of a caller's can write to a disk that is not in use.
-                Some(d) if d.same() && matches!(body.first(), Some(&(crate::OP_READ_BLOCK | crate::OP_READ_BLOCKS | crate::OP_CAPACITY))) => d.serve(ctx, body, to),
+                Some(d) if matches!(body.first(), Some(&(crate::OP_READ_BLOCK | crate::OP_READ_BLOCKS | crate::OP_CAPACITY))) => d.serve(ctx, body, to),
                 _ => to.send(ctx, &[crate::STATUS_ERR]),
             },
         }

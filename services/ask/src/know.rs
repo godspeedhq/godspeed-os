@@ -1344,7 +1344,7 @@ fn fs(f: &Facts, a: &mut Answer) -> &'static str {
             "NO DISK"
         }
         Got::Yes(d) if !d.mounted => {
-            a.fact("fs", format_args!("a {} MiB device is attached and nothing is mounted on it (not formatted, or not mountable)", d.capacity / 2048));
+            a.fact("fs", format_args!("a {} MiB device is attached and no drive is in use (`drives` says which could be)", d.capacity / 2048));
             "NOT MOUNTED"
         }
         Got::Yes(d) => {

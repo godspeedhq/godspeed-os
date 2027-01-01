@@ -164,6 +164,10 @@ pub enum DiskHolds {
     Unknown,
     /// It could not be read.
     Unread,
+    /// Our own filesystem, marked as in use and not in use: another is marked too, or it cannot be mounted.
+    Marked,
+    /// Our own filesystem, and the one in use from the next start: another is until then.
+    Next,
 }
 
 /// What a CD or DVD drive says of the disc in it ([`Fs::disc`]).
@@ -967,6 +971,8 @@ impl<'a> Fs<'a> {
                 3 => DiskHolds::Ours,
                 4 => DiskHolds::Unread,
                 5 => DiskHolds::InUse,
+                6 => DiskHolds::Marked,
+                7 => DiskHolds::Next,
                 _ => DiskHolds::Unknown,
             },
             free_sectors: Some(u(52)).filter(|&n| n != u64::MAX),

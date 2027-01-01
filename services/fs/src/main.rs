@@ -256,6 +256,11 @@ const READ_BESIDE: usize = 64;
 const BLK_DISC: u8 = 8;
 const BLK_DISC_READ: u8 = 9;
 const BLK_DISK: u8 = 10;
+/// [op, which]: that disk is the one in use, and the only one written to.
+const BLK_USE: u8 = 11;
+/// Beside the drive's number in a request: it is for the one in use. A driver that started again answers it with `BLK_UNNAMED` until it is told.
+const BLK_IN_USE: u8 = 0x80;
+const BLK_UNNAMED: u8 = 5;
 /// The most disks `block-driver` has (its own `DISKS_MAX`).
 const DISKS_MAX: u8 = 8;
 const BLK_BUSY: u8 = 4; // on a disc's read: ask again
@@ -332,6 +337,12 @@ const OP_DISC_READ: u8 = 35;
 /// [op, 0, which:u8] -> [FS_OK, kind:u8 (0 none there, 1 SATA, 2 USB; and 0x80 when it was pulled out), turns:u16, sectors:u64, model: 40, holds:u8, free:u64 (sectors, all ones is not known),
 /// name length:u8, name], the name being the label of a GSFS disk, and what another system's holds.
 const OP_DISK: u8 = 36;
+/// [op, 0, which:u8]: put that disk in use, which marks it and takes the mark from any other. Nothing else on them is changed.
+const OP_USE: u8 = 37;
+/// In a superblock's flags: this is the drive in use. `drives use` puts it there, and formatting does not (`backlog/282`).
+const FLAG_IN_USE: u32 = 1;
+/// It is to be the one in use from the next start: `drives use` while another is in use. A start that finds it on one drive makes that the one in use.
+const FLAG_NEXT: u32 = 2;
 /// How long a quiesce refuses writes. The power-off follows within about three seconds (`power` starts its tidy-up
 /// three out); ten is the margin, and a cancelled shutdown ends it at once (`[op, 0, 1]`).
 const QUIESCE_SECS: i64 = 10;
@@ -397,7 +408,16 @@ pub struct Disk {
     part: core::cell::Cell<parts::Part>,
     /// Which disk of `block-driver`'s: 0, the one in use, but while another is being looked at (`beside`).
     drive: core::cell::Cell<u8>,
+    /// Was `drive` named to `block-driver` as the one in use (`turn_to`)? Nothing is written otherwise.
+    named: core::cell::Cell<bool>,
+    /// Has this start been settled on a drive, or on none? After that a drive that is marked for the next start is left for it.
+    begun: core::cell::Cell<bool>,
 }
+
+/// Which drives have a mark, a bit for each.
+#[derive(Clone, Copy)]
+struct Marks { now: u8, next: u8, unread: u8 }
+const _: () = assert!(DISKS_MAX == 8);
 
 /// The whole drive, whatever its size is: `blocks` is only asked of a part.
 const WHOLE: parts::Part = parts::Part { first: 0, blocks: 0 };
@@ -408,20 +428,104 @@ impl core::ops::Deref for Disk {
 }
 
 impl Disk {
+    /// The drive every request is for, as `block-driver` takes it.
+    fn which(&self) -> u8 { self.drive.get() | if self.named.get() { BLK_IN_USE } else { 0 } }
+
     /// Where `count` blocks of the files are, as `block-driver` takes it. `None`, and said, when they are not all in the files' part.
     fn on_drive(&self, lba: u64, count: u64) -> Option<u64> {
-        let at = self.part.get().on_drive(self.drive.get(), lba, count);
+        let at = self.part.get().on_drive(self.which(), lba, count);
         if at.is_none() { self.log_fmt(format_args!("fs: block {} is past the end of the drive's files - refused", lba)); }
         at
     }
 
     /// `f`, with every request for drive `n`, and its blocks counted from its own first. `f` only reads.
     fn beside<T>(&self, n: u8, f: impl FnOnce() -> T) -> T {
-        let was = (self.drive.replace(n), self.part.replace(WHOLE));
+        let was = (self.drive.replace(n), self.part.replace(WHOLE), self.named.replace(false));
         let got = f();
         self.drive.set(was.0);
         self.part.set(was.1);
+        self.named.set(was.2);
         got
+    }
+
+    /// Every request from here on is for drive `n`, and it is the one that may be written to. Its blocks are counted from its own first until `look`.
+    fn turn_to(&self, n: u8) -> Result<(), &'static str> {
+        self.turn_away();
+        match block_rpc(self, &[BLK_USE, n]) {
+            Some(r) if r.body() == [BLK_OK] => { self.drive.set(n); self.named.set(true); Ok(()) }
+            _ => Err(E_IO),
+        }
+    }
+
+    /// No drive is in use: what is asked from here on is of drive 0, and nothing is written.
+    fn turn_away(&self) {
+        self.drive.set(0);
+        self.part.set(WHOLE);
+        self.named.set(false);
+    }
+
+    /// `block-driver` started again and was told of no drive, and it may not count them as the last one did. So the mark is looked for where it was
+    /// before it is told that this is still the one in use. Requests of its own, since it is asked for in the middle of one.
+    #[inline(never)]
+    fn name_again(&self) -> bool {
+        let n = self.drive.get();
+        let mut r = [0u8; BLK_CALL_MAX];
+        // Asking about the first is what makes the driver look for the others.
+        if !matches!(block_exchange(self, &[BLK_DISK, 0], &mut r), Some(k) if k > 1 && r[1] == BLK_OK) { return false; }
+        let Some(at) = self.part.get().on_drive(n, 0, 1) else { return false };
+        let mut ask = [OP_READ_BLOCK; 9];
+        ask[1..].copy_from_slice(&at.to_le_bytes());
+        let mut sb = [0u8; BLOCK];
+        match block_exchange(self, &ask, &mut r) {
+            Some(k) if k == 2 + BLOCK && r[1] == BLK_OK => sb.copy_from_slice(&r[2..2 + BLOCK]),
+            _ => return false,
+        }
+        let ours = Fs::sb_valid(&sb) && u32_at(&sb, 72) & FLAG_IN_USE != 0
+            && matches!(block_exchange(self, &[BLK_USE, n], &mut r), Some(k) if k > 1 && r[1] == BLK_OK);
+        self.log_fmt(format_args!("fs: block-driver started again, and drive {} {}", n, if ours { "is the one in use still" } else { "is not the one that was in use" }));
+        ours
+    }
+
+    /// The superblock of drive `n` when it is one of ours, the copy at its end standing in for a bad first one. Nothing is mended. `Err` when it could not be read.
+    #[inline(never)]
+    fn superblock_of(&self, n: u8) -> Result<Option<[u8; BLOCK]>, ()> {
+        self.beside(n, || {
+            self.part.set(self.find()?.unwrap_or(WHOLE));
+            let first = block_read(self, 0);
+            if let Some(b) = first.filter(Fs::sb_valid) { return Ok(Some(b)); }
+            if first.is_some_and(|b| holds::by_first_block(&b).is_some()) { return Ok(None); }
+            let size = block_capacity(self).ok_or(())?;
+            let copy = (size > 1).then(|| block_read(self, size - 1)).flatten().filter(Fs::sb_valid);
+            if copy.is_none() && first.is_none() { Err(()) } else { Ok(copy) }
+        })
+    }
+
+    /// Every drive that is plugged in, by its number. `Err` when the driver did not say which there are.
+    fn each(&self, mut f: impl FnMut(u8)) -> Result<(), ()> {
+        for n in 0..DISKS_MAX {
+            match block_rpc(self, &[BLK_DISK, n]) {
+                Some(r) if r.body().len() == 52 && r.body()[0] == BLK_OK => match r.body()[1] { 0 => break, k if k & 0x80 == 0 => f(n), _ => {} },
+                _ => return Err(()),
+            }
+        }
+        Ok(())
+    }
+
+    /// Which drives have a mark: `FLAG_IN_USE` in the first, `FLAG_NEXT` in the second, a bit for each drive. And whether any could not be read, drive
+    /// 0 apart from the others: another that cannot be read keeps nothing waiting, and is looked at again when somebody asks for the list.
+    #[inline(never)]
+    fn marks(&self) -> Marks {
+        let mut m = Marks { now: 0, next: 0, unread: 0 };
+        let asked = self.each(|n| match self.superblock_of(n) {
+            Ok(Some(sb)) => {
+                if u32_at(&sb, 72) & FLAG_IN_USE != 0 { m.now |= 1 << n; }
+                if u32_at(&sb, 72) & FLAG_NEXT != 0 { m.next |= 1 << n; }
+            }
+            Ok(None) => {}
+            Err(()) => m.unread |= 1 << n,
+        });
+        if asked.is_err() { m.unread |= 1; }
+        m
     }
 
     /// `f`, with blocks counted from the drive's own first.
@@ -531,6 +635,10 @@ const DISK_OURS: u8 = 3;
 const DISK_UNREAD: u8 = 4;
 /// Only in `OP_DISK`: it is the one in use.
 const DISK_MOUNTED: u8 = 5;
+/// One of ours that is marked as in use and is not: another is marked too, or it cannot be mounted.
+const DISK_MARKED: u8 = 6;
+/// One of ours that will be in use from the next start.
+const DISK_NEXT: u8 = 7;
 const _: () = assert!(holds::TEXT <= LABEL_MAX);
 
 // File-cap operations - the FIRST payload byte of a badged `ResourceInvoke` (§7.10). The kernel
@@ -830,6 +938,8 @@ impl CheckWalk {
 /// fine and is legitimately raw). NEVER invite a reformat after this error: the data is intact and
 /// `drives flash` would destroy it (§3.12, data-loss footgun). Matched by value in the retry loop.
 const E_IO: &str = "storage unreadable (I/O error)";
+const E_NONE: &str = "no drive is marked as in use: `drives use <drive>` chooses one";
+const E_SEVERAL: &str = "more than one drive is marked as in use: `drives use <drive>` chooses one";
 
 /// Bounded mount/capacity retry (Bug 2 / Commandment VIII's SECOND half - "the truth must include
 /// failure"). block-driver's truth is what we wait on, but a wait that can never observe failure is
@@ -854,7 +964,7 @@ const MOUNT_RETRY_MS: u64 = 20;
 #[allow(unsafe_code)] // the exported entry symbol - see the crate attribute
 #[no_mangle]
 pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
-    let ctx = Disk { ctx, part: core::cell::Cell::new(WHOLE), drive: core::cell::Cell::new(0) };
+    let ctx = Disk { ctx, part: core::cell::Cell::new(WHOLE), drive: core::cell::Cell::new(0), named: core::cell::Cell::new(false), begun: core::cell::Cell::new(false) };
     // Name this service in the trace ring. It cannot ask what it is called (identity is not ambient),
     // so a traced service says - see `sdk::trace` for why that costs nothing in trust.
     gs::trace::as_name(&ctx, "fs");
@@ -954,8 +1064,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // of the function - the block's value has to be materialised somewhere before it can become `fs`.
     // Declaring the destination up front and mounting straight into it leaves exactly one.
     let mut fs: Option<Fs> = None;
-    // Whose disk this is, once it has been said that it is not ours.
-    let mut foreign_said: Option<&'static str> = None;
+    // With nothing to mount, how big drive 0 was when that was found: it is not looked for again on every request, but when that changes and when
+    // the list is asked for.
+    let mut settled: Option<u64> = None;
     if capacity == 0 {
         // No usable disk: block-driver reported 0 capacity after the bounded probe above (a genuinely
         // diskless boot - e.g. a Pi with no USB stick, whose SD card is never storage). There is nothing
@@ -1019,9 +1130,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     }
                 }
                 Err(e) => {
-                    // A genuinely raw/blank or corrupt disk - the normal state of a never-flashed drive.
-                    ctx.log_fmt(format_args!("fs: no filesystem ({}) - awaiting drives flash", e));
-                    foreign_said = foreign_now(&ctx);
+                    // Nothing marked, or it cannot be mounted - the normal state of a machine nobody has set up.
+                    ctx.log_fmt(format_args!("fs: no filesystem ({})", e));
+                    settled = drive_blocks(&ctx);
                     break;
                 }
             }
@@ -1116,7 +1227,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                         // mount was attempted, so the caps are already stale here - noted so a reader
                         // does not add a second revoke against a moved-out value.
                         fs = None;
-                        storage_unreadable = true;
+                        storage_unreadable = e == E_IO;
                     }
                 }
             }
@@ -1135,6 +1246,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         // every new drop path silently opts out of healing (§26.7 - a failed recovery must not be
         // quietly skipped; not attempting one is the quietest skip there is).
         if fs.is_none() {
+            ctx.turn_away();
             let _ = gs::cap::reacquire(&ctx, "block-driver");
             // Never probe an absent disk: capacity 0 -> block_capacity None, so a cardless boot does
             // not re-flood LBA-0 reads on every request. Only attempt the re-mount once block-driver
@@ -1143,13 +1255,19 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             // A REAL capacity, not merely an answer. `block_capacity` returns `Some(0)` for a
             // driver that answered "no disk" - the comment below meant `None` and the code accepted
             // `Some(0)`, so a diskless machine attempted a mount on every request after all.
-            // Nor is another system's disk looked at as a filesystem again on every request, saying so each time: 134 times in the first
-            // minutes beside a Windows disk. Said once, and again when what block 0 holds changes.
-            let foreign = foreign_now(&ctx);
-            let known = foreign.is_some() && foreign == foreign_said;
-            foreign_said = foreign;
-            if !known && block_capacity(&ctx).unwrap_or(0) > 0 {
-                if Fs::mount_into(&ctx, &mut fs).is_ok() {
+            // Nor are drives with nothing to mount looked through again on every request, saying so each time: 134 times in the first minutes beside
+            // a Windows disk.
+            let p = msg.payload_bytes();
+            let asked = p.get(1).is_some_and(|op| op & 0x7F == OP_DISK) && p.get(3) == Some(&0);
+            // One that was plugged in again is not read until the driver has been asked what it is.
+            if asked { let _ = block_rpc(&ctx, &[BLK_DISK, 0]); }
+            let size = drive_blocks(&ctx);
+            if size == Some(0) { settled = None; } // one that is plugged in again is looked at
+            if size.unwrap_or(0) > 0 && (size != settled || asked) {
+                settled = size;
+                let got = Fs::mount_into(&ctx, &mut fs);
+                if got == Err(E_IO) { settled = None; }
+                if got.is_ok() {
                     // `mount_into` has already stored it; read the facts back through a reference.
                     let total = fs.as_ref().map_or(0, |f| f.total_blocks);
                     ctx.log_fmt(format_args!(
@@ -1838,7 +1956,7 @@ fn serve_once(ctx: &Disk, vol: &mut Option<Fs>, capacity: u64, unreadable: bool,
     // they parse anything, so refusing them here loses none of the walk's coverage, and it means no
     // future edit to an arm (a capacity re-derived inside it, as on 2026-09-20) can make the boot-time
     // selftest format or erase the disk. `protocol_selftest` counts these refusals and says so once.
-    if caller == Caller::Probe && matches!(p[0] & 0x7F, OP_FLASH | OP_RESET) {
+    if caller == Caller::Probe && matches!(p[0] & 0x7F, OP_FLASH | OP_RESET | OP_USE) {
         send(&[FS_ERR]);
         return;
     }
@@ -1846,7 +1964,7 @@ fn serve_once(ctx: &Disk, vol: &mut Option<Fs>, capacity: u64, unreadable: bool,
     // flash, label, reset and check arms below write the volume too, so they are refused with the file ops.
     if let Some(f) = vol.as_ref() {
         let op = p[0] & 0x7F;
-        let writes = op_is_mutating(op) || matches!(op, OP_FLASH | OP_LABEL | OP_RESET | OP_CHECK);
+        let writes = op_is_mutating(op) || matches!(op, OP_FLASH | OP_LABEL | OP_RESET | OP_CHECK | OP_USE);
         if writes && f.quiesced_until > gs::task::epoch_secs_monotonic(ctx) {
             ctx.log("fs: write refused - the machine is shutting down or rebooting");
             send_res!(send, Err::<(), &str>("the machine is shutting down or rebooting"));
@@ -1883,6 +2001,10 @@ fn serve_once(ctx: &Disk, vol: &mut Option<Fs>, capacity: u64, unreadable: bool,
         }
         OP_DISK => {
             disk_request(ctx, vol, p.get(2).copied().unwrap_or(0), &mut send);
+            return;
+        }
+        OP_USE => {
+            send_res!(send, use_drive(ctx, vol, p.get(2).copied().unwrap_or(u8::MAX)));
             return;
         }
         OP_DRIVES_INFO => {
@@ -1957,6 +2079,8 @@ fn serve_once(ctx: &Disk, vol: &mut Option<Fs>, capacity: u64, unreadable: bool,
             if !quiet {
                 ctx.log_fmt(format_args!("fs: flash requested (capacity {} sectors, forced {})", capacity, forced));
             }
+            let ll = if p.len() >= 2 { (p[1] as usize).min(LABEL_MAX) } else { 0 };
+            if !aim(ctx, vol, p.get(2 + ll)) { send(&[FS_ERR]); return; }
             if capacity == 0 {
                 // Named, not silent: this was one of two OP_FLASH paths that replied FS_ERR without a
                 // word, so "drives: flash FAILED (no disk, or disk too small)" was the only thing an
@@ -1976,12 +2100,13 @@ fn serve_once(ctx: &Disk, vol: &mut Option<Fs>, capacity: u64, unreadable: bool,
                     return;
                 }
             }
-            let ll = if p.len() >= 2 { (p[1] as usize).min(LABEL_MAX) } else { 0 };
-            let label = if p.len() >= 2 + ll { &p[2..2 + ll] } else { &[][..] };
+            let label = &p[2..2 + ll];
             // Formatting replaces the volume, so what the old one handed out goes first (A10-5's
             // OP_FLASH site, which the revokes at the other three missed; backlog/90 D26).
             if let Some(old) = vol.as_mut() { old.revoke_all_open(ctx); }
-            match Fs::format_into(ctx, label, vol) {
+            // The drive in use stays so, and any other is only formatted: `drives use` is what chooses.
+            let flags = vol.as_ref().map_or(0, |f| f.flags & FLAG_IN_USE);
+            match Fs::format_into(ctx, label, flags, vol) {
                 Ok(()) => {
                     // A fresh disk carries the standard tree (`docs/filesystem-layout.md`, L1): the
                     // only folder names `fs` knows. A disk that formatted but could not take the
@@ -1990,6 +2115,7 @@ fn serve_once(ctx: &Disk, vol: &mut Option<Fs>, capacity: u64, unreadable: bool,
                         Some(fs) => fs.make_layout(ctx),
                         None => Err("formatted volume missing"),
                     };
+                    if flags == 0 { *vol = None; }
                     match laid {
                         Ok(()) => send(&[FS_OK]),
                         Err(why) => {
@@ -2029,7 +2155,7 @@ fn serve_once(ctx: &Disk, vol: &mut Option<Fs>, capacity: u64, unreadable: bool,
         OP_RESET => {
             // Wipe BOTH superblock copies (primary @0 and backup @capacity-1), else mount would
             // "recover" the just-reset filesystem from the surviving backup.
-            if capacity == 0 { send(&[FS_ERR]); }
+            if !aim(ctx, vol, p.get(1)) || capacity == 0 { send(&[FS_ERR]); }
             else {
                 // Same protection as OP_FLASH: reset zeroes block 0, which on a foreign disk is the
                 // partition table / boot sector. Refuse unless explicitly forced.
@@ -2490,6 +2616,37 @@ impl Fs {
     /// the filesystem changed - this is CLAUDE.md 26.6.1's rule applied to a working set that was small
     /// all along and merely duplicated.
     fn mount_into(ctx: &Disk, out: &mut Option<Fs>) -> Result<(), &'static str> {
+        // Exactly one that is marked, or none is in use: no other is taken for it.
+        let mut marks = ctx.marks();
+        if !ctx.begun.get() && marks.next.count_ones() == 1 {
+            let n = marks.next.trailing_zeros() as u8;
+            let done = settle(ctx, out, n, marks);
+            match done {
+                Ok(()) => { ctx.begun.set(true); return Ok(()); }
+                Err(e) => ctx.log_fmt(format_args!("fs: drive {} was to be in use from this start, and is not: {}", n, e)),
+            }
+            *out = None;
+            // Unless it got as far as changing another, the one before it is still marked.
+            if done == Err(E_IO) { ctx.turn_away(); return done; }
+            marks = ctx.marks();
+        }
+        let drive = match marks.now.count_ones() {
+            1 => marks.now.trailing_zeros() as u8,
+            some => {
+                ctx.turn_away();
+                if some == 0 && marks.unread & 1 != 0 { return Err(E_IO); }
+                ctx.begun.set(true);
+                return Err(if some == 0 { E_NONE } else { E_SEVERAL });
+            }
+        };
+        ctx.turn_to(drive)?;
+        Self::mount_this(ctx, out)?;
+        ctx.begun.set(true);
+        Ok(())
+    }
+
+    /// Mount the drive that `ctx` is turned to, whatever its mark.
+    fn mount_this(ctx: &Disk, out: &mut Option<Fs>) -> Result<(), &'static str> {
         ctx.look().map_err(|()| E_IO)?;
         let sb = Self::read_superblock(ctx)?;
         // Feature policy (GSFS0008, §6.15). The masks are valid because `sb_valid` (above) covers
@@ -3156,7 +3313,7 @@ fn replay_window(_ctx: &Disk) {}
     /// `osdev format_superblock` writes. `drives flash`; only ever user-initiated (§3.12).
     /// Format, constructing into `out` for the reason `mount_into` documents: `Fs` is 36 KiB and a
     /// by-value return costs a copy of it in every caller that stores the result.
-    fn format_into(ctx: &Disk, label: &[u8], out: &mut Option<Fs>)
+    fn format_into(ctx: &Disk, label: &[u8], flags: u32, out: &mut Option<Fs>)
         -> Result<(), &'static str> {
         let total_blocks = ctx.divide()?;
         let bitmap_start: u64 = 1;
@@ -3187,7 +3344,7 @@ fn replay_window(_ctx: &Disk) {}
         sb[48..56].copy_from_slice(&root_first_block.to_le_bytes());
         sb[56..64].copy_from_slice(&root_block_count.to_le_bytes());
         sb[64..72].copy_from_slice(&free_blocks.to_le_bytes());
-        sb[72..76].copy_from_slice(&0u32.to_le_bytes());
+        sb[72..76].copy_from_slice(&flags.to_le_bytes());
         let ll = label.len().min(LABEL_MAX);
         sb[76] = ll as u8;
         sb[77..77 + ll].copy_from_slice(&label[..ll]);
@@ -3269,7 +3426,7 @@ fn replay_window(_ctx: &Disk) {}
             root_first_block,
             root_block_count,
             free_blocks,
-            flags: 0,
+            flags,
             label: lbl,
             label_len: ll as u8,
             feat_compat: FEAT_COMPAT_BACKUP_SB,
@@ -5715,6 +5872,76 @@ fn drop_mount(ctx: &Disk, vol: &mut Option<Fs>) {
     *vol = None;
 }
 
+/// A request that erases names its drive, and is only for the one in use, or for any while none is. What it was meant for and what would be
+/// written to are then the same drive, whatever came or went between the question and the answer.
+fn aim(ctx: &Disk, vol: &Option<Fs>, which: Option<&u8>) -> bool {
+    let sure = match which {
+        Some(&n) if vol.is_some() => ctx.drive.get() == n,
+        Some(&n) => n < DISKS_MAX && ctx.turn_to(n).is_ok(),
+        None => false,
+    };
+    if !sure { ctx.log("fs: nothing was erased - the drive that was named is not there, or is not the one in use"); }
+    sure
+}
+
+/// `drives use`. With none in use it is at once. With one in use it is from the next start, since programs have their settings and packages open on that.
+#[inline(never)]
+fn use_drive(ctx: &Disk, vol: &mut Option<Fs>, n: u8) -> Result<(), &'static str> {
+    let sb = ctx.superblock_of(n).map_err(|()| "it could not be read")?.ok_or("only a GSFS drive can be used")?;
+    if u32_at(&sb, FEAT_INCOMPAT_OFF) & !KNOWN_INCOMPAT != 0 || u32_at(&sb, FEAT_RO_COMPAT_OFF) & !KNOWN_RO_COMPAT != 0 {
+        return Err("a newer GodspeedOS wrote it, and it cannot be written to here");
+    }
+    let marks = ctx.marks();
+    if marks.unread & 1 != 0 { return Err("the drives could not be listed"); }
+    if marks.unread != 0 { ctx.log("fs: a drive that could not be read may be marked as in use too; if it is, none will be at the next start"); }
+    if vol.is_none() {
+        let done = settle(ctx, vol, n, marks);
+        if done.is_err() { *vol = None; ctx.turn_away(); }
+        return done;
+    }
+    let here = ctx.drive.get();
+    let wanted = if n == here { 0 } else { 1 << n };
+    if marks.next == wanted { return Ok(()); }
+    // Another drive is written to by mounting it, which finishes what its own journal holds, and there is room for one. What was open on this one is
+    // opened again by whoever had it, as after a restart of `fs`.
+    if let Some(f) = vol.as_mut() { f.revoke_all_open(ctx); }
+    let done = (0..DISKS_MAX).filter(|m| marks.next & !wanted & 1 << m != 0).try_for_each(|m| mark(ctx, vol, m, 0, FLAG_NEXT))
+        .and_then(|()| if wanted == 0 { Ok(()) } else { mark(ctx, vol, n, FLAG_NEXT, 0) });
+    *vol = None;
+    let back = ctx.turn_to(here).and_then(|()| Fs::mount_this(ctx, vol));
+    if let Err(e) = back {
+        *vol = None;
+        ctx.log_fmt(format_args!("fs: the drive in use could not be mounted again ({})", e));
+    }
+    done.and(back)
+}
+
+/// Make drive `n` the one in use, mounted. It is mounted before anything is changed, and the others lose the mark before it gets it, so that a power
+/// cut in the middle never leaves two. `FLAG_NEXT` stays on it until then, so a start finishes what the last one began.
+fn settle(ctx: &Disk, vol: &mut Option<Fs>, n: u8, marks: Marks) -> Result<(), &'static str> {
+    ctx.turn_to(n)?;
+    Fs::mount_this(ctx, vol)?;
+    if vol.as_ref().is_none_or(|f| f.read_only) { return Err("it cannot be written to"); }
+    for m in (0..DISKS_MAX).filter(|&m| m != n && (marks.now | marks.next) & 1 << m != 0) { mark(ctx, vol, m, 0, FLAG_IN_USE | FLAG_NEXT)?; }
+    mark(ctx, vol, n, FLAG_IN_USE, FLAG_NEXT)
+}
+
+/// Mount drive `n`, and put marks on it or take them away.
+fn mark(ctx: &Disk, vol: &mut Option<Fs>, n: u8, put: u32, take: u32) -> Result<(), &'static str> {
+    *vol = None;
+    ctx.turn_to(n)?;
+    Fs::mount_this(ctx, vol)?;
+    let f = vol.as_mut().ok_or("it could not be mounted")?;
+    if f.read_only || f.replay_owed.get() { return Err("it cannot be written to"); }
+    f.flags = f.flags & !take | put;
+    f.begin_txn();
+    let r = f.persist_super(ctx);
+    f.end_txn(ctx, r)?;
+    let _ = f.durable_or_warn(ctx);
+    ctx.log_fmt(format_args!("fs: drive {} is {}", n, match put { FLAG_IN_USE => "marked as in use", FLAG_NEXT => "marked as in use from the next start", _ => "no longer marked" }));
+    Ok(())
+}
+
 /// Answer `OP_DISK`.
 #[inline(never)]
 fn disk_request(ctx: &Disk, vol: &mut Option<Fs>, n: u8, send: &mut dyn FnMut(&[u8])) {
@@ -5726,12 +5953,12 @@ fn disk_request(ctx: &Disk, vol: &mut Option<Fs>, n: u8, send: &mut dyn FnMut(&[
         Some(r) if r.body().len() == 52 && r.body()[0] == BLK_OK => out[1..52].copy_from_slice(&r.body()[1..]),
         // An error is a driver with no disk at all, or one that could not reach its disk just now: a USB host that is starting again. Only the
         // size tells them apart, and a disk that is mounted is not given up for the second.
-        Some(_) => if n == 0 && drive_blocks(ctx) != Some(0) && vol.is_some() { send(&[FS_UNAVAIL]); return; },
+        Some(_) => if n == ctx.drive.get() && drive_blocks(ctx) != Some(0) && vol.is_some() { send(&[FS_UNAVAIL]); return; },
         None => { send(&[FS_UNAVAIL]); return; }
     }
     if out[1] == 0 || out[1] & 0x80 != 0 {
         // The driver ANSWERED that the disk is not there, which is not the same as no answer.
-        if n == 0 { drop_mount(ctx, vol); }
+        if n == ctx.drive.get() { drop_mount(ctx, vol); }
         send(&out[..62]);
         return;
     }
@@ -5739,23 +5966,21 @@ fn disk_request(ctx: &Disk, vol: &mut Option<Fs>, n: u8, send: &mut dyn FnMut(&[
     let mut name = [0u8; LABEL_MAX];
     let mut len = 0;
     let mut named = |b: &[u8]| { len = b.len().min(LABEL_MAX); for (to, c) in name.iter_mut().zip(&b[..len]) { *to = if (0x20..0x7F).contains(c) { *c } else { b'?' }; } };
-    out[52] = match vol.as_ref().filter(|_| n == 0) {
+    out[52] = match vol.as_ref().filter(|_| n == ctx.drive.get()) {
         Some(f) => { named(&f.label[..f.label_len as usize]); free = f.free_blocks; DISK_MOUNTED }
         None => ctx.beside(n, || match ctx.holds() {
             Holds::Nothing => DISK_BLANK,
             Holds::Theirs(what) => { named(what.as_str().as_bytes()); DISK_THEIRS }
             Holds::Unknown => DISK_UNKNOWN,
             Holds::Unread => DISK_UNREAD,
-            Holds::Ours => {
-                // Its first block only, and nothing is mended: the copy at the end is for a mount.
-                if ctx.look().is_ok() {
-                    if let Some(sb) = block_read(ctx, 0).filter(Fs::sb_valid) {
-                        named(&sb[77..77 + (sb[76] as usize).min(LABEL_MAX)]);
-                        free = u64_at(&sb, 64);
-                    }
+            Holds::Ours => match ctx.superblock_of(n) {
+                Ok(Some(sb)) => {
+                    named(&sb[77..77 + (sb[76] as usize).min(LABEL_MAX)]);
+                    free = u64_at(&sb, 64);
+                    match u32_at(&sb, 72) { f if f & FLAG_IN_USE != 0 => DISK_MARKED, f if f & FLAG_NEXT != 0 && vol.is_some() => DISK_NEXT, _ => DISK_OURS }
                 }
-                DISK_OURS
-            }
+                _ => DISK_OURS,
+            },
         }),
     };
     out[53..61].copy_from_slice(&free.to_le_bytes());
@@ -5764,11 +5989,17 @@ fn disk_request(ctx: &Disk, vol: &mut Option<Fs>, n: u8, send: &mut dyn FnMut(&[
     send(&out[..62 + len]);
 }
 
+/// `block_exchange`, and once more when the driver had to be told again which drive is in use.
+fn block_rpc_into(ctx: &Disk, req: &[u8], rbuf: &mut [u8; BLK_CALL_MAX]) -> Option<usize> {
+    let n = block_exchange(ctx, req, rbuf)?;
+    if n == 2 && rbuf[1] == BLK_UNNAMED && ctx.named.get() && ctx.name_again() { block_exchange(ctx, req, rbuf) } else { Some(n) }
+}
+
 /// `block_rpc`'s exchange, into a buffer the CALLER owns: the reply's length, tag included at `rbuf[0]`,
 /// or `None`. `block_rpc` copies into a `BlockReply` of `BLK_REPLY_MAX` so a 4 KiB buffer is not carried
 /// back through every caller; a read RUN (`block_read_run`, up to 3,586 bytes) is the one reply larger than
 /// that, and reads it from here directly.
-fn block_rpc_into(ctx: &Disk, req: &[u8], rbuf: &mut [u8; BLK_CALL_MAX]) -> Option<usize> {
+fn block_exchange(ctx: &Disk, req: &[u8], rbuf: &mut [u8; BLK_CALL_MAX]) -> Option<usize> {
     // BOUNDED, on the LEAN await. The undeadlined form wakes only on the peer's DEATH, so a
     // block-driver that is alive but silent hung `fs` permanently and every shell command behind it.
     //
@@ -5966,7 +6197,7 @@ const MAX_SANE_SECTORS: u64 = 1 << 48;
 /// (returns None -> the caller retries), never accepted. The value is sanity-bounded for the same
 /// reason: an absurd count is a mis-read, not a disk.
 fn drive_blocks(ctx: &Disk) -> Option<u64> {
-    let reply = block_rpc(ctx, &[OP_CAPACITY, ctx.drive.get()])?;
+    let reply = block_rpc(ctx, &[OP_CAPACITY, ctx.which()])?;
     let p = reply.body();
     if p.first() != Some(&BLK_OK) || p.len() != 9 { return None; }
     let sectors = u64_at(p, 1);
@@ -5997,14 +6228,6 @@ enum BlockFail {
     /// No usable answer came back - a mis-correlated, truncated or absent reply. The device has said
     /// NOTHING. Re-mounting on this is acting on a report the hardware never made.
     Transport,
-}
-
-/// What block 0 holds that is another system's, if it does. In a function of its own for the block's worth of stack.
-#[inline(never)]
-fn foreign_now(ctx: &Disk) -> Option<&'static str> {
-    // A drive of ours may have come in the place of another system's, and has a table in its block 0 as well.
-    if let Ok(Some(_)) = ctx.find() { return None; }
-    ctx.whole(|| block_read(ctx, 0)).and_then(|b| holds::by_first_block(&b))
 }
 
 fn block_read(ctx: &Disk, lba: u64) -> Option<[u8; BLOCK]> {
@@ -6092,7 +6315,7 @@ fn block_flush_outcome(ctx: &Disk) -> (FlushOutcome, bool) {
     const FLUSH_TRIES: u32 = 3;
     let mut lost = false;
     for _ in 0..FLUSH_TRIES {
-        let Some(reply) = block_rpc(ctx, &[OP_FLUSH]) else { return (FlushOutcome::NoAnswer, lost) };
+        let Some(reply) = block_rpc(ctx, &[OP_FLUSH, ctx.which()]) else { return (FlushOutcome::NoAnswer, lost) };
         match reply.body().first() {
             Some(&BLK_OK) => return (FlushOutcome::Durable, lost),
             Some(&BLK_UNREACHABLE) => return (FlushOutcome::Unreachable, lost),

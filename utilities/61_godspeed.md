@@ -67,8 +67,8 @@ A bare `godspeed` prints its usage and fails (rule 1). Every command reads the s
 edit takes effect at the next command; there is nothing to reload.
 
 **It needs a filesystem.** The settings, what is fetched and what is installed are all kept on the disk, so on
-a machine where `drives flash` has not been run every command answers "no filesystem - run `drives flash`
-first" and does nothing else. The image's registry address is there all along, in the image; the settings
+a machine with no drive in use every command answers "no drive is in use - `drives` lists them"
+and does nothing else. The image's registry address is there all along, in the image; the settings
 file is written from it once there is a disk to write it to.
 
 ## 2. Registries

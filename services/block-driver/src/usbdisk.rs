@@ -100,6 +100,7 @@ fn serve(sectors: u64, ctx: &ServiceContext, p: &[u8], reply: crate::Reply) {
         reply.send(ctx, &[status]);
         return;
     }
+    if p[0] == super::OP_USE { return if p.get(1) == Some(&0) { reply.send(ctx, &[STATUS_OK]) } else { err(ctx) }; }
     if p[0] == super::OP_DISK {
         // There is one, and the host does not pass on what it calls itself.
         return match super::xhciblk::sectors_now(ctx) {
@@ -138,7 +139,7 @@ fn serve(sectors: u64, ctx: &ServiceContext, p: &[u8], reply: crate::Reply) {
         return;
     }
     if p.len() < 9 { return err(ctx); }
-    let lba = u64::from_le_bytes([p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8]]);
+    let lba = u64::from_le_bytes([p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8] & !super::IN_USE]); // there is one disk, so it is that one
     match p[0] {
         OP_READ_BLOCK => {
             let mut buf = [0u8; 512];

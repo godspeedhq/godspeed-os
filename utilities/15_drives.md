@@ -75,7 +75,14 @@ gsh> drives
   disc: read only
 ```
 
-(The models are examples.) **Every SATA disk is listed** (2027-01-01, `backlog/282`), and only drive 0 can be changed, checked, or opened by a path so far. Nothing is written to another.
+(The models are examples.) **Every SATA disk is listed** (2027-01-01, `backlog/282`). Only the one in use can be changed, checked, or opened by a path so far, or drive 0 while none is. Nothing is written to another.
+
+With none in use the list says so, and what to type:
+
+```
+  ssd: not in use
+  no drive is in use: `drives use ssd` chooses it
+```
 
 `empty` is a drive with no disc, and `getting a disc ready` can last half a minute after a new one is put in. Godspeed writes no disc, so a `CD-RW` is read only here too.
 The label is the disc's own, and `-` where it has none. Every subcommand that changes a drive refuses it.
@@ -128,6 +135,15 @@ reintroduced by reflex (cf. `14_poweroff.md`).
 Two things could be meant by "the current drive", and each has its own word:
 
 - **The drive the system lives on**: its settings, packages and keys, and every path from `/`. That is `drives use`.
+  The choice is written on the drive, so it is the same one in whichever socket it is. With none in use it is at once, and with one in use it is from the next start:
+
+  ```
+  gsh> drives use ssd2
+  ssd2, labelled 'archive', is in use from the next start
+    ssd is until then. `reboot now` starts again
+  ```
+
+  `drives use ssd` takes that back. With two drives marked, as when one from another machine is plugged in, none is in use until you choose (`docs/drives.md` 5).
 - **Where you are**: a drive and a folder on it. That is `cd`, which takes a drive too: `cd disc:projects`.
 
 `/` is always the drive in use and not the one you happen to be on. If it moved with `cd`, `copy HOLIDAY:a.jpg /users/default/a.jpg` could put the file back on the stick it came from.
@@ -136,7 +152,7 @@ Two things could be meant by "the current drive", and each has its own word:
 
 `flash` *formats*; `label` *names*. They are deliberately separate verbs:
 
-- `drives flash ssd` → working GSFS storage immediately. No label forced.
+- `drives flash ssd` → a GSFS drive, with no label forced. `drives use ssd` then puts it in use.
 - `drives set label archive for ssd` → give it one later; the same command relabels.
 - `drives clear label for ssd` → take it away.
 - `drives flash ssd as archive` → the one-shot convenience (format **and** label).
@@ -166,8 +182,8 @@ from the boot default - you might boot off drive 0 yet work on drive 1.)
 | Command | Effect | Persists? | Step |
 |---------|--------|-----------|------|
 | `drives` | list every drive: number, name, label, format, size, free space and model. The format is `GSFS`, `raw`, or the name of another system's file system (`FAT32`, `exFAT`, `NTFS`, `ext`, `FAT32+NTFS` for two partitions, `partitions` for a table whose contents are not known), which is not read yet | - | **3** |
-| `drives use <drive>` | the drive the system lives on: its settings and packages, and every path from `/`. By name, number or label, since it erases nothing. Drive 0 is the one in use whenever it can be (`backlog/282`), so this says whether it is | - | **3** |
-| `drives flash <drive> [as <label>] [force] [yes]` | format the drive as a GSFS data drive (asks `[y/N]` - it ERASES); optional label; usable at once. `fs` REFUSES a disk that holds another system's files or partitions, and one it could not read; the word `force` formats it anyway. The word `yes` answers the `[y/N]` in advance (the warning still prints), as for `seal`; like `force` it is recognised anywhere, so neither can be a label | data: yes | **3** |
+| `drives use <drive>` | the drive the system lives on: its settings and packages, and every path from `/`. By name, number or label, since it erases nothing. At once when none is in use, and otherwise from the next start (§3.2) | - | **3** |
+| `drives flash <drive> [as <label>] [force] [yes]` | format the drive as a GSFS data drive (asks `[y/N]` - it ERASES); optional label. It does not put the drive in use, which is `drives use`; the one that is in use stays so. `fs` REFUSES a disk that holds another system's files or partitions, and one it could not read; the word `force` formats it anyway. The word `yes` answers the `[y/N]` in advance (the warning still prints), as for `seal`; like `force` it is recognised anywhere, so neither can be a label | data: yes | **3** |
 | `drives set label <label> for <drive>`, `drives clear label for <drive>` | label a drive, label it anew, or take its label away; prints the old and the new. At most 31 plain characters, without `/` or `:`. Two drives may have the same one (§3) | data: yes | **3** |
 | `drives reset <drive> [force]` | un-format a drive back to raw (asks `[y/N]` - it ERASES the GSFS marker); the inverse of `flash`. NOT a secure wipe (data blocks remain) - a quick clean slate, mainly for re-testing the raw→flash path | data: yes | **3** |
 | `drives check [drive]` | verify (fsck): rebuild the bitmap/free count, report CRC failures and names a folder holds twice (it removes neither) | data: yes | **3** |
@@ -229,7 +245,7 @@ single narrow `ipc_send = ["fs"]` cap (plus its own endpoint for the reply-cap p
 > `files` broker the shell forwards command lines to - not one service per verb. Not
 > needed now (`fs` is the gate), recorded so the option is on the table.
 
-After a flash the drive is **usable immediately** - no reboot. A reboot only *proves*
+After a flash, `drives use` makes the drive the machine's own **at once** when none was in use - no reboot. A reboot only *proves*
 persistence (the bytes survive a power-cycle); it is never part of the workflow.
 
 ## 8. Build order (mirrors `docs/drives.md` §8)

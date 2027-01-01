@@ -101,6 +101,7 @@ Boot the OS with the blanked stick attached, then at the `gsh>` prompt:
 
 ```
 drives flash 0 as data               <- blank disk: no 'force' needed. formats as GSFS, labelled "data"
+drives use 0                         <- puts it in use: settings, packages and `/` are on it
 ```
 
 If the stick still has a partition table (you skipped the blanking), `fs` refuses it and tells you to

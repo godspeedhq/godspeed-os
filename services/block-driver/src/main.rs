@@ -304,8 +304,13 @@ const OP_DISC_READ: u8 = 9;
 /// model: 40, in spaces where it gives none]. Disk 0 is the one the machine's files are on. The others are found when disk 0 is asked about, and each
 /// keeps its number while this runs, whatever else comes or goes.
 ///
-/// WHICH DISK A REQUEST IS FOR: the last byte of its block number, or for OP_CAPACITY and OP_FLUSH a byte after the operation. 0, or no byte, is disk 0.
+/// WHICH DISK A REQUEST IS FOR: the last byte of its block number, or for OP_CAPACITY, OP_FLUSH and the two here a byte after the operation. 0, or no byte, is disk 0.
 const OP_DISK: u8 = 10;
+/// [OP_USE, which:u8] -> [STATUS_OK]: that disk is the one in use, and no other is written to.
+const OP_USE: u8 = 11;
+/// Beside the disk's number in a request: it is for the one in use. Every write has it. A driver that started again has been told of none, and its
+/// numbers may be other than the last one's, so it answers `STATUS_UNNAMED` until `fs` has found its own mark again and asked `OP_USE`.
+const IN_USE: u8 = 0x80;
 /// The most disks there can be.
 const DISKS_MAX: usize = 8;
 const DISK_SATA: u8 = 1;
@@ -323,6 +328,8 @@ const STATUS_UNREACHABLE: u8 = 2;
 const STATUS_LOST: u8 = 3;
 /// The disc drive is still at it: ask again (`OP_DISC_READ`).
 const STATUS_BUSY: u8 = 4;
+/// The request is for the disk in use, and this driver has not been told which that is (`OP_USE`).
+const STATUS_UNNAMED: u8 = 5;
 
 /// Drive the AHCI controller directly, through the BAR the kernel granted this service.
 fn backend_run(ctx: &ServiceContext, m: &godspeed::driver::Registers) -> ! { ahci::run(ctx, m) }

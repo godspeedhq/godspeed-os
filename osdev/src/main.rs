@@ -259,7 +259,7 @@ fn format_superblock(path: &str) {
     sb[48..56].copy_from_slice(&root_first_block.to_le_bytes());
     sb[56..64].copy_from_slice(&root_block_count.to_le_bytes());
     sb[64..72].copy_from_slice(&free_blocks.to_le_bytes());
-    sb[72..76].copy_from_slice(&0u32.to_le_bytes());           // flags (DEFAULT clear)
+    sb[72..76].copy_from_slice(&1u32.to_le_bytes());           // flags: the drive in use, as after `drives use`
     sb[76] = 0;                                                // label_len
     sb[108..116].copy_from_slice(&journal_start.to_le_bytes());
     sb[116..124].copy_from_slice(&journal_blocks.to_le_bytes());
@@ -2512,7 +2512,7 @@ fn run_drives_raw_test() {
     let log = boot_ahci_qemu(&img_str, &persist_str, "build/tests/drives_raw.log", 25);
 
     let capacity = log.contains("fs: disk capacity =");           // OP_CAPACITY round-trip
-    let no_fs    = log.contains("fs: no filesystem") && log.contains("awaiting drives flash");
+    let no_fs    = log.contains("fs: no filesystem (no drive is marked as in use");
     let serving  = log.contains("fs: serving file API");          // fs stayed up
     let not_formatted = !log.contains("fs: mounted GSFS");         // did NOT auto-format
     let no_panic = !log.contains("KERNEL PANIC");

@@ -325,7 +325,7 @@ format's birth, and never revisit the ceiling.
   update the session's current-directory inode).
 - **Still bounded & loud:** fixed inode count, fixed name length, contiguous extents
   (no reclamation yet, Phase-1 carry-over); bad magic still refuses to mount (§3.12).
-- **The `label` + `flags(DEFAULT)` superblock fields** are what `drives` uses for
+- **The `label` + `flags(DEFAULT)` superblock fields** (as built, bit 0 of the flags is "in use" and bit 1 "in use from the next start", `docs/drives.md` 5) are what `drives` uses for
   drive identity (invariant 11) and the persistent default drive (`docs/drives.md`).
 
 This supersedes the flat §6 format as the target; the flat version remains the

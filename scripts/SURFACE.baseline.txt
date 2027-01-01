@@ -592,6 +592,8 @@ gs fs variant DiscState::Failed{key:u8,code:u8,qualifier:u8}
 gs fs variant DiscState::NoDrive
 gs fs variant DiscState::Ready{blocks:u32,block_size:u32}
 gs fs variant DiskHolds::InUse
+gs fs variant DiskHolds::Marked
+gs fs variant DiskHolds::Next
 gs fs variant DiskHolds::Nothing
 gs fs variant DiskHolds::Ours
 gs fs variant DiskHolds::Theirs

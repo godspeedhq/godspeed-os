@@ -54,12 +54,12 @@ always said**, since with two plugged in a default would sooner or later erase t
 
 `drives check` and `drives scrub` destroy nothing, and mean the one in use when no drive is said. `drives use` erases nothing either, and takes a label.
 
-`drives flash` needs no restart: the drive can be used at once. `fs` refuses to format a disk that holds another system's files or partitions, or one that it could not read,
+`drives flash` needs no restart. `fs` refuses to format a disk that holds another system's files or partitions, or one that it could not read,
 unless `force` is given. The whole drive is for files, but for 1 MiB at the front with its partition table (`docs/persistence.md` 6.19).
 
 A disc's label was written when it was burned and cannot be changed. Nothing keeps a name of this machine's own for such a drive: one drive would be called two things on two machines.
 
-## 5. Which one is in use (decided 2027-01-01, `backlog/282`, not built: it is drive 0)
+## 5. Which one is in use (built 2027-01-01, `backlog/282`)
 
 Which drive is in use is written on the drive itself, so that it is the same one in whichever socket it is.
 
@@ -71,6 +71,11 @@ Which drive is in use is written on the drive itself, so that it is the same one
 
 - **Formatting only formats.** It never makes a drive the one in use, or the first of several to be formatted would become it by the order they were typed in.
 - With none in use, `drives use` takes effect at once. With one in use it takes effect at the next restart, since programs have their settings and packages open on the other.
+- A choice for the next start can be taken back before it: `drives use` with the drive that is in use. If `fs` alone starts again first, that is the next start as well.
+- **Moving the mark never leaves two.** The others lose it before the chosen drive gets it, so a power cut between leaves none in use, or the choice still to be finished at the next start.
+- **Only the drive in use is written to**, and `block-driver` holds to that as well as `fs`. A driver that starts again is told of no drive, and may count them otherwise than the last one did. So it
+  writes nothing until `fs` has read the mark again, which it does by itself.
+- **A drive unplugged or exchanged while it runs** is not touched again until it has been asked what it is and the marks have been read anew.
 - Nothing is moved: settings and packages stay on the drive they are on.
 - Only a GSFS drive can be used so. Another is refused, and `cd` is how to look at it.
 
