@@ -51,7 +51,7 @@ always said**, since with two plugged in a default would sooner or later erase t
 `drives check` and `drives scrub` destroy nothing, and mean the one in use when no drive is said. `drives use` erases nothing either, and takes a label.
 
 `drives flash` needs no restart: the drive can be used at once. `fs` refuses to format a disk that holds another system's files or partitions, or one that it could not read,
-unless `force` is given.
+unless `force` is given. The whole drive is for files, but for 1 MiB at the front with its partition table (`docs/persistence.md` 6.19).
 
 A disc's label was written when it was burned and cannot be changed. Nothing keeps a name of this machine's own for such a drive: one drive would be called two things on two machines.
 

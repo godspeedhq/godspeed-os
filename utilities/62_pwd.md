@@ -9,7 +9,8 @@
 ## 1. Purpose
 
 `pwd` prints the whole path of the current folder - the one a bare name like `notes.txt` means, and the
-one `cd` moves. The prompt is a plain `gsh> ` and does not show it, so this is how you ask.
+one `cd` moves. The prompt is a plain `gsh> ` and does not show it, so this is how you ask. On another drive it is `gsh:HOLIDAY> `,
+which names the drive and not the folder.
 
 ```text
 gsh> pwd

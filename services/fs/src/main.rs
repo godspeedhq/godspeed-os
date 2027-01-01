@@ -37,6 +37,7 @@ use gs::ipc::Message;
 mod crc32;
 use crc32::crc32;
 mod holds;
+use holds::parts;
 use holds::{Holds, BLOCK};
 
 // ── On-disk format - MUST match `osdev format_superblock` (persistence.md §6.6/§6.10/§6.15). ──
@@ -381,6 +382,96 @@ const FS_FOREIGN: u8 = 6;    // the disk carries someone else's partition table 
                              // rather than formatted - see `theirs`. Distinct from FS_ERR so the
                              // client can explain WHY and offer the deliberate override.
 
+/// This service, and the part of the drive that holds its files (`parts`, `backlog/282`). Every block it names is counted from that part's first,
+/// so nothing above the requests to `block-driver` knows there is anything else on the drive. A drive made before there were parts, or too small
+/// for them, is files from block 0.
+pub struct Disk { ctx: ServiceContext, part: core::cell::Cell<parts::Part> }
+
+/// The whole drive, whatever its size is: `blocks` is only asked of a part.
+const WHOLE: parts::Part = parts::Part { first: 0, blocks: 0 };
+
+impl core::ops::Deref for Disk {
+    type Target = ServiceContext;
+    fn deref(&self) -> &ServiceContext { &self.ctx }
+}
+
+impl Disk {
+    /// The block of the drive that a block of the files is.
+    fn on_drive(&self, lba: u64) -> u64 { self.part.get().first + lba }
+
+    /// `f`, with blocks counted from the drive's own first.
+    fn whole<T>(&self, f: impl FnOnce() -> T) -> T {
+        let was = self.part.replace(WHOLE);
+        let got = f();
+        self.part.set(was);
+        got
+    }
+
+    /// The part of the drive in the machine that holds the files, `None` when there is no such table, and `Err` when the drive did not say.
+    #[inline(never)]
+    fn find(&self) -> Result<Option<parts::Part>, ()> {
+        let blocks = drive_blocks(self).ok_or(())?;
+        let mut unread = false;
+        let found = self.whole(|| parts::find(blocks, crc32::crc32_after, |at| { let b = block_read(self, at); unread |= b.is_none(); b }));
+        if found.is_none() && unread { return Err(()); }
+        Ok(found)
+    }
+
+    /// Use the part that holds the files, before a mount.
+    fn look(&self) -> Result<(), ()> {
+        let part = self.find()?.unwrap_or(WHOLE);
+        if part != self.part.replace(part) && part != WHOLE {
+            self.log_fmt(format_args!("fs: the drive has a partition table, and its files begin at block {}", part.first));
+        }
+        Ok(())
+    }
+
+    /// What the whole drive holds.
+    fn holds(&self) -> Holds {
+        match self.find() {
+            Ok(Some(_)) => return Holds::Ours,
+            Ok(None) => {}
+            Err(()) => return Holds::Unread,
+        }
+        let Some(blocks) = drive_blocks(self) else { return Holds::Unread };
+        self.whole(|| holds::holds(blocks, |at| block_read(self, at)))
+    }
+
+    /// Divide the drive for a new filesystem, and say how many blocks its files have.
+    #[inline(never)]
+    fn divide(&self) -> Result<u64, &'static str> {
+        let blocks = drive_blocks(self).filter(|&n| n > 0).ok_or("the drive does not answer")?;
+        let Some(part) = parts::layout(blocks) else { self.part.set(WHOLE); return Ok(blocks) };
+        // A name for this drive that differs from other drives': the clock and the processor's count, mixed. Nothing rests on it being secret.
+        let mut id = [0u8; 16];
+        let (now, count) = (gs::task::epoch_secs_monotonic(self), gs::driver::wait::ticks(self));
+        for (i, four) in id.chunks_exact_mut(4).enumerate() {
+            let mut from = [i as u8; 25];
+            from[..8].copy_from_slice(&now.to_le_bytes());
+            from[8..16].copy_from_slice(&count.to_le_bytes());
+            from[16..24].copy_from_slice(&blocks.to_le_bytes());
+            four.copy_from_slice(&crc32(&from).to_le_bytes());
+        }
+        id[7] = id[7] & 0x0F | 0x40; // the marks of a name made by chance (RFC 9562, version 4)
+        id[8] = id[8] & 0x3F | 0x80;
+        if !self.whole(|| parts::write(blocks, id, crc32::crc32_after, |at, b| block_write(self, at, b))) { return Err("the partition table could not be written"); }
+        self.part.set(part);
+        self.log_fmt(format_args!("fs: partition table written, and the files begin at block {}", part.first));
+        Ok(part.blocks)
+    }
+
+    /// Take away every mark by which the drive is known to hold files.
+    fn wipe(&self) -> bool {
+        let z = [0u8; BLOCK];
+        let Some(blocks) = drive_blocks(self).filter(|&n| n > 1) else { return false };
+        let part = self.part.get();
+        // The files' own two first: with the table gone, nothing says where they are.
+        (part == WHOLE || block_write(self, 0, &z) && block_write(self, part.blocks - 1, &z))
+            && self.whole(|| (part == WHOLE || block_write(self, 1, &z)) && block_write(self, 0, &z) && block_write(self, blocks - 1, &z))
+            && { self.part.set(WHOLE); true }
+    }
+}
+
 /// What the disk holds that is another system's, if it does, so a refusal can say what it is protecting.
 ///
 /// **Why this exists.** On the Raspberry Pi there is exactly ONE storage device, and it is the card the
@@ -393,8 +484,8 @@ const FS_FOREIGN: u8 = 6;    // the disk carries someone else's partition table 
 ///
 /// `None` when the disk may be erased, and otherwise the status that says why not.
 #[inline(never)]
-fn theirs(ctx: &ServiceContext, blocks: u64, to: &str) -> Option<u8> {
-    match holds::holds(blocks, |at| block_read(ctx, at)) {
+fn theirs(ctx: &Disk, to: &str) -> Option<u8> {
+    match ctx.holds() {
         Holds::Theirs(name) => {
             ctx.log_fmt(format_args!("fs: REFUSED to {} - the disk holds {}. On a board that boots from it, it would not boot again. Force to override.", to, name.as_str()));
             Some(FS_FOREIGN)
@@ -736,6 +827,7 @@ const MOUNT_RETRY_MS: u64 = 20;
 #[allow(unsafe_code)] // the exported entry symbol - see the crate attribute
 #[no_mangle]
 pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
+    let ctx = Disk { ctx, part: core::cell::Cell::new(WHOLE) };
     // Name this service in the trace ring. It cannot ask what it is called (identity is not ambient),
     // so a traced service says - see `sdk::trace` for why that costs nothing in trust.
     gs::trace::as_name(&ctx, "fs");
@@ -1123,7 +1215,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
 }
 
 #[cfg(feature = "selftest")]
-fn self_test(ctx: &ServiceContext, fs: &mut Fs) {
+fn self_test(ctx: &Disk, fs: &mut Fs) {
     const GREET: &[u8] = b"/greeting";
     const GREET_DATA: &[u8] = b"hello, persistence!";
     const DIR: &[u8] = b"/etc";
@@ -1180,7 +1272,7 @@ fn self_test(ctx: &ServiceContext, fs: &mut Fs) {
 /// needed anywhere. Creates the file if absent (boot 1), then always verifies (boot 2 proves
 /// it survived the reboot).
 #[cfg(feature = "selftest")]
-fn large_file_check(ctx: &ServiceContext, fs: &mut Fs) {
+fn large_file_check(ctx: &Disk, fs: &mut Fs) {
     const BIG: &[u8] = b"/big.bin";
     const N: u64 = 200 * 1024; // 204800 bytes - ~57 chunks
     let pat = |k: u64| -> u8 { (k.wrapping_mul(131).wrapping_add(7) & 0xFF) as u8 };
@@ -1223,7 +1315,7 @@ fn large_file_check(ctx: &ServiceContext, fs: &mut Fs) {
 /// replays the committed transaction from the journal - so the file is present with the right
 /// bytes, proving the write was atomic and survived the crash.
 #[cfg(feature = "journal-crash-test")]
-fn journal_crash_test(ctx: &ServiceContext, fs: &mut Fs) {
+fn journal_crash_test(ctx: &Disk, fs: &mut Fs) {
     const F: &[u8] = b"/jcrash.txt";
     const D: &[u8] = b"journal crash consistency proof";
     let mut buf = [0u8; MAX_FILE_BYTES];
@@ -1259,7 +1351,7 @@ fn journal_crash_test(ctx: &ServiceContext, fs: &mut Fs) {
 /// Verify the read-back exactly. Boot 2: the same `/frag.bin` is re-read across the reboot,
 /// proving the extent list persists. The disk is small (set by `osdev test fs-frag`).
 #[cfg(feature = "frag-test")]
-fn frag_test(ctx: &ServiceContext, fs: &mut Fs) {
+fn frag_test(ctx: &Disk, fs: &mut Fs) {
     const FRAG: &[u8] = b"/frag.bin";
     const NB: u64 = 20 * DATA_PAYLOAD as u64; // 20 data blocks - far larger than any gap
     let pat = |k: u64| -> u8 { (k.wrapping_mul(151).wrapping_add(13) & 0xFF) as u8 };
@@ -1327,7 +1419,7 @@ fn frag_test(ctx: &ServiceContext, fs: &mut Fs) {
 
 /// Read `n` bytes of `path` in streaming chunks and check the deterministic pattern.
 #[cfg(feature = "frag-test")]
-fn frag_verify(ctx: &ServiceContext, fs: &Fs, path: &[u8], n: u64, pat: impl Fn(u64) -> u8) -> bool {
+fn frag_verify(ctx: &Disk, fs: &Fs, path: &[u8], n: u64, pat: impl Fn(u64) -> u8) -> bool {
     let mut buf = [0u8; MAX_FILE_BYTES];
     let mut off = 0u64;
     while off < n {
@@ -1371,7 +1463,7 @@ fn frag_name(buf: &mut [u8; 12], n: u32) -> &[u8] {
 /// airtight: the home blocks were zeros (a zero block fails the data CRC), so a correct read can
 /// only mean the journal supplied the data - proving the chunk was crash-atomic, not torn.
 #[cfg(feature = "data-journal-test")]
-fn data_journal_test(ctx: &ServiceContext, fs: &mut Fs) {
+fn data_journal_test(ctx: &Disk, fs: &mut Fs) {
     const F: &[u8] = b"/jdata.bin";
     const N: u64 = 4 * DATA_PAYLOAD as u64; // 4 data blocks - comfortably within the journal
     let pat = |k: u64| -> u8 { (k.wrapping_mul(193).wrapping_add(29) & 0xFF) as u8 };
@@ -1479,7 +1571,7 @@ impl LoseReply {
 
     /// True if this reply should be swallowed. Fires once, for one op, and never on a shipping build.
     #[cfg(feature = "lose-reply-test")]
-    pub fn swallow(&mut self, ctx: &ServiceContext, op: u8) -> bool {
+    pub fn swallow(&mut self, ctx: &Disk, op: u8) -> bool {
         if !self.armed || op != OP_MOVE { return false; }
         self.armed = false;
         ctx.log("fs: [lose-reply-test] the MOVE completed - dropping its reply so the client retries");
@@ -1487,7 +1579,7 @@ impl LoseReply {
     }
     #[cfg(not(feature = "lose-reply-test"))]
     #[inline(always)]
-    pub fn swallow(&mut self, _ctx: &ServiceContext, _op: u8) -> bool { false }
+    pub fn swallow(&mut self, _ctx: &Disk, _op: u8) -> bool { false }
 }
 
 /// The OTHER side of a lost reply, and the one `lose-reply-test` cannot reach.
@@ -1519,7 +1611,7 @@ impl DropRequest {
     /// True if this REQUEST should be discarded unserved. Fires once, for one op, and never on a
     /// shipping build - the same shape and the same guarantee as `LoseReply::swallow`.
     #[cfg(feature = "drop-request-test")]
-    pub fn discard(&mut self, ctx: &ServiceContext, op: u8) -> bool {
+    pub fn discard(&mut self, ctx: &Disk, op: u8) -> bool {
         if !self.armed || op != OP_MOVE { return false; }
         self.armed = false;
         ctx.log("fs: [drop-request-test] discarding a MOVE BEFORE it runs - the client will time out \
@@ -1528,19 +1620,19 @@ impl DropRequest {
     }
     #[cfg(not(feature = "drop-request-test"))]
     #[inline(always)]
-    pub fn discard(&mut self, _ctx: &ServiceContext, _op: u8) -> bool { false }
+    pub fn discard(&mut self, _ctx: &Disk, _op: u8) -> bool { false }
 }
 
 /// Counter ticks in `ms` milliseconds, never zero: the unit the cycle accounting below is kept in, and
 /// the divisor that turns it back into time. One tick when the counter is uncalibrated.
-fn ticks_in_ms(ctx: &ServiceContext, ms: u64) -> u64 {
+fn ticks_in_ms(ctx: &Disk, ms: u64) -> u64 {
     match gs::driver::wait::ticks_per_10ms(ctx) {
         0 => 1,
         per_10ms => (per_10ms.saturating_mul(ms) / 10).max(1),
     }
 }
 
-fn reply_nonblocking<E>(r: Result<(), E>, ctx: &ServiceContext, fails: &mut u32) {
+fn reply_nonblocking<E>(r: Result<(), E>, ctx: &Disk, fails: &mut u32) {
     if r.is_err() {
         *fails = fails.saturating_add(1);
         if *fails == 1 || *fails % 64 == 0 {
@@ -1550,7 +1642,7 @@ fn reply_nonblocking<E>(r: Result<(), E>, ctx: &ServiceContext, fails: &mut u32)
     }
 }
 
-fn serve(ctx: &ServiceContext, vol: &mut Option<Fs>, capacity: u64, unreadable: bool, p: &[u8], reply: gs::cap::Cap,
+fn serve(ctx: &Disk, vol: &mut Option<Fs>, capacity: u64, unreadable: bool, p: &[u8], reply: gs::cap::Cap,
          reply_fails: &mut u32, lose: &mut LoseReply) {
     // Split the CORRELATION TAG off the front. A name-addressed request carries one byte the client
     // chose, and its reply carries the same byte back, so the client can tell an answer to ITS question
@@ -1660,7 +1752,7 @@ fn serve(ctx: &ServiceContext, vol: &mut Option<Fs>, capacity: u64, unreadable: 
 
 /// `slow-replies` (TEST BUILDS ONLY): hold the reply, so `osdev test quit` sees a slow disk in QEMU.
 #[cfg(feature = "slow-replies")]
-fn slow_reply(ctx: &ServiceContext, op: u8) {
+fn slow_reply(ctx: &Disk, op: u8) {
     let long = matches!(op & 0x7F, OP_DELETE_TREE | OP_CHECK | OP_SCRUB | OP_FLASH);
     gs::task::sleep_ms(ctx, if long { 4000 } else { 700 });
 }
@@ -1681,7 +1773,7 @@ fn slow_reply(ctx: &ServiceContext, op: u8) {
 /// on 2026-09-20 that alone made the selftest format the machine's real disk during boot, taking
 /// `fs-all` from 25 of 25 to 2 of 25 with no suite typing `flash`. If an arm needs a fresher capacity,
 /// refresh it at the CALLER (see the serve loop), where the selftest is not involved.
-fn serve_once(ctx: &ServiceContext, vol: &mut Option<Fs>, capacity: u64, unreadable: bool, p: &[u8],
+fn serve_once(ctx: &Disk, vol: &mut Option<Fs>, capacity: u64, unreadable: bool, p: &[u8],
               tag: u8, reply: gs::cap::Cap, out: &mut [u8], out_len: &mut usize, caller: Caller) {
     // The probe's requests are not an operator's: say nothing per request.
     let quiet = caller == Caller::Probe;
@@ -1784,7 +1876,7 @@ fn serve_once(ctx: &ServiceContext, vol: &mut Option<Fs>, capacity: u64, unreada
             // gone stale. Treating that as "no disk" would unmount a healthy filesystem over a
             // transient, which is the same single-noisy-read mistake that made the disk flap 72 times
             // earlier today. On no answer we keep what we had and report it unchanged.
-            let capacity = match block_capacity(ctx) {
+            let capacity = match drive_blocks(ctx) {
                 Some(0) => {
                     if let Some(f) = vol.as_mut() {
                         ctx.log("fs: the device reports no capacity - dropping the mount (disk removed)");
@@ -1823,7 +1915,7 @@ fn serve_once(ctx: &ServiceContext, vol: &mut Option<Fs>, capacity: u64, unreada
                 send(&out[..28 + ll]);
             } else {
                 let mut name = None;
-                out[26] = match if capacity == 0 { Holds::Nothing } else { holds::holds(capacity, |at| block_read(ctx, at)) } {
+                out[26] = match if capacity == 0 { Holds::Nothing } else { ctx.holds() } {
                     Holds::Nothing => DISK_BLANK,
                     Holds::Theirs(n) => { name = Some(n); DISK_THEIRS }
                     Holds::Unknown => DISK_UNKNOWN,
@@ -1855,7 +1947,7 @@ fn serve_once(ctx: &ServiceContext, vol: &mut Option<Fs>, capacity: u64, unreada
             // single-storage board (the Pi) this disk is also the boot medium - see `theirs`.
             // The force flag rides in the op byte's high bit so the wire format is unchanged.
             if !forced {
-                if let Some(status) = theirs(ctx, capacity, "format") {
+                if let Some(status) = theirs(ctx, "format") {
                     send(&[status]);
                     return;
                 }
@@ -1865,7 +1957,7 @@ fn serve_once(ctx: &ServiceContext, vol: &mut Option<Fs>, capacity: u64, unreada
             // Formatting replaces the volume, so what the old one handed out goes first (A10-5's
             // OP_FLASH site, which the revokes at the other three missed; backlog/90 D26).
             if let Some(old) = vol.as_mut() { old.revoke_all_open(ctx); }
-            match Fs::format_into(ctx, capacity, label, vol) {
+            match Fs::format_into(ctx, label, vol) {
                 Ok(()) => {
                     // A fresh disk carries the standard tree (`docs/filesystem-layout.md`, L1): the
                     // only folder names `fs` knows. A disk that formatted but could not take the
@@ -1917,13 +2009,11 @@ fn serve_once(ctx: &ServiceContext, vol: &mut Option<Fs>, capacity: u64, unreada
             else {
                 // Same protection as OP_FLASH: reset zeroes block 0, which on a foreign disk is the
                 // partition table / boot sector. Refuse unless explicitly forced.
-                if let Some(status) = if forced { None } else { theirs(ctx, capacity, "reset") } {
+                if let Some(status) = if forced { None } else { theirs(ctx, "reset") } {
                     send(&[status]);
                     return;
                 }
-                let z = [0u8; BLOCK];
-                let ok = block_write(ctx, 0, &z) && block_write(ctx, capacity - 1, &z);
-                if ok {
+                if ctx.wipe() {
                     // A10-5: the strongest case of the three - the disk has just been ERASED, so every
                     // outstanding file cap names something that no longer exists anywhere.
                     if let Some(f) = vol.as_mut() { f.revoke_all_open(ctx); }
@@ -2170,7 +2260,7 @@ fn serve_once(ctx: &ServiceContext, vol: &mut Option<Fs>, capacity: u64, unreada
 /// after the cap check), so reaching here means the caller holds a real, live cap. We resolve the
 /// resource id → the open file's path, enforce that the operation needs **≤ the validated right**
 /// (the load-bearing non-escalation check, §7.3 - a READ cap can never write), and act.
-fn serve_filecap(ctx: &ServiceContext, vol: &mut Option<Fs>, rid: u64, right: u8, unreadable: bool, p: &[u8], reply: gs::cap::Cap,
+fn serve_filecap(ctx: &Disk, vol: &mut Option<Fs>, rid: u64, right: u8, unreadable: bool, p: &[u8], reply: gs::cap::Cap,
                  reply_fails: &mut u32) {
     // THE CORRELATION TAG, which this protocol lacked while the NAMED one in this same file has
     // always had it. Byte 0 of the request, echoed at byte 0 of every reply.
@@ -2313,7 +2403,7 @@ impl Fs {
     /// (LBA 0) is unreadable or fails its CRC (GSFS0008). The backup is located via the device
     /// capacity, so it works even when the primary is unreadable (no chicken-and-egg). On a
     /// successful fallback the primary is healed (rewritten from the backup).
-    fn read_superblock(ctx: &ServiceContext) -> Result<[u8; BLOCK], &'static str> {
+    fn read_superblock(ctx: &Disk) -> Result<[u8; BLOCK], &'static str> {
         let primary = block_read(ctx, 0);
         if let Some(ref b) = primary {
             if Self::sb_valid(b) { return Ok(*b); }
@@ -2375,7 +2465,8 @@ impl Fs {
     /// Writing through `&mut` gives the struct literal one destination and one existence. Nothing about
     /// the filesystem changed - this is CLAUDE.md 26.6.1's rule applied to a working set that was small
     /// all along and merely duplicated.
-    fn mount_into(ctx: &ServiceContext, out: &mut Option<Fs>) -> Result<(), &'static str> {
+    fn mount_into(ctx: &Disk, out: &mut Option<Fs>) -> Result<(), &'static str> {
+        ctx.look().map_err(|()| E_IO)?;
         let sb = Self::read_superblock(ctx)?;
         // Feature policy (GSFS0008, §6.15). The masks are valid because `sb_valid` (above) covers
         // them under the superblock CRC. An `incompat` bit this build doesn't know means the
@@ -2469,7 +2560,7 @@ impl Fs {
     // Reads honor staged writes (read-your-writes) so an op sees its own changes.
 
     /// Read a block, returning the staged version if this transaction has written `lba`.
-    fn tb_read(&self, ctx: &ServiceContext, lba: u64) -> Option<[u8; BLOCK]> {
+    fn tb_read(&self, ctx: &Disk, lba: u64) -> Option<[u8; BLOCK]> {
         if self.txn_active {
             let mut i = self.txn_n;
             while i > 0 {
@@ -2495,7 +2586,7 @@ impl Fs {
 
     /// Write a block: stage it in the active transaction (de-duplicating by `lba`), else write
     /// through to disk. Staging overflow is recorded and surfaces as a loud commit failure.
-    fn tb_write(&mut self, ctx: &ServiceContext, lba: u64, data: &[u8; BLOCK]) -> bool {
+    fn tb_write(&mut self, ctx: &Disk, lba: u64, data: &[u8; BLOCK]) -> bool {
         // Any metadata block changing ends the lookup `walk` kept (`WalkCache`).
         self.walk_cache.set(WalkCache::EMPTY);
         if self.txn_active {
@@ -2534,7 +2625,7 @@ impl Fs {
     /// the two: a transient heals (loudly, so every occurrence stays countable evidence of the
     /// underlying read-path bug); real bit-rot fails twice and is reported exactly as before. The
     /// staged-write path is exempt (memory, not a device read).
-    fn td_read(&self, ctx: &ServiceContext, lba: u64) -> Option<[u8; BLOCK]> {
+    fn td_read(&self, ctx: &Disk, lba: u64) -> Option<[u8; BLOCK]> {
         let mut blk = self.tb_read(ctx, lba)?;
         if u32_at(&blk, DIR_CRC_OFF) != crc32(&blk[..DIR_REC_REGION]) {
             // Three re-reads with a breather between, because one immediate re-read was defeated on
@@ -2605,7 +2696,7 @@ impl Fs {
     }
 
     /// Directory-block write: stamp both CRC trailers, then stage/through via `tb_write`.
-    fn td_write(&mut self, ctx: &ServiceContext, lba: u64, blk: &mut [u8; BLOCK]) -> bool {
+    fn td_write(&mut self, ctx: &Disk, lba: u64, blk: &mut [u8; BLOCK]) -> bool {
         let c = crc32(&blk[..DIR_REC_REGION]);
         blk[DIR_CRC_OFF..DIR_CRC_OFF + 4].copy_from_slice(&c.to_le_bytes());
         dir_times_stamp(blk);
@@ -2623,11 +2714,11 @@ impl Fs {
     /// itself with these, so the count is of ALL trips rather than the metadata ones I happened to
     /// instrument first - that partial count is what made a 19-second request look like 14 seconds of
     /// `fs` compute, when the journal writes it does not see are the obvious other candidate.
-    fn blk_begin(&self, ctx: &ServiceContext) -> u64 {
+    fn blk_begin(&self, ctx: &Disk) -> u64 {
         self.blk_ops.set(self.blk_ops.get().saturating_add(1));
         gs::driver::wait::ticks(ctx)
     }
-    fn blk_end(&self, ctx: &ServiceContext, t0: u64) {
+    fn blk_end(&self, ctx: &Disk, t0: u64) {
         self.blk_cycles.set(self.blk_cycles.get()
             .saturating_add(gs::driver::wait::ticks(ctx).saturating_sub(t0)));
     }
@@ -2637,13 +2728,13 @@ impl Fs {
     /// and the Pi 2's `drives check` reported "176 block ops, 0% of it inside them" for a 76 s walk whose
     /// 176 were only the bitmap and directory blocks (2026-10-27). That reads as 76 s of `fs` compute,
     /// which it is not. The walks read through these now, so the line counts what they actually do.
-    fn data_read_m(&self, ctx: &ServiceContext, lba: u64) -> Option<[u8; BLOCK]> {
+    fn data_read_m(&self, ctx: &Disk, lba: u64) -> Option<[u8; BLOCK]> {
         let t = self.blk_begin(ctx);
         let got = data_read(ctx, lba);
         self.blk_end(ctx, t);
         got
     }
-    fn block_read_m(&self, ctx: &ServiceContext, lba: u64) -> Option<[u8; BLOCK]> {
+    fn block_read_m(&self, ctx: &Disk, lba: u64) -> Option<[u8; BLOCK]> {
         let t = self.blk_begin(ctx);
         let got = block_read(ctx, lba);
         self.blk_end(ctx, t);
@@ -2651,7 +2742,7 @@ impl Fs {
     }
     /// Zero one run of bitmap blocks for `check` (`(first, len)` relative to `bitmap_start`), metered.
     /// `None` is nothing to do. A refused write fails the check, as the whole-bitmap zero did.
-    fn zero_bitmap_run(&self, ctx: &ServiceContext, run: Option<(u64, u64)>) -> Result<(), &'static str> {
+    fn zero_bitmap_run(&self, ctx: &Disk, run: Option<(u64, u64)>) -> Result<(), &'static str> {
         let Some((first, len)) = run else { return Ok(()) };
         let t = self.blk_begin(ctx);
         let ok = block_write_zeros(ctx, self.bitmap_start + first, len);
@@ -2661,7 +2752,7 @@ impl Fs {
 
     /// Flush the device, and move `epoch` on when anything accepted before may be lost. A device that answers
     /// "refused" has every write it was sent, so that alone moves nothing.
-    fn flush(&self, ctx: &ServiceContext) -> FlushOutcome {
+    fn flush(&self, ctx: &Disk) -> FlushOutcome {
         let (outcome, lost) = block_flush_outcome(ctx);
         if lost || matches!(outcome, FlushOutcome::NoAnswer | FlushOutcome::Unreachable) {
             self.epoch.set(self.epoch.get().wrapping_add(1));
@@ -2673,7 +2764,7 @@ impl Fs {
         outcome
     }
 
-    fn durable_or_warn(&self, ctx: &ServiceContext) -> bool {
+    fn durable_or_warn(&self, ctx: &Disk) -> bool {
         let t_blk = self.blk_begin(ctx);
         let outcome = self.flush(ctx);
         self.blk_end(ctx, t_blk);
@@ -2732,7 +2823,7 @@ impl Fs {
     /// transaction was armed by a `/cutme…` path. Announced loudly and counted down, because a
     /// window nobody can see is no more aimable than one that lasts a microsecond.
     #[cfg(feature = "crash-window")]
-    fn crash_window(&mut self, ctx: &ServiceContext) {
+    fn crash_window(&mut self, ctx: &Disk) {
         if !self.crash_window_armed { return; }
         self.crash_window_armed = false;
         ctx.log_fmt(format_args!(
@@ -2746,9 +2837,9 @@ impl Fs {
                  A boot after a cut inside it must say `journal recovered`.");
     }
     #[cfg(not(feature = "crash-window"))]
-    fn crash_window(&mut self, _ctx: &ServiceContext) {}
+    fn crash_window(&mut self, _ctx: &Disk) {}
 
-    fn commit_txn(&mut self, ctx: &ServiceContext) -> Result<(), &'static str> {
+    fn commit_txn(&mut self, ctx: &Disk) -> Result<(), &'static str> {
         if self.replay_owed.get() {
             self.abort_txn();
             return Err("an earlier write must be finished from the journal first; nothing was changed");
@@ -2876,7 +2967,7 @@ impl Fs {
     }
 
     /// Commit on `Ok`, drop on `Err`. The single wrapper around a transactional operation.
-    fn end_txn(&mut self, ctx: &ServiceContext, res: Result<(), &'static str>) -> Result<(), &'static str> {
+    fn end_txn(&mut self, ctx: &Disk, res: Result<(), &'static str>) -> Result<(), &'static str> {
         let r = match res {
             Ok(()) => self.commit_txn(ctx),
             Err(e) => { self.abort_txn(); Err(e) }
@@ -2888,7 +2979,7 @@ impl Fs {
 
     /// Free an extent as its own small transaction (used by recursive delete, where the subtree
     /// is already unlinked so each batch is independently consistent).
-    fn free_run_txn(&mut self, ctx: &ServiceContext, first: u64, count: u64) -> Result<(), &'static str> {
+    fn free_run_txn(&mut self, ctx: &Disk, first: u64, count: u64) -> Result<(), &'static str> {
         self.begin_txn();
         let r = if Self::is_large(&[(first, count)]) {
             self.mark_direct(ctx, first, count, false).and_then(|()| { self.free_blocks += count; self.persist_super(ctx) })
@@ -2902,7 +2993,7 @@ impl Fs {
     /// journal geometry from the just-validated superblock, before serving any request.
     /// `false` when a record may still be owed: the journal could not be read, or a block did not get home. Every
     /// other ending is a decision about the record that a second look would not change.
-    fn recover(ctx: &ServiceContext, journal_start: u64) -> bool {
+    fn recover(ctx: &Disk, journal_start: u64) -> bool {
         let commit = match block_read(ctx, journal_start) {
             Some(b) => b,
             None => {
@@ -3026,7 +3117,7 @@ impl Fs {
 /// Unconditional in that build, because `recover` runs before a mount exists and so has no per-request
 /// state to arm from. That is acceptable for a test build and would not be for any other.
 #[cfg(feature = "crash-window-replay")]
-fn replay_window(ctx: &ServiceContext) {
+fn replay_window(ctx: &Disk) {
     ctx.log("fs: [replay-window] A REPLAY IS HALF APPLIED - CUT THE POWER NOW (8s). The journal is still intact, so the next boot must finish it.");
     for left in (1..=8u64).rev() {
         ctx.log_fmt(format_args!("fs: [replay-window] {}...", left));
@@ -3035,15 +3126,15 @@ fn replay_window(ctx: &ServiceContext) {
     ctx.log("fs: [replay-window] window closed - finishing the replay normally.");
 }
 #[cfg(not(feature = "crash-window-replay"))]
-fn replay_window(_ctx: &ServiceContext) {}
+fn replay_window(_ctx: &Disk) {}
 
 /// Format the disk as an empty GSFS0008 sized to `capacity`, then mount. Same layout
     /// `osdev format_superblock` writes. `drives flash`; only ever user-initiated (§3.12).
     /// Format, constructing into `out` for the reason `mount_into` documents: `Fs` is 36 KiB and a
     /// by-value return costs a copy of it in every caller that stores the result.
-    fn format_into(ctx: &ServiceContext, capacity: u64, label: &[u8], out: &mut Option<Fs>)
+    fn format_into(ctx: &Disk, label: &[u8], out: &mut Option<Fs>)
         -> Result<(), &'static str> {
-        let total_blocks = capacity;
+        let total_blocks = ctx.divide()?;
         let bitmap_start: u64 = 1;
         let bitmap_blocks = (total_blocks + BITS_PER_BMBLOCK - 1) / BITS_PER_BMBLOCK;
         // Reserve the journal region between the bitmap and the data region (GSFS0008).
@@ -3191,7 +3282,7 @@ fn replay_window(_ctx: &ServiceContext) {}
         Ok(())
     }
 
-    fn relabel(&mut self, ctx: &ServiceContext, label: &[u8]) -> Result<(), &'static str> {
+    fn relabel(&mut self, ctx: &Disk, label: &[u8]) -> Result<(), &'static str> {
         let ll = label.len().min(LABEL_MAX);
         self.label = [0u8; LABEL_MAX];
         self.label[..ll].copy_from_slice(&label[..ll]);
@@ -3201,7 +3292,7 @@ fn replay_window(_ctx: &ServiceContext) {}
 
     /// Re-write the mutable superblock fields (free count, root extent, flags, label) from
     /// current in-memory state. Geometry (total/bitmap/data) is fixed at format.
-    fn persist_super(&mut self, ctx: &ServiceContext) -> Result<(), &'static str> {
+    fn persist_super(&mut self, ctx: &Disk) -> Result<(), &'static str> {
         // SKIP THE WRITE WHEN NOTHING IT WRITES HAS CHANGED.
         //
         // This runs after every mutation, and it is not free: a superblock read, a CRC, and TWO
@@ -3262,7 +3353,7 @@ fn replay_window(_ctx: &ServiceContext) {}
 
     // ── free bitmap (read on demand; the only global structure) ───────────────
     /// Allocate a contiguous run of `n` free blocks; mark them used; update the free count.
-    fn alloc_run(&mut self, ctx: &ServiceContext, n: u64) -> Result<u64, &'static str> {
+    fn alloc_run(&mut self, ctx: &Disk, n: u64) -> Result<u64, &'static str> {
         let start = self.find_run(ctx, n)?.ok_or("no space")?;
         self.bm_set_range(ctx, start, n, true)?;
         self.free_blocks = self.free_blocks.saturating_sub(n);
@@ -3271,7 +3362,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     }
 
     /// Where `n` free blocks in a row begin, the first such place, or `None`. Marks nothing.
-    fn find_run(&self, ctx: &ServiceContext, n: u64) -> Result<Option<u64>, &'static str> {
+    fn find_run(&self, ctx: &Disk, n: u64) -> Result<Option<u64>, &'static str> {
         if n == 0 { return Err("zero alloc"); }
         let mut run_start: Option<u64> = None;
         let mut run_len: u64 = 0;
@@ -3311,7 +3402,7 @@ fn replay_window(_ctx: &ServiceContext) {}
         Ok(None)
     }
 
-    fn free_run(&mut self, ctx: &ServiceContext, first: u64, count: u64) -> Result<(), &'static str> {
+    fn free_run(&mut self, ctx: &Disk, first: u64, count: u64) -> Result<(), &'static str> {
         if count == 0 { return Ok(()); }
         self.bm_set_range(ctx, first, count, false)?;
         self.free_blocks += count;
@@ -3319,7 +3410,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     }
 
     /// Set/clear the bits for blocks `[first, first+count)`, one bitmap block at a time.
-    fn bm_set_range(&mut self, ctx: &ServiceContext, first: u64, count: u64, used: bool) -> Result<(), &'static str> {
+    fn bm_set_range(&mut self, ctx: &Disk, first: u64, count: u64, used: bool) -> Result<(), &'static str> {
         let end = first + count;
         let mut b = first;
         while b < end {
@@ -3346,7 +3437,7 @@ fn replay_window(_ctx: &ServiceContext) {}
 
     /// Read and decode a fragmented file's extent block (CRC-verified). Returns the runs
     /// `(start, len)` and their count. A CRC failure is a loud refusal (§3.12), never garbage.
-    fn ext_of(&self, ctx: &ServiceContext, e: &Entry) -> Option<([(u64, u64); EXT_MAX], usize)> {
+    fn ext_of(&self, ctx: &Disk, e: &Entry) -> Option<([(u64, u64); EXT_MAX], usize)> {
         let blk = self.tb_read(ctx, e.first_block)?;
         if u32_at(&blk, EXT_CRC_OFF) != crc32(&blk[..EXT_CRC_OFF]) {
             ctx.log_fmt(format_args!("fs: extent block CRC mismatch at lba {} - refusing", e.first_block));
@@ -3362,7 +3453,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     }
 
     /// Build a fragmented file's extent block (`n` runs), stamp its CRC, and stage the write.
-    fn ext_write(&mut self, ctx: &ServiceContext, lba: u64, exts: &[(u64, u64); EXT_MAX], n: usize) -> bool {
+    fn ext_write(&mut self, ctx: &Disk, lba: u64, exts: &[(u64, u64); EXT_MAX], n: usize) -> bool {
         let mut blk = [0u8; BLOCK];
         blk[EXT_N_OFF..EXT_N_OFF + 4].copy_from_slice(&(n as u32).to_le_bytes());
         for i in 0..n {
@@ -3378,7 +3469,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     /// Find the first free run of blocks at or after `from`: returns `(start, len)` of the next
     /// maximal contiguous free span, or `None` if the disk has no free block left. Scans the
     /// bitmap one block at a time (each read honors staged writes).
-    fn find_free_run(&self, ctx: &ServiceContext, from: u64) -> Option<(u64, u64)> {
+    fn find_free_run(&self, ctx: &Disk, from: u64) -> Option<(u64, u64)> {
         let mut b = from.max(self.data_start);
         let mut start: Option<u64> = None;
         let mut len = 0u64;
@@ -3415,7 +3506,7 @@ fn replay_window(_ctx: &ServiceContext) {}
 
     /// Where a file of `blocks` data blocks would go: one run where there is one, or else up to `EXT_MAX` scattered runs and
     /// a block for the list of them. Marks nothing, so "no space" is known before anything has changed.
-    fn plan_file(&self, ctx: &ServiceContext, blocks: u64, out: &mut [(u64, u64); EXT_MAX])
+    fn plan_file(&self, ctx: &Disk, blocks: u64, out: &mut [(u64, u64); EXT_MAX])
         -> Result<(usize, Option<u64>), &'static str> {
         // More than the whole volume needs no look at the map, which on a large disk takes many seconds.
         if blocks > self.total_blocks { return Err("no space"); }
@@ -3448,7 +3539,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     /// `commit_txn` has the disk make everything before its record durable first, so a file is never named while its space can
     /// still read as free. Marked free AFTER the transaction that took the name away. A cut in between leaves blocks that
     /// are marked used and belong to nothing, which `drives check` gives back.
-    fn mark_direct(&self, ctx: &ServiceContext, first: u64, count: u64, used: bool) -> Result<(), &'static str> {
+    fn mark_direct(&self, ctx: &Disk, first: u64, count: u64, used: bool) -> Result<(), &'static str> {
         // A staged map block would be written over this one at the commit.
         if self.txn_active && self.txn_n != 0 { return Err("the space map is already part of this change"); }
         let end = first + count;
@@ -3482,7 +3573,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     /// CRC'd block listing them (`ITYPE_FILE_FRAG`). Returns the record's fields `(itype, first_block, block_count)`.
     ///
     /// It must be the first thing its transaction changes. If the entry cannot be made afterwards, `undo_alloc` gives it back.
-    fn alloc_file(&mut self, ctx: &ServiceContext, blocks: u64) -> Result<(u8, u64, u64), &'static str> {
+    fn alloc_file(&mut self, ctx: &Disk, blocks: u64) -> Result<(u8, u64, u64), &'static str> {
         let mut runs = [(0u64, 0u64); EXT_MAX];
         let (n, list) = self.plan_file(ctx, blocks, &mut runs)?;
         let large = Self::is_large(&runs[..n]);
@@ -3513,7 +3604,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     }
 
     /// The runs of a file's data.
-    fn runs_of(&self, ctx: &ServiceContext, e: &Entry) -> Result<([(u64, u64); EXT_MAX], usize), &'static str> {
+    fn runs_of(&self, ctx: &Disk, e: &Entry) -> Result<([(u64, u64); EXT_MAX], usize), &'static str> {
         if e.itype == ITYPE_FILE_FRAG { return self.ext_of(ctx, e).ok_or("extent block read failed"); }
         let mut runs = [(0u64, 0u64); EXT_MAX];
         runs[0] = (e.first_block, e.block_count);
@@ -3521,7 +3612,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     }
 
     /// Give a file's space back within this transaction: its runs, and the block that lists them if they are scattered.
-    fn free_file(&mut self, ctx: &ServiceContext, e: &Entry) -> Result<(), &'static str> {
+    fn free_file(&mut self, ctx: &Disk, e: &Entry) -> Result<(), &'static str> {
         let (runs, n) = self.runs_of(ctx, e)?;
         for &(s, l) in &runs[..n] { self.free_run(ctx, s, l)?; }
         if e.itype == ITYPE_FILE_FRAG { self.free_run(ctx, e.first_block, e.block_count)?; }
@@ -3529,7 +3620,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     }
 
     /// The space of a file whose entry could not be made, back again. The change ends in a refusal whatever this does.
-    fn undo_alloc(&mut self, ctx: &ServiceContext, e: &Entry) {
+    fn undo_alloc(&mut self, ctx: &Disk, e: &Entry) {
         let Ok((runs, n)) = self.runs_of(ctx, e) else { return };
         if !Self::is_large(&runs[..n]) { let _ = self.free_file(ctx, e); return; }
         // What was staged goes with the transaction. What was marked directly has to be marked back.
@@ -3545,7 +3636,7 @@ fn replay_window(_ctx: &ServiceContext) {}
 
     /// Give back the space of a file that this transaction takes the name of away, deleted or replaced. A large one is
     /// freed after that has committed: its space must not be free while a file still names it.
-    fn retire_file(&mut self, ctx: &ServiceContext, e: &Entry) -> Result<(), &'static str> {
+    fn retire_file(&mut self, ctx: &Disk, e: &Entry) -> Result<(), &'static str> {
         let (runs, n) = self.runs_of(ctx, e)?;
         if !Self::is_large(&runs[..n]) { return self.free_file(ctx, e); }
         self.commit_txn(ctx)?;
@@ -3556,7 +3647,7 @@ fn replay_window(_ctx: &ServiceContext) {}
         Ok(())
     }
 
-    fn say_leaked(&self, ctx: &ServiceContext, r: Result<(), &'static str>) {
+    fn say_leaked(&self, ctx: &Disk, r: Result<(), &'static str>) {
         if let Err(why) = r {
             ctx.log_fmt(format_args!("fs: space that belongs to no file could not be freed ({}) - it stays counted as used until `drives check` gives it back", why));
         }
@@ -3573,7 +3664,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     /// **A block that could not be read is an `Err`, never `Ok(None)`.** Everything that makes an entry asks here
     /// whether the name is taken, and "could not look" read as "it is free" put a second entry of the same name
     /// beside the first when the next read worked, as a USB stick's does (backlog/fixed/75, `osdev test fs-lostlookup`).
-    fn dir_find(&self, ctx: &ServiceContext, dir: &Entry, name: &[u8]) -> Result<Option<Entry>, &'static str> {
+    fn dir_find(&self, ctx: &Disk, dir: &Entry, name: &[u8]) -> Result<Option<Entry>, &'static str> {
         for bi in 0..dir.block_count {
             let block = dir.first_block + bi;
             let blk = self.td_read(ctx, block).ok_or(DIR_UNREAD)?;
@@ -3605,7 +3696,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     /// The entry at `path`. `Ok(None)` when it is not there, and an `Err` when a directory on the way could not be
     /// read, for the same reason as `dir_find`: a client told "no such file" of a file that is there may act on it.
     /// Found by `chaos ... verify`, with `block-driver` killed between two requests (backlog/155).
-    fn walk(&self, ctx: &ServiceContext, path: &[u8]) -> Result<Option<Entry>, &'static str> {
+    fn walk(&self, ctx: &Disk, path: &[u8]) -> Result<Option<Entry>, &'static str> {
         let cacheable = !self.txn_active && path.len() <= WALK_CACHE_PATH;
         if cacheable {
             let c = self.walk_cache.get();
@@ -3628,7 +3719,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     }
 
     /// (parent dir entry, last component). Walks all but the last component, and answers as `walk` does.
-    fn walk_parent<'a>(&self, ctx: &ServiceContext, path: &'a [u8]) -> Result<Option<(Entry, &'a [u8])>, &'static str> {
+    fn walk_parent<'a>(&self, ctx: &Disk, path: &'a [u8]) -> Result<Option<(Entry, &'a [u8])>, &'static str> {
         let mut cur = self.root_entry();
         let mut last: Option<&[u8]> = None;
         for comp in components(path) {
@@ -3643,7 +3734,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     }
 
     /// Add a record to `dir`, growing the directory if it has no free slot.
-    fn dir_add(&mut self, ctx: &ServiceContext, dir: &mut Entry, name: &[u8],
+    fn dir_add(&mut self, ctx: &Disk, dir: &mut Entry, name: &[u8],
                itype: u8, size: u64, first: u64, count: u64) -> Result<(), &'static str> {
         for bi in 0..dir.block_count {
             let block = dir.first_block + bi;
@@ -3674,7 +3765,7 @@ fn replay_window(_ctx: &ServiceContext) {}
 
     /// Grow a directory by one block: reallocate a bigger contiguous extent, copy, free the
     /// old, and persist the directory's own record (extent changed).
-    fn grow_dir(&mut self, ctx: &ServiceContext, dir: &mut Entry) -> Result<(), &'static str> {
+    fn grow_dir(&mut self, ctx: &Disk, dir: &mut Entry) -> Result<(), &'static str> {
         let new_count = dir.block_count + 1;
         let new_first = self.alloc_run(ctx, new_count)?;
         for bi in 0..dir.block_count {
@@ -3692,7 +3783,7 @@ fn replay_window(_ctx: &ServiceContext) {}
 
     /// Write back an entry's mutable fields (size/first_block/block_count) at its loc;
     /// for the root, update the superblock instead.
-    fn persist_entry(&mut self, ctx: &ServiceContext, e: &Entry) -> Result<(), &'static str> {
+    fn persist_entry(&mut self, ctx: &Disk, e: &Entry) -> Result<(), &'static str> {
         match e.loc {
             None => {
                 self.root_first_block = e.first_block;
@@ -3722,7 +3813,7 @@ fn replay_window(_ctx: &ServiceContext) {}
         }
     }
 
-    fn dir_remove(&mut self, ctx: &ServiceContext, dir: &Entry, name: &[u8]) -> Result<(), &'static str> {
+    fn dir_remove(&mut self, ctx: &Disk, dir: &Entry, name: &[u8]) -> Result<(), &'static str> {
         for bi in 0..dir.block_count {
             let block = dir.first_block + bi;
             let mut blk = self.td_read(ctx, block).ok_or("dir read failed")?;
@@ -3741,7 +3832,7 @@ fn replay_window(_ctx: &ServiceContext) {}
         Err("entry not found")
     }
 
-    fn dir_is_empty(&self, ctx: &ServiceContext, dir: &Entry) -> Option<bool> {
+    fn dir_is_empty(&self, ctx: &Disk, dir: &Entry) -> Option<bool> {
         for bi in 0..dir.block_count {
             let blk = self.td_read(ctx, dir.first_block + bi)?;
             for slot in 0..RECS_PER_BLOCK {
@@ -3752,7 +3843,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     }
 
     // ── operations ────────────────────────────────────────────────────────────
-    fn mkdir(&mut self, ctx: &ServiceContext, path: &[u8]) -> Result<(), &'static str> {
+    fn mkdir(&mut self, ctx: &Disk, path: &[u8]) -> Result<(), &'static str> {
         let (mut parent, name) = self.walk_parent(ctx, path)?.ok_or("path not found")?;
         if parent.itype != ITYPE_DIR { return Err("parent is not a directory"); }
         if !valid_name(name) { return Err("bad name"); }
@@ -3766,7 +3857,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     /// Create the standard tree on a freshly formatted disk, in one transaction, so a power cut
     /// leaves either all of it or none of it. Everything below these folders is created by its
     /// owner at first use (`docs/filesystem-layout.md`).
-    fn make_layout(&mut self, ctx: &ServiceContext) -> Result<(), &'static str> {
+    fn make_layout(&mut self, ctx: &Disk) -> Result<(), &'static str> {
         self.begin_txn();
         let mut r = Ok(());
         for dir in LAYOUT {
@@ -3779,7 +3870,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     /// `mkdir … parents`: create every missing directory along `path`. Walks component by
     /// component from root; descends into existing dirs, creates missing ones. Idempotent
     /// (a fully-existing path is OK); errors only if a component is in the way as a file.
-    fn mkdir_parents(&mut self, ctx: &ServiceContext, path: &[u8]) -> Result<(), &'static str> {
+    fn mkdir_parents(&mut self, ctx: &Disk, path: &[u8]) -> Result<(), &'static str> {
         let mut cur = self.root_entry();
         for comp in components(path) {
             if cur.itype != ITYPE_DIR { return Err("a path component is not a directory"); }
@@ -3798,7 +3889,7 @@ fn replay_window(_ctx: &ServiceContext) {}
         Ok(())
     }
 
-    fn write_path(&mut self, ctx: &ServiceContext, path: &[u8], data: &[u8]) -> Result<(), &'static str> {
+    fn write_path(&mut self, ctx: &Disk, path: &[u8], data: &[u8]) -> Result<(), &'static str> {
         if data.len() > MAX_FILE_BYTES { return Err("file too large"); }
         let (mut parent, name) = self.walk_parent(ctx, path)?.ok_or("path not found")?;
         if parent.itype != ITYPE_DIR { return Err("parent is not a directory"); }
@@ -3880,13 +3971,13 @@ fn replay_window(_ctx: &ServiceContext) {}
 
     /// `Ok(None)` when it is not a file that is there, or is damaged (`read_damaged` says which); an `Err` when
     /// whether it is there could not be read.
-    fn read_path(&self, ctx: &ServiceContext, path: &[u8], out: &mut [u8]) -> Result<Option<usize>, &'static str> {
+    fn read_path(&self, ctx: &Disk, path: &[u8], out: &mut [u8]) -> Result<Option<usize>, &'static str> {
         self.read_damaged.set(false);
         let Some(e) = self.walk(ctx, path)? else { return Ok(None) };
         Ok(self.read_entry(ctx, e, out))
     }
 
-    fn read_entry(&self, ctx: &ServiceContext, e: Entry, out: &mut [u8]) -> Option<usize> {
+    fn read_entry(&self, ctx: &Disk, e: Entry, out: &mut [u8]) -> Option<usize> {
         if !is_file(e.itype) { return None; }
         let size = e.size as usize;
         if size > out.len() { return None; }
@@ -3918,7 +4009,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     /// extent big enough, record it (size = `total`), and leave the data for `write_at` to
     /// fill. Like `write_path`, the new extent is allocated before the old is freed, so a
     /// failure leaves the previous file intact.
-    fn write_new(&mut self, ctx: &ServiceContext, path: &[u8], total: u64) -> Result<(), &'static str> {
+    fn write_new(&mut self, ctx: &Disk, path: &[u8], total: u64) -> Result<(), &'static str> {
         let (mut parent, name) = self.walk_parent(ctx, path)?.ok_or("path not found")?;
         if parent.itype != ITYPE_DIR { return Err("parent is not a directory"); }
         if !valid_name(name) { return Err("bad name"); }
@@ -4002,7 +4093,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     /// read but not recovered); `true` **stages** them in the active transaction (`data_stage`)
     /// so the whole chunk commits atomically - a crash replays or discards it, never tears it.
     /// The journaled caller (`OP_WRITE_AT_J`) wraps this in `begin_txn`/`end_txn`.
-    fn write_at(&mut self, ctx: &ServiceContext, path: &[u8], offset: u64, chunk: &[u8], journal: bool) -> Result<(), &'static str> {
+    fn write_at(&mut self, ctx: &Disk, path: &[u8], offset: u64, chunk: &[u8], journal: bool) -> Result<(), &'static str> {
         let e = self.walk(ctx, path)?.ok_or("not found")?;
         if !is_file(e.itype) { return Err("not a file"); }
         if e.sealed { return Err("file is sealed - its content cannot be changed"); }
@@ -4049,7 +4140,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     /// Stamp a file-data block's CRC32 and **stage** it in the active transaction (Phase J).
     /// The data thus rides the journal with the metadata and is checkpointed atomically; mirror
     /// of `data_write` but transaction-aware (read-your-writes via `tb_write`).
-    fn data_stage(&mut self, ctx: &ServiceContext, lba: u64, payload: &[u8]) -> bool {
+    fn data_stage(&mut self, ctx: &Disk, lba: u64, payload: &[u8]) -> bool {
         let mut blk = [0u8; BLOCK];
         let n = payload.len().min(DATA_PAYLOAD);
         blk[..n].copy_from_slice(&payload[..n]);
@@ -4062,7 +4153,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     /// file's size and `out.len()`). Returns the number of bytes read (0 at/after EOF). The
     /// offset need not be block-aligned - it reads across block boundaries as needed.
     /// Answers as `read_path` does.
-    fn read_at(&self, ctx: &ServiceContext, path: &[u8], offset: u64, len: usize, out: &mut [u8])
+    fn read_at(&self, ctx: &Disk, path: &[u8], offset: u64, len: usize, out: &mut [u8])
         -> Result<Option<usize>, &'static str> {
         self.read_damaged.set(false);
         let Some(e) = self.walk(ctx, path)? else { return Ok(None) };
@@ -4074,7 +4165,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     /// Each piece is read from the disk in one request, every block's CRC checked, its 508 bytes moved together in place, and handed on. What cannot be read that
     /// way (no place free, a file in short pieces, a block that does not answer) is read as a short read is, so a bad block is still found, and refused, as itself.
     #[inline(never)]
-    fn read_beside(&self, ctx: &ServiceContext, path: &[u8], offset: u64, len: usize, reply: gs::cap::Cap) -> Result<Option<usize>, &'static str> {
+    fn read_beside(&self, ctx: &Disk, path: &[u8], offset: u64, len: usize, reply: gs::cap::Cap) -> Result<Option<usize>, &'static str> {
         self.read_damaged.set(false);
         let Some(e) = self.walk(ctx, path)? else { return Ok(None) };
         if !is_file(e.itype) { return Ok(None); }
@@ -4123,7 +4214,7 @@ fn replay_window(_ctx: &ServiceContext) {}
         Ok(Some(n))
     }
 
-    fn read_entry_at(&self, ctx: &ServiceContext, e: Entry, offset: u64, len: usize, out: &mut [u8]) -> Option<usize> {
+    fn read_entry_at(&self, ctx: &Disk, e: Entry, offset: u64, len: usize, out: &mut [u8]) -> Option<usize> {
         if !is_file(e.itype) { return None; }
         let size = e.size;
         if offset >= size { return Some(0); }
@@ -4226,7 +4317,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     /// That is the same guarantee POSIX `readdir` gives across a directory being modified, and it
     /// is the honest one: a snapshot would need either a lock held across client round trips (which
     /// would let a dead client wedge the filesystem) or a copy of the directory (unbounded).
-    fn list_dir(&self, ctx: &ServiceContext, path: &[u8], from: u32) -> Result<Option<[u8; BLOCK]>, &'static str> {
+    fn list_dir(&self, ctx: &Disk, path: &[u8], from: u32) -> Result<Option<[u8; BLOCK]>, &'static str> {
         let Some(d) = self.walk(ctx, path)? else { return Ok(None) };
         if d.itype != ITYPE_DIR { return Ok(None); }
         let mut out = [0u8; BLOCK];
@@ -4276,7 +4367,7 @@ fn replay_window(_ctx: &ServiceContext) {}
         Ok(Some(out))
     }
 
-    fn rename(&mut self, ctx: &ServiceContext, path: &[u8], newname: &[u8]) -> Result<(), &'static str> {
+    fn rename(&mut self, ctx: &Disk, path: &[u8], newname: &[u8]) -> Result<(), &'static str> {
         if !valid_name(newname) { return Err("bad new name"); }
         let (parent, oldname) = self.walk_parent(ctx, path)?.ok_or("path not found")?;
         if parent.itype != ITYPE_DIR { return Err("parent not a directory"); }
@@ -4312,7 +4403,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     /// The client operates the file by invoking that cap (the kernel badges the request with the
     /// resource id + right; `serve_filecap` resolves it back here). Minted with `GRANT` so fs can
     /// transfer a copy; fs drops its own copy afterward (it serves via the badge, not the cap).
-    fn open_file(&mut self, ctx: &ServiceContext, path: &[u8], want: u8, tag: u8, note: &[u8], reply: gs::cap::Cap)
+    fn open_file(&mut self, ctx: &Disk, path: &[u8], want: u8, tag: u8, note: &[u8], reply: gs::cap::Cap)
         -> Result<(), &'static str> {
         let e = self.walk(ctx, path)?.ok_or("not found")?;
         if !is_file(e.itype) { return Err("not a file"); }
@@ -4379,7 +4470,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     ///
     /// Never blocks and never fails: a clock that cannot be reached yields `TIME_UNKNOWN`, and a
     /// record stamped with it reads back as "unknown" rather than as 1970.
-    fn now_epoch(&self, ctx: &ServiceContext) -> u32 {
+    fn now_epoch(&self, ctx: &Disk) -> u32 {
         let (epoch, at) = self.clock.get();
         if epoch == 0 { return TIME_UNKNOWN; }          // nobody has told us the time yet
         let age = gs::task::epoch_secs_monotonic(ctx).saturating_sub(at);
@@ -4388,7 +4479,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     }
 
     /// Accept a clock reading pushed by `time`. See `FS_CLOCK_PUSH`.
-    fn clock_push(&self, ctx: &ServiceContext, epoch: i64) {
+    fn clock_push(&self, ctx: &Disk, epoch: i64) {
         // Refuse a value that cannot be a date. A clock this service cannot believe leaves the cache
         // alone, so files keep reading "unknown" rather than acquiring a nonsense stamp.
         if epoch <= 0 || epoch >= u32::MAX as i64 { return; }
@@ -4405,7 +4496,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     /// over the file. Refusing deletion would make a sealed file unremovable, so a filesystem could
     /// be filled with rubbish nobody is permitted to clear: a denial of service bought with a
     /// guarantee nobody asked for. Overclaiming here would be worse than the narrower promise.
-    fn seal(&mut self, ctx: &ServiceContext, path: &[u8]) -> Result<(), &'static str> {
+    fn seal(&mut self, ctx: &Disk, path: &[u8]) -> Result<(), &'static str> {
         let e = self.walk(ctx, path)?.ok_or("not found")?;
         if !is_file(e.itype) { return Err("only a file can be sealed"); }
         let loc = e.loc.ok_or("cannot seal the root")?;
@@ -4452,7 +4543,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     /// Let go of every open file nobody holds a capability to any more. A client that is killed closes nothing, and
     /// its slot was taken until `fs` restarted; the kernel knows its capability went with it (`gs::resource::held`,
     /// CLAUDE.md 7.10; backlog/fixed/142). Asked only when the table is full, so an `fs` with room asks nothing.
-    fn release_unheld(&mut self, ctx: &ServiceContext) {
+    fn release_unheld(&mut self, ctx: &Disk) {
         let mut n = 0;
         for o in self.open_files.iter_mut().filter(|o| o.rid != 0) {
             // An id `fs` does not own any more (`Err`) is one nobody can use either.
@@ -4476,7 +4567,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     /// §14.3 states the obligation this discharges: everything derived from the previous incarnation
     /// must be re-established, not silently abandoned. Revoking is how the holder LEARNS (§7.5) -
     /// a stale cap that fails loudly is recoverable, one that fails as "no such file" is a lie.
-    fn revoke_all_open(&mut self, ctx: &ServiceContext) {
+    fn revoke_all_open(&mut self, ctx: &Disk) {
         for i in 0..self.open_files.len() {
             let rid = self.open_files[i].rid;
             if rid != 0 {
@@ -4496,7 +4587,7 @@ fn replay_window(_ctx: &ServiceContext) {}
 
     /// Revoke every open file cap naming `path` - called on delete, so deleting a file a client
     /// holds open makes its cap fail with `CapRevoked` on next use (the revocable property, §7.5).
-    fn revoke_open_by_path(&mut self, ctx: &ServiceContext, path: &[u8]) {
+    fn revoke_open_by_path(&mut self, ctx: &Disk, path: &[u8]) {
         for i in 0..MAX_OPEN {
             let o = self.open_files[i];
             if o.rid != 0 && &o.path[..o.plen as usize] == path {
@@ -4523,7 +4614,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     /// DIFFERENT file later created at the same path (authority beyond grant). Revoking the whole
     /// subtree closes both, so the revocable property (§7.5 / §22 Test 14) holds for a subtree, not
     /// just a single file.
-    fn revoke_open_subtree(&mut self, ctx: &ServiceContext, path: &[u8]) {
+    fn revoke_open_subtree(&mut self, ctx: &Disk, path: &[u8]) {
         for i in 0..MAX_OPEN {
             let o = self.open_files[i];
             if o.rid != 0 && Self::path_in_subtree(&o.path[..o.plen as usize], path) {
@@ -4533,7 +4624,7 @@ fn replay_window(_ctx: &ServiceContext) {}
         }
     }
 
-    fn delete(&mut self, ctx: &ServiceContext, path: &[u8]) -> Result<(), &'static str> {
+    fn delete(&mut self, ctx: &Disk, path: &[u8]) -> Result<(), &'static str> {
         let e = self.walk(ctx, path)?.ok_or("not found")?;
         if e.loc.is_none() { return Err("cannot delete root"); }
         if e.itype == ITYPE_DIR && !self.dir_is_empty(ctx, &e).ok_or("dir read failed")? {
@@ -4551,7 +4642,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     /// Manages its own transactions (so it is NOT wrapped by the serve-level transaction):
     /// the unlink is one atomic transaction, then the now-unreachable subtree is reclaimed in
     /// bounded per-extent transactions - too many blocks to stage as a single atomic set.
-    fn delete_tree(&mut self, ctx: &ServiceContext, path: &[u8]) -> Result<(), &'static str> {
+    fn delete_tree(&mut self, ctx: &Disk, path: &[u8]) -> Result<(), &'static str> {
         let e = self.walk(ctx, path)?.ok_or("not found")?;
         if e.loc.is_none() { return Err("cannot delete root"); }
         let (parent, name) = self.walk_parent(ctx, path)?.ok_or("not found")?;
@@ -4581,7 +4672,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     /// (post-order). Bounded two ways (§26.6): a hard **depth** cap, and small stack frames -
     /// each level extracts its block's child extents into fixed locals (≤8 per block) and
     /// drops the 512-byte block buffer *before* recursing, so a frame never carries it down.
-    fn free_subtree(&mut self, ctx: &ServiceContext, itype: u8, first: u64, count: u64, depth: u32)
+    fn free_subtree(&mut self, ctx: &Disk, itype: u8, first: u64, count: u64, depth: u32)
         -> Result<(), &'static str> {
         if depth > MAX_TREE_DEPTH { return Err("tree too deep"); }
         if itype == ITYPE_DIR {
@@ -4636,7 +4727,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     ///
     /// The repair itself is unchanged and still happens. What is added is that the disagreement is
     /// REPORTED, loudly in the log and back to the caller.
-    fn check(&mut self, ctx: &ServiceContext) -> Result<(CheckWalk, u64), &'static str> {
+    fn check(&mut self, ctx: &Disk) -> Result<(CheckWalk, u64), &'static str> {
         // COUNT THE OLD BITMAP'S SET BITS BEFORE DESTROYING IT.
         //
         // Until this existed, the one filesystem fault that actually destroys data had NO DETECTOR.
@@ -4761,7 +4852,7 @@ fn replay_window(_ctx: &ServiceContext) {}
 
     /// Mark a node's extent used, recurse into directories, verify file/dir CRCs, and count the entries that
     /// share a name. Bounded like `free_subtree` (depth cap + small frames).
-    fn check_subtree(&mut self, ctx: &ServiceContext, itype: u8, first: u64, count: u64,
+    fn check_subtree(&mut self, ctx: &Disk, itype: u8, first: u64, count: u64,
                      depth: u32, st: &mut CheckWalk) -> Result<(), &'static str> {
         if depth > MAX_TREE_DEPTH { return Err("tree too deep"); }
         self.bm_set_range(ctx, first, count, true)?; // the extent is referenced → mark it used
@@ -4856,7 +4947,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     /// One pass over the directory. `seen` remembers two bits per name, so a name whose two bits are both set
     /// MAY have been met before, and only those are looked up; the lookup, which finds the first entry of a
     /// name, decides. A leaf call, so its 8 KiB is on the stack once and not once per level of the tree.
-    fn check_names(&self, ctx: &ServiceContext, dir: &Entry, depth: u32, st: &mut CheckWalk) -> bool {
+    fn check_names(&self, ctx: &Disk, dir: &Entry, depth: u32, st: &mut CheckWalk) -> bool {
         const LOGGED_MAX: u32 = 16;
         let mut seen = [0u64; 1024]; // 65,536 bits
         for bi in 0..dir.block_count {
@@ -4901,7 +4992,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     /// **To be SHOWN, so it is made safe here**, once for the log and for every client that prints the reply:
     /// a disk prepared elsewhere can hold a name with an escape sequence or a `/` in it, and each byte that is
     /// not a plain printable one becomes a `.`, as `dir` shows it.
-    fn trail_path(&self, ctx: &ServiceContext, trail: &[Loc], name: &[u8]) -> ([u8; PATH_MAX], usize) {
+    fn trail_path(&self, ctx: &Disk, trail: &[Loc], name: &[u8]) -> ([u8; PATH_MAX], usize) {
         let mut out = [0u8; PATH_MAX];
         let mut len = 0usize;
         let mut push = |part: &[u8]| {
@@ -4963,7 +5054,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     /// block, so an unreadable block is still found as itself, and `say_refused_runs` says that it happened.
     /// Never inlined: a run's buffers would otherwise be in every level of the walk's recursion (26.6.1).
     #[inline(never)]
-    fn verify_run(&self, ctx: &ServiceContext, first: u64, count: u64, bad: &dyn Fn(u64)) -> Result<bool, &'static str> {
+    fn verify_run(&self, ctx: &Disk, first: u64, count: u64, bad: &dyn Fn(u64)) -> Result<bool, &'static str> {
         let mut ok = true;
         let mut at = 0u64;
         while at < count {
@@ -4991,7 +5082,7 @@ fn replay_window(_ctx: &ServiceContext) {}
 
     /// SAID, once per walk: the fall back to single reads is correct and slow, and while it was silent it hid two
     /// bugs in the block path, each found only by counting block ops.
-    fn say_refused_runs(&self, ctx: &ServiceContext, walk: &str) {
+    fn say_refused_runs(&self, ctx: &Disk, walk: &str) {
         let n = self.runs_refused.take();
         if n > 0 {
             ctx.log_fmt(format_args!(
@@ -5000,7 +5091,7 @@ fn replay_window(_ctx: &ServiceContext) {}
         }
     }
 
-    fn scrub(&self, ctx: &ServiceContext) -> Result<(u32, u32, u32, u64), &'static str> {
+    fn scrub(&self, ctx: &Disk) -> Result<(u32, u32, u32, u64), &'static str> {
         self.runs_refused.set(0);
         let mut st = (0u32, 0u32, 0u32, 0u64); // (files, dirs, bad, scanned)
         let root = self.root_entry();
@@ -5012,7 +5103,7 @@ fn replay_window(_ctx: &ServiceContext) {}
 
     /// Verify a node's blocks read-only, recurse into directories. `st` is `(files, dirs, bad,
     /// scanned)`. Mirrors `check_subtree` minus every write. Bounded (depth cap + small frames).
-    fn scrub_subtree(&self, ctx: &ServiceContext, itype: u8, first: u64, count: u64,
+    fn scrub_subtree(&self, ctx: &Disk, itype: u8, first: u64, count: u64,
                      depth: u32, st: &mut (u32, u32, u32, u64)) -> Result<(), &'static str> {
         if depth > MAX_TREE_DEPTH { return Err("tree too deep"); }
         if itype == ITYPE_DIR {
@@ -5067,7 +5158,7 @@ fn replay_window(_ctx: &ServiceContext) {}
 
     /// Move (relink) an entry: same data, new directory/name. Same-directory move is a
     /// rename. No data copied - only the directory entries change.
-    fn move_path(&mut self, ctx: &ServiceContext, src: &[u8], dst: &[u8]) -> Result<(), &'static str> {
+    fn move_path(&mut self, ctx: &Disk, src: &[u8], dst: &[u8]) -> Result<(), &'static str> {
         let e = self.walk(ctx, src)?.ok_or("source not found")?;
         if e.loc.is_none() { return Err("cannot move root"); }
         // ---- THE TREE MUST STAY A TREE, AND THIS SERVICE IS WHAT ENFORCES THAT ----
@@ -5140,7 +5231,7 @@ fn components(path: &[u8]) -> impl Iterator<Item = &[u8]> {
 ///
 /// `#[inline(never)]`: the buffers below are a frame this service does not otherwise carry.
 #[inline(never)]
-fn protocol_selftest(ctx: &ServiceContext) {
+fn protocol_selftest(ctx: &Disk) {
     let mut vol: Option<Fs> = None;
     let mut out = [0u8; 4096];
     let mut checked = 0u32;
@@ -5231,7 +5322,7 @@ fn protocol_selftest(ctx: &ServiceContext) {
 ///
 /// `#[inline(never)]`: its arrays are a frame this service does not otherwise carry.
 #[inline(never)]
-fn guard_selftest(ctx: &ServiceContext) {
+fn guard_selftest(ctx: &Disk) {
     let mut pass = 0u32;
     let mut fail = 0u32;
     let mut check = |ok: bool, what: &str, p: &mut u32, f: &mut u32| {
@@ -5521,7 +5612,7 @@ static PEER_OUTAGES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU
 /// next attempt, while a full cap table is terminal - this service can never hold another capability
 /// and will not recover until it is restarted. Reading the first as the second (or the reverse) sends
 /// the reader after the wrong service, and on the Pi 2 it did exactly that.
-fn report_peer_unreachable(ctx: &ServiceContext, why: AcquireFailure) {
+fn report_peer_unreachable(ctx: &Disk, why: AcquireFailure) {
     use core::sync::atomic::Ordering::Relaxed;
     if PEER_UNREACHABLE.swap(true, Relaxed) {
         // Already reported for this outage. Counted, so the recovery line can account for it.
@@ -5536,7 +5627,7 @@ fn report_peer_unreachable(ctx: &ServiceContext, why: AcquireFailure) {
 }
 
 /// Clear the outage latch and say so, with what was suppressed while it was set.
-fn report_peer_recovered(ctx: &ServiceContext) {
+fn report_peer_recovered(ctx: &Disk) {
     use core::sync::atomic::Ordering::Relaxed;
     if !PEER_UNREACHABLE.swap(false, Relaxed) { return; }
     let n = PEER_UNREACHABLE_SUPPRESSED.swap(0, Relaxed);
@@ -5551,7 +5642,7 @@ fn report_peer_recovered(ctx: &ServiceContext) {
 /// our cached cap stale) reacquires a fresh cap by name through the kernel directory and sends once
 /// more, and a full queue yields and sends once more. A request that was delivered and not answered
 /// within `BLOCK_RPC_SECS` is NOT re-sent (see the gate below).
-fn block_rpc(ctx: &ServiceContext, req: &[u8]) -> Option<BlockReply> {
+fn block_rpc(ctx: &Disk, req: &[u8]) -> Option<BlockReply> {
     let mut rbuf = [0u8; BLK_CALL_MAX];
     let n = block_rpc_into(ctx, req, &mut rbuf)?;
     if n > BLK_REPLY_MAX { return None; }
@@ -5562,7 +5653,7 @@ fn block_rpc(ctx: &ServiceContext, req: &[u8]) -> Option<BlockReply> {
 
 /// Pass a question about the disc to `block-driver` (`OP_DISC`, `OP_DISC_READ`) and its answer back.
 #[inline(never)]
-fn disc_request(ctx: &ServiceContext, p: &[u8], send: &mut dyn FnMut(&[u8])) {
+fn disc_request(ctx: &Disk, p: &[u8], send: &mut dyn FnMut(&[u8])) {
     let mut ask = [BLK_DISC_READ; 9];
     let ask = match (p[0] & 0x7F, p.get(2..10)) {
         (OP_DISC, _) => { ask[0] = BLK_DISC; &ask[..1] }
@@ -5586,7 +5677,7 @@ fn disc_request(ctx: &ServiceContext, p: &[u8], send: &mut dyn FnMut(&[u8])) {
 /// or `None`. `block_rpc` copies into a `BlockReply` of `BLK_REPLY_MAX` so a 4 KiB buffer is not carried
 /// back through every caller; a read RUN (`block_read_run`, up to 3,586 bytes) is the one reply larger than
 /// that, and reads it from here directly.
-fn block_rpc_into(ctx: &ServiceContext, req: &[u8], rbuf: &mut [u8; BLK_CALL_MAX]) -> Option<usize> {
+fn block_rpc_into(ctx: &Disk, req: &[u8], rbuf: &mut [u8; BLK_CALL_MAX]) -> Option<usize> {
     // BOUNDED, on the LEAN await. The undeadlined form wakes only on the peer's DEATH, so a
     // block-driver that is alive but silent hung `fs` permanently and every shell command behind it.
     //
@@ -5783,13 +5874,19 @@ const MAX_SANE_SECTORS: u64 = 1 << 48;
 /// would otherwise be read as a bogus sector count (the Bug-2 false success) - and MUST be rejected
 /// (returns None -> the caller retries), never accepted. The value is sanity-bounded for the same
 /// reason: an absurd count is a mis-read, not a disk.
-fn block_capacity(ctx: &ServiceContext) -> Option<u64> {
+fn drive_blocks(ctx: &Disk) -> Option<u64> {
     let reply = block_rpc(ctx, &[OP_CAPACITY])?;
     let p = reply.body();
     if p.first() != Some(&BLK_OK) || p.len() != 9 { return None; }
     let sectors = u64_at(p, 1);
     if sectors > MAX_SANE_SECTORS { return None; }
     Some(sectors)
+}
+
+/// How many blocks the files have: the drive's, or those of its part. 0 is no drive, as `drive_blocks` says it.
+fn block_capacity(ctx: &Disk) -> Option<u64> {
+    let (drive, part) = (drive_blocks(ctx)?, ctx.part.get());
+    Some(if drive == 0 || part == WHOLE { drive } else { part.blocks })
 }
 
 /// Read one 512-byte block at `lba` from `block-driver` over IPC (u64 LBA, §6.3).
@@ -5813,21 +5910,23 @@ enum BlockFail {
 
 /// What block 0 holds that is another system's, if it does. In a function of its own for the block's worth of stack.
 #[inline(never)]
-fn foreign_now(ctx: &ServiceContext) -> Option<&'static str> {
-    block_read(ctx, 0).and_then(|b| holds::by_first_block(&b))
+fn foreign_now(ctx: &Disk) -> Option<&'static str> {
+    // A drive of ours may have come in the place of another system's, and has a table in its block 0 as well.
+    if let Ok(Some(_)) = ctx.find() { return None; }
+    ctx.whole(|| block_read(ctx, 0)).and_then(|b| holds::by_first_block(&b))
 }
 
-fn block_read(ctx: &ServiceContext, lba: u64) -> Option<[u8; BLOCK]> {
+fn block_read(ctx: &Disk, lba: u64) -> Option<[u8; BLOCK]> {
     let mut ignored = None;
     block_read_kind(ctx, lba, &mut ignored)
 }
 
 /// `block_read`, reporting WHY it failed. Only the callers that decide whether to re-mount need this;
 /// the rest keep the plain form so this stays a two-call-site change rather than thirty.
-fn block_read_kind(ctx: &ServiceContext, lba: u64, fail: &mut Option<BlockFail>) -> Option<[u8; BLOCK]> {
+fn block_read_kind(ctx: &Disk, lba: u64, fail: &mut Option<BlockFail>) -> Option<[u8; BLOCK]> {
     let mut req = [0u8; 9];
     req[0] = OP_READ_BLOCK;
-    req[1..9].copy_from_slice(&lba.to_le_bytes());
+    req[1..9].copy_from_slice(&ctx.on_drive(lba).to_le_bytes());
     let Some(reply) = block_rpc(ctx, &req) else {
         // No usable reply at all: a desync `block_rpc` already named, a deadline, or a dead peer.
         *fail = Some(BlockFail::Transport);
@@ -5859,10 +5958,10 @@ fn block_read_kind(ctx: &ServiceContext, lba: u64, fail: &mut Option<BlockFail>)
 
 /// Zero a run of `count` blocks from `lba` in one batched op (the driver writes
 /// multi-sector zero commands - no per-block IPC). Used to clear the bitmap at format.
-fn block_write_zeros(ctx: &ServiceContext, lba: u64, count: u64) -> bool {
+fn block_write_zeros(ctx: &Disk, lba: u64, count: u64) -> bool {
     let mut req = [0u8; 17];
     req[0] = OP_WRITE_ZEROS;
-    req[1..9].copy_from_slice(&lba.to_le_bytes());
+    req[1..9].copy_from_slice(&ctx.on_drive(lba).to_le_bytes());
     req[9..17].copy_from_slice(&count.to_le_bytes());
     match block_rpc(ctx, &req) {
         Some(reply) => reply.body().first() == Some(&BLK_OK),
@@ -5896,7 +5995,7 @@ enum FlushOutcome {
 
 /// Ask for a flush: what became of it, and whether the driver said that writes it had answered may be lost
 /// (`BLK_LOST`). That answer flushed nothing, so it is asked again, `FLUSH_TRIES` times at most.
-fn block_flush_outcome(ctx: &ServiceContext) -> (FlushOutcome, bool) {
+fn block_flush_outcome(ctx: &Disk) -> (FlushOutcome, bool) {
     const FLUSH_TRIES: u32 = 3;
     let mut lost = false;
     for _ in 0..FLUSH_TRIES {
@@ -5912,14 +6011,14 @@ fn block_flush_outcome(ctx: &ServiceContext) -> (FlushOutcome, bool) {
     (FlushOutcome::Unreachable, lost)
 }
 
-fn block_flush(ctx: &ServiceContext) -> bool {
+fn block_flush(ctx: &Disk) -> bool {
     matches!(block_flush_outcome(ctx).0, FlushOutcome::Durable)
 }
 
 /// Stamp a **directory block**'s CRC trailer over its record region and write it (raw, no
 /// transaction). Used by `format` for the root block; the operational path uses the
 /// transaction-aware `Fs::td_write`/`Fs::td_read`.
-fn dir_write(ctx: &ServiceContext, lba: u64, blk: &mut [u8; BLOCK]) -> bool {
+fn dir_write(ctx: &Disk, lba: u64, blk: &mut [u8; BLOCK]) -> bool {
     let c = crc32(&blk[..DIR_REC_REGION]);
     blk[DIR_CRC_OFF..DIR_CRC_OFF + 4].copy_from_slice(&c.to_le_bytes());
     dir_times_stamp(blk);
@@ -5927,7 +6026,7 @@ fn dir_write(ctx: &ServiceContext, lba: u64, blk: &mut [u8; BLOCK]) -> bool {
 }
 
 /// Write one 512-byte block at `lba` to `block-driver` over IPC (u64 LBA, §6.3).
-fn block_write(ctx: &ServiceContext, lba: u64, data: &[u8; BLOCK]) -> bool {
+fn block_write(ctx: &Disk, lba: u64, data: &[u8; BLOCK]) -> bool {
     let mut ignored = None;
     block_write_kind(ctx, lba, data, &mut ignored)
 }
@@ -5936,11 +6035,11 @@ fn block_write(ctx: &ServiceContext, lba: u64, data: &[u8; BLOCK]) -> bool {
 /// desync, a truncated reply and a genuine refusal alike - which is the same flattening `block_read`
 /// at least logged its way around.
 fn block_write_kind(
-    ctx: &ServiceContext, lba: u64, data: &[u8; BLOCK], fail: &mut Option<BlockFail>,
+    ctx: &Disk, lba: u64, data: &[u8; BLOCK], fail: &mut Option<BlockFail>,
 ) -> bool {
     let mut req = [0u8; 9 + BLOCK];
     req[0] = OP_WRITE_BLOCK;
-    req[1..9].copy_from_slice(&lba.to_le_bytes());
+    req[1..9].copy_from_slice(&ctx.on_drive(lba).to_le_bytes());
     req[9..].copy_from_slice(data);
     match block_rpc(ctx, &req) {
         Some(reply) if reply.body().first() == Some(&BLK_OK) => true,
@@ -5969,7 +6068,7 @@ fn block_write_kind(
 /// stamp the CRC32 of the 508-byte payload at @508, and write the 512-byte block. Direct (not
 /// journaled) - data lands in an allocated-but-uncommitted extent, so a pre-commit crash just
 /// leaves harmless garbage in free space (Phase C). `payload.len()` must be ≤ DATA_PAYLOAD.
-fn data_write(ctx: &ServiceContext, lba: u64, payload: &[u8]) -> bool {
+fn data_write(ctx: &Disk, lba: u64, payload: &[u8]) -> bool {
     let mut blk = [0u8; BLOCK];
     data_block(&mut blk, payload);
     block_write(ctx, lba, &blk)
@@ -5989,11 +6088,11 @@ fn data_block(blk: &mut [u8; BLOCK], payload: &[u8]) {
 /// Read `count` (1 to `READ_RUN_MAX`) consecutive blocks from `lba` in ONE request. `None` unless the run
 /// arrived WHOLE - the caller then reads the stretch block by block, so a bad block is still reported as
 /// that block and a driver without the op costs one refused request, not a wrong answer.
-fn block_read_run(ctx: &ServiceContext, lba: u64, count: usize) -> Option<[[u8; BLOCK]; READ_RUN_MAX]> {
+fn block_read_run(ctx: &Disk, lba: u64, count: usize) -> Option<[[u8; BLOCK]; READ_RUN_MAX]> {
     if count == 0 || count > READ_RUN_MAX { return None; }
     let mut req = [0u8; 10];
     req[0] = OP_READ_BLOCKS;
-    req[1..9].copy_from_slice(&lba.to_le_bytes());
+    req[1..9].copy_from_slice(&ctx.on_drive(lba).to_le_bytes());
     req[9] = count as u8;
     let mut rbuf = [0u8; BLK_CALL_MAX];
     let n = block_rpc_into(ctx, &req, &mut rbuf)?;
@@ -6010,12 +6109,12 @@ fn block_read_run(ctx: &ServiceContext, lba: u64, count: usize) -> Option<[[u8; 
 
 /// Read consecutive blocks from `lba` to fill `out`, more than a message holds, beside the reply. `false` unless every one arrived, and the caller then reads them by
 /// the ways that recover and report. Nothing is asked twice: with no place free nothing was sent, and otherwise this answer is not waited for again.
-fn block_read_beside(ctx: &ServiceContext, lba: u64, out: &mut [u8]) -> bool {
+fn block_read_beside(ctx: &Disk, lba: u64, out: &mut [u8]) -> bool {
     let count = out.len() / BLOCK;
     let mut req = [0u8; 11];
     req[0] = (lba as u8) | 1; // the tag, echoed; the kernel gives this call its own answer, so it separates nothing here
     req[1] = OP_READ_BLOCKS;
-    req[2..10].copy_from_slice(&lba.to_le_bytes());
+    req[2..10].copy_from_slice(&ctx.on_drive(lba).to_le_bytes());
     req[10] = count as u8;
     let mut said = [0u8; 16];
     match gs::attach::request(ctx, "block-driver", &req, &mut said, &[], out, 30) {
@@ -6025,12 +6124,12 @@ fn block_read_beside(ctx: &ServiceContext, lba: u64, out: &mut [u8]) -> bool {
 }
 
 /// How many bytes to answer beside the reply: `None` when what is asked for fits a message, or the one who asks has no room there.
-fn beside(ctx: &ServiceContext, reply: gs::cap::Cap, asked: u32) -> Option<usize> {
+fn beside(ctx: &Disk, reply: gs::cap::Cap, asked: u32) -> Option<usize> {
     if asked as usize <= MAX_FILE_BYTES { return None; }
     match gs::attach::room(ctx, reply) { Ok(room) if room > 0 => Some(room.min(asked as usize)), _ => None }
 }
 
-fn block_write_run(ctx: &ServiceContext, lba: u64, blocks: &[[u8; BLOCK]]) -> bool {
+fn block_write_run(ctx: &Disk, lba: u64, blocks: &[[u8; BLOCK]]) -> bool {
     // A run the protocol cannot carry is refused and said, never shortened: shortened, the blocks past
     // `WRITE_RUN_MAX` would be reported written and never reach the disk (Audit 19). The one caller sends
     // a chunk, which is at most `WRITE_RUN_MAX`.
@@ -6042,7 +6141,7 @@ fn block_write_run(ctx: &ServiceContext, lba: u64, blocks: &[[u8; BLOCK]]) -> bo
     let n = blocks.len();
     let mut req = [0u8; 10 + WRITE_RUN_MAX * BLOCK];
     req[0] = OP_WRITE_BLOCKS;
-    req[1..9].copy_from_slice(&lba.to_le_bytes());
+    req[1..9].copy_from_slice(&ctx.on_drive(lba).to_le_bytes());
     req[9] = n as u8;
     for (i, b) in blocks[..n].iter().enumerate() {
         req[10 + i * BLOCK..10 + (i + 1) * BLOCK].copy_from_slice(b);
@@ -6070,7 +6169,7 @@ fn block_write_run(ctx: &ServiceContext, lba: u64, blocks: &[[u8; BLOCK]]) -> bo
 
 /// Whether the file-data block read from `lba` carries the CRC of its payload; a mismatch is said, with the
 /// LBA, and is a loud refusal (3.12): `fs` never hands back bytes from a corrupt data block.
-fn data_crc_ok(ctx: &ServiceContext, lba: u64, blk: &[u8; BLOCK]) -> bool {
+fn data_crc_ok(ctx: &Disk, lba: u64, blk: &[u8; BLOCK]) -> bool {
     let stored = u32_at(blk, DATA_CRC_OFF);
     let actual = crc32(&blk[..DATA_PAYLOAD]);
     if stored != actual {
@@ -6086,7 +6185,7 @@ fn data_crc_ok(ctx: &ServiceContext, lba: u64, blk: &[u8; BLOCK]) -> bool {
 /// Read a **file-data block** at `lba` and verify its CRC trailer. Returns the full 512-byte
 /// block (payload is `[..DATA_PAYLOAD]`) on success; a CRC mismatch is a loud refusal (§3.12) -
 /// `fs` never hands back bytes from a corrupt data block.
-fn data_read(ctx: &ServiceContext, lba: u64) -> Option<[u8; BLOCK]> {
+fn data_read(ctx: &Disk, lba: u64) -> Option<[u8; BLOCK]> {
     let blk = block_read(ctx, lba)?;
     if !data_crc_ok(ctx, lba, &blk) { return None; }
     Some(blk)

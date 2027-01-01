@@ -749,6 +749,13 @@ def cmd_close(_args):
     print("closed")
 
 
+def found_at(text, want, after):
+    """Where `want` is in `text`, or -1. On another drive the prompt names it, `gsh:HOLIDAY>`, and that is a prompt too."""
+    if want.strip() == "gsh>" and (m := re.compile(r"gsh(:[^>\r\n]{1,13})?>").search(text, after)):
+        return m.start()
+    return text.find(want, after)
+
+
 def cmd_send(args):
     sys.stdout.reconfigure(errors="replace")
     for u in args.until:
@@ -790,7 +797,7 @@ def cmd_send(args):
         # The board echoes the line, so what is waited for is looked for after it.
         after = text.find("\n")
         if after >= 0:
-            seen = [i for u in args.until if (i := text.find(u, after)) >= 0]
+            seen = [i for u in args.until if (i := found_at(text, u, after)) >= 0]
             if seen and "\n" in text[min(seen):]:
                 return
             if seen:

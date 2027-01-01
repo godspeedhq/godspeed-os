@@ -209,8 +209,8 @@ from the card and puts itself on its drive.
 | `os remove from <drive>` | take it off, and keep the files |
 
 - **`once` is how a new one is tried.** If it hangs, switching the machine off and on brings the old one back.
-- **A drive with room left at its front takes the system without losing its files.** `drives flash` is to leave that room (`backlog/282`), so the line above that installing always erases is
-  for a drive flashed before it, or one with another system on it.
+- **A drive that holds files takes the system without losing them.** `os install` takes 512 MiB from the end of the files, which is normally empty, and gives it a part of its own. When something is
+  there it refuses and changes nothing. So the line above that installing always erases is no longer so (`backlog/282`, `docs/persistence.md` 6.19).
 - Whichever version starts uses the drive that is in use, so both see the same settings and packages. A newer one must not keep them in a way the older one cannot read.
 - **Starting from another drive is the hard part**, since the machine's firmware chooses before any of this runs. Either the firmware is told, which changes something kept in the machine and which
   an older PC may not have, or the same disk always starts and its boot loader hands over. Neither has been looked at yet. So: install first, then two copies on one drive, then between drives.
@@ -220,8 +220,9 @@ from the card and puts itself on its drive.
 | The drive | What it does |
 |---|---|
 | Blank | all three |
-| GSFS, with room at its front | installs, and the files stay |
-| GSFS without that room | refuses, and says to copy the files off and use `drives flash` |
+| GSFS, with 512 MiB free at its end | makes room there and installs, and the files stay |
+| GSFS with something at its end | refuses, says so, and changes nothing |
+| GSFS flashed before 2027-01-01, with no partition table | refuses, and says to copy the files off and use `drives flash` |
 | Another system's | refuses without `force`, and still asks with it |
 | The one the machine was started from | refuses: it is there already |
 

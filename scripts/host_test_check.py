@@ -86,6 +86,7 @@ FILES = [
     "lib/servecmd/src/lib.rs",
     # How far along a value in `hardware status` is, for its bar.
     "services/shell/src/level.rs",
+    "services/shell/src/prompt.rs",
     # Records as JSON, YAML and TOML: what each reads back as.
     "sdk/rust/src/record.rs",
     # The screen written again when the size of the text changes.

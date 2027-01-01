@@ -146,7 +146,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [274](fixed/274-about-sbom-leaves-out-installed-drivers.md) `about sbom` leaves out what was installed: FIXED 2027-01-01
 - [276](276-a-stick-from-another-system-cannot-be-read.md) A stick from Windows, a Mac or a camera cannot be read, and is called "not formatted": OPEN
 - [282](282-several-drives.md) Several drives: names from the hardware, one in use, and what each holds
-- [283](283-the-prompt-does-not-say-that-you-are-on-another-drive.md) The prompt does not say that you are on another drive
+- [283](fixed/283-the-prompt-does-not-say-that-you-are-on-another-drive.md) The prompt does not say that you are on another drive
 - [281](fixed/281-an-installed-utility-did-not-say-its-version.md) An installed utility did not say its version
 - [277](277-x201-the-movement-sensor.md) X201: the movement sensor: OPEN, designed
 - [280](fixed/280-a-confined-device-may-skip-the-processors-caches.md) A confined device may skip the processor's caches

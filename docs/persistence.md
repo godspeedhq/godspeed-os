@@ -964,6 +964,25 @@ mask (CRC re-stamped so they still validate) - the unknown `incompat` disk is re
 `ro_compat` disk mounts read-only (reads work, writes refused), the unknown `compat` disk mounts
 normally read-write. No regression across the whole suite.
 
+### 6.19 Where the files are on a drive - the partition table (2027-01-01)
+
+`drives flash` on a drive of 1 GiB or more writes a GPT table (UEFI specification, chapter 5) with one part, the files:
+
+| Blocks of 512 bytes | What |
+|---|---|
+| 0 to 33 | the cover for programs that know only the older kind of table, and the table |
+| 2048 on | the files: GSFS as described above, its blocks counted from the first of this part |
+| the last 33 | the copy of the table |
+
+The table is there so that the system can be put on a drive that has files (`backlog/150`): it takes room from the end of the files and gives it a part of its own. `find_run` gives a new file the first
+place that fits, so the end is the last to be used. It also shows another system a drive in use, and not a blank one that it offers to format.
+
+- `fs` looks for the table before each mount (`services/fs/src/parts.rs`) and adds the part's first block to every request to `block-driver`. Nothing else in `fs` knows of it.
+- The table is believed when its checksums are right, and its copy is asked when they are not.
+- It is ours when it has no part but the files and the system. Any other makes the drive another system's, and `flash` refuses it.
+- **A drive without the table is files from block 0**, as before: one flashed earlier, one under 1 GiB, or an image made by `osdev`.
+- The table is written from the back, and block 0 last, so a power cut leaves no half of one.
+
 ### 6.16 Commandment VIII, completed in the fs - the mount loop's failure-truth exit + AHCI self-heal
 
 > **Built 2026-07-09.** Robustness surfaced by a real T630 run: a rapid *second* `kill all-services`

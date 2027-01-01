@@ -5,6 +5,9 @@
 //! wrong name. The names and places are each format's own: FAT, exFAT and NTFS in the first block, ext a kilobyte in, Apple's two, and ISO 9660.
 
 pub const BLOCK: usize = 512;
+
+#[path = "parts.rs"]
+pub mod parts;
 /// The longest answer: two names, or a table's.
 pub const TEXT: usize = 24;
 

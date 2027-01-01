@@ -1,6 +1,21 @@
 # 283. The prompt does not say that you are on another drive
 
-**Status: OPEN.** 2027-01-01. Decided, not built.
+**Status: CLOSED 2027-01-01.** Built (`services/shell/src/prompt.rs`) and used on the X201, with a CD in its dock:
+
+```
+gsh> cd disc://
+disc://
+gsh:disc> cd
+/users/default
+gsh> cd WebrootInc://
+WebrootInc://
+gsh:WebrootInc> cd /
+/
+gsh>
+```
+
+A label of more than 12 characters is cut, with `~` after it. `data://users`, by the label of the drive in use, is `/users`: that drive needs no name. What waits for several drives is in `backlog/282`:
+a stick that was unplugged, and no drive in use.
 
 `cd HOLIDAY://` goes to another drive, and the prompt stays `gsh> `. Clear the screen, and nothing says that the next `delete` is for the stick. `pwd` answers, but only
 somebody who already wonders will ask.
@@ -27,8 +42,8 @@ gsh:HOLIDAY>
 - **A drive that was unplugged stays in the prompt**, and the next command says that it is gone. You are never moved without being told.
 - With no drive in use there is no home. `cd` says so, and names `drives use`.
 
-## To build
+## What it took
 
 1. The prompt, in the one place that prints it. Editing a line draws it again from its width, so the width goes with it.
 2. The tools that wait for `gsh>` (`scripts/board_console.py`, `osdev`'s suites, the Pi and RISC-V runners) know the longer one too.
-3. Tests: the prompt on a disc, plain `cd`, `cd -`, a long label, and a drive that went away.
+3. Tests: on the host, each kind of prompt and a label with control characters in it; in QEMU, `drives` and `files`.

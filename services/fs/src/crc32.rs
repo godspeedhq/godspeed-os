@@ -37,8 +37,11 @@ const fn make_tables() -> [[u32; 256]; 8] {
 static TABLES: [[u32; 256]; 8] = make_tables();
 
 /// Standard CRC32 of `data` (init `0xFFFFFFFF`, final XOR `0xFFFFFFFF`).
-pub fn crc32(data: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
+pub fn crc32(data: &[u8]) -> u32 { crc32_after(0, data) }
+
+/// The CRC32 of what `before` is the CRC32 of, followed by `data`: for bytes that come in pieces. `before` is 0 for the first.
+pub fn crc32_after(before: u32, data: &[u8]) -> u32 {
+    let mut crc = before ^ 0xFFFF_FFFF;
     let mut eights = data.chunks_exact(8);
     for b in &mut eights {
         let c = crc ^ u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
@@ -69,6 +72,12 @@ mod tests {
             for _ in 0..8 { crc = if crc & 1 != 0 { 0xEDB8_8320 ^ (crc >> 1) } else { crc >> 1 }; }
         }
         crc ^ 0xFFFF_FFFF
+    }
+
+    #[test]
+    fn pieces_make_the_whole() {
+        let d: Vec<u8> = (0..100).collect();
+        for cut in 0..=d.len() { assert_eq!(super::crc32_after(crc32(&d[..cut]), &d[cut..]), crc32(&d)); }
     }
 
     #[test]

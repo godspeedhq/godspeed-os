@@ -52,7 +52,7 @@ The first of a kind has no number, then `ssd2`. There is no `tape`: there is no 
 | `drives flash` of a disk with another system's files | refused, naming the format; `force` goes past it, and still asks |
 | `drives flash` of the stick the machine was started from | refused likewise, since the machine could not be started from it again |
 | `drives use` of a drive that is not GSFS | refused, with `cd ssd://` to look at it |
-| A stick is pulled out | the next command on it says so (`backlog/283`) |
+| A stick is pulled out | the next command on it says so (`backlog/fixed/283`) |
 | The drive in use is missing at the start | none is in use, and no other is taken |
 | A second marked drive, from another GodspeedOS machine | none is in use, and both are named |
 | A drive cannot be read | it is listed as `could not be read`, and flashing it needs `force` |
@@ -62,25 +62,26 @@ trusted keys, WiFi keys, settings. A message that needs storage says `no drive i
 
 ## Parts of a drive
 
-**GodspeedOS takes a whole drive, in two parts:** a small one at the front for the system, from which the machine starts, and the rest for GSFS. GSFS takes the whole disk today, from its first
-block, so nothing could be started from it and adding that later would erase it. So `drives flash` is to leave the front free, for two copies of the system (`backlog/150`), and GSFS is to start
-after it. A drive flashed before that is flashed once more.
+**`drives` looks after files, and `os` after the system.** `drives flash` gives the whole drive to GSFS, but for 1 MiB at the front with a partition table. `os install` makes room for the system when
+somebody wants it there (`backlog/150`), so a drive that only holds files loses nothing to it.
 
-- The first part is not a drive and not in the list: nothing of yours is in it.
-- **It is 512 MiB, 256 for each copy.** The whole system is about 4 MiB (2027-01-01), so that is some 60 times today's, and making it larger later would erase the drive. It stays small, since drivers and
-  apps are packages and are kept with your files. Should it ever not fit: one copy in place of two, or only what starts the machine there and the rest in GSFS. `os install` measures first, and
-  refuses before it would write over your files.
+- **The room comes from the end of the files**, and they stay: GSFS puts a new file in the first place that fits, so the end is normally empty. When something is there, `os install` refuses and
+  changes nothing. `os remove from` can give the room back.
+- **It is 512 MiB, 256 for each of two copies.** The whole system is about 4 MiB (2027-01-01), so that is some 60 times today's. It stays small, since drivers and apps are packages and are kept with
+  your files. `os install` measures first.
 - ChromeOS and Android keep two copies of the system for the same reason. ChromeOS, too, keeps what is yours in a part of its own.
-- A stick formatted as FAT32 or exFAT has no such part: it is for carrying files.
+- A drive flashed before 2027-01-01 has GSFS from its first block and no place for a table. It goes on working as it is, and has to be flashed once more to have the system put on it.
+- Not checked: that a PC with the older firmware (the X201) and the Pis start from a part at the end of a large drive.
 - Settings, packages and your files stay in one part, as folders, `/system` and `/users`. Two parts would each have a fixed size, so one could be full while the other is empty, and
   `/` would be two trees joined, which is mounting.
-- Putting the system in again, or a newer one, writes the first part only.
+- Putting the system in again, or a newer one, writes its own part only.
 
 **Another system's disk can have several parts.** The first step reads the largest one that it knows, as `ssd://`. How the others are reached is not decided.
 
 ## What to build
 
-1. GSFS starts after a free front part, and `drives flash` leaves one.
+1. **Built 2027-01-01.** `drives flash` writes the table, with GSFS in a part of its own (`services/fs/src/parts.rs`, `docs/persistence.md` 6.19), on a drive of 1 GiB or more. In QEMU on a 120,000 MiB
+   drive: formatted twice, read after a restart with its first table damaged, reset. The X201's disk, flashed the old way, was read and checked with it: 966 files, none bad. Not yet done to a real disk.
 2. `block-driver` finds every disk, with its name and model, and serves each by its number. **Each has a time limit of its own**: a failing disk can take many seconds, and the others must not wait for it.
 3. The mark that says "in use", which `drives use` writes and formatting does not. `fs` uses the marked one, and none where there is not exactly one. No disk has the mark today, so each machine
    needs `drives use` once.

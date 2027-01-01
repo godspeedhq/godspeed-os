@@ -183,7 +183,8 @@ GSFS never learns the word.
 **`pwd` says where you are; the prompt stays `gsh> `.** (Decided 2026-10-13, after the first hardware card.
 The design first put the folder in the prompt - `/users/default gsh> `, shortened from the left past 32
 characters - and named `cd .` as the way to print the whole path. It was built and run that way on the T630,
-and the operator chose the plain prompt and a command instead.)
+and the operator chose the plain prompt and a command instead. Since 2027-01-01 the prompt names the drive, and only
+on a drive other than the one in use: `gsh:HOLIDAY> `, `backlog/fixed/283`.)
 
 ```text
 gsh> pwd

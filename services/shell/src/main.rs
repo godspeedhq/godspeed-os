@@ -78,6 +78,8 @@ mod fit;
 mod serial_lines;
 mod inflate;
 mod level;
+mod prompt;
+use prompt::Prompt;
 mod generate;
 mod pattern;
 mod serve;
@@ -898,7 +900,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     break;
                 }
             }
-            term::print(ctx, line.prompt);
+            term::print(ctx, line.prompt.as_str());
             muted = false;
         }
 
@@ -1035,18 +1037,18 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                         pending.len = 0;
                         line.len = 0;
                         line.cur = 0;
-                        line.prompt = PROMPT;
+                        line.prompt = Prompt::at(cwd.as_str());
                         nav = hist.len();
-                        term::print(ctx, PROMPT);
+                        term::print(ctx, line.prompt.as_str());
                         continue;
                     }
                     line.len = 0;
                     line.cur = 0;
                     let (open, under) = brace_depth(pending.bytes());
                     if open > 0 && !under {
-                        line.prompt = CONT_PROMPT;
+                        line.prompt = Prompt::BLOCK;
                         nav = hist.len();
-                        term::print(ctx, CONT_PROMPT);
+                        term::print(ctx, line.prompt.as_str());
                         continue;
                     }
                 }
@@ -1117,9 +1119,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 pending.len = 0;
                 line.len = 0;
                 line.cur = 0;
-                line.prompt = PROMPT;
+                line.prompt = Prompt::at(cwd.as_str());
                 nav = hist.len();
-                term::print(ctx, PROMPT);
+                term::print(ctx, line.prompt.as_str());
             }
             0x1B => {
                 // Escape: either a bare ESC (the Escape key → clear the line) or the start
@@ -1133,9 +1135,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                         if line.len == 0 && pending.len > 0 {
                             // Esc on an empty `...>` line abandons the block (`backlog/fixed/105`): none of it runs.
                             pending.len = 0;
-                            line.prompt = PROMPT;
+                            line.prompt = Prompt::at(cwd.as_str());
                             term::print(ctx, "\r\ngsh: block abandoned - nothing ran\r\n");
-                            term::print(ctx, PROMPT);
+                            term::print(ctx, line.prompt.as_str());
                         } else {
                             line.clear(&ctx); // bare ESC → clear line
                         }
@@ -1166,9 +1168,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 line.cur = 0;
                 // ... and a block being typed is abandoned with it (`backlog/fixed/105`).
                 pending.len = 0;
-                line.prompt = PROMPT;
+                line.prompt = Prompt::at(cwd.as_str());
                 nav = hist.len();
-                term::print(ctx, PROMPT);
+                term::print(ctx, line.prompt.as_str());
             }
             b if b >= 0x20 && b < 0x7f => line.insert(&ctx, b),
             _ => {}
@@ -1189,7 +1191,7 @@ fn run_help_key(
     ctx.begin_command();
     *last_result = execute(ctx, b"help", cwd, *last_result, 0, &mut Out::Console);
     ctx.end_command();
-    term::print(ctx, line.prompt);
+    term::print(ctx, line.prompt.as_str());
     line.cur = line.len; // cursor at end after the reprint
     if line.len > 0 {
         term::print(ctx, core::str::from_utf8(line.bytes()).unwrap_or(""));
@@ -2106,7 +2108,7 @@ fn keyword_menu(ctx: &ShellCtx, line: &mut Line, tok_start: usize, cands: &[&str
     }
     if n > shown { term::print(ctx, "(type more to narrow) "); }
     term::print(ctx, "\r\n");
-    term::print(ctx, line.prompt);
+    term::print(ctx, line.prompt.as_str());
     term::print(ctx, str_of(line.bytes()));
     let mut idx = usize::MAX;
     loop {
@@ -2254,7 +2256,7 @@ fn path_menu(ctx: &ShellCtx, line: &mut Line, base_len: usize, rbuf: &[u8; 512],
     }
     if n > shown { term::print(ctx, "(type more to narrow) "); }
     term::print(ctx, "\r\n");
-    term::print(ctx, line.prompt);
+    term::print(ctx, line.prompt.as_str());
     term::print(ctx, str_of(line.bytes()));
 
     let mut idx = usize::MAX; // MAX = no candidate filled yet (showing the common-prefix)
@@ -2279,13 +2281,6 @@ fn path_menu(ctx: &ShellCtx, line: &mut Line, base_len: usize, rbuf: &[u8; 512],
 /// oldest dropped when full). The ring starts empty each boot; `/users/default/history` is written through on
 /// every command and merged back in lazily (see `History::load`).
 const HIST_MAX: usize = 16;
-/// The prompt. Its WIDTH sets the column the typed line starts at, so the two are defined
-/// together and checked at compile time - a longer prompt with a stale redraw column would
-/// erase from inside the prompt. It does not show the folder; `pwd` does (`utilities/62_pwd.md`).
-const PROMPT: &str = "gsh> ";
-/// Cursor to the first column of the typed text (CHA, 1-based), then erase to end of line.
-const REDRAW: &str = "\x1b[6G\x1b[K";
-const _: () = assert!(PROMPT.len() + 1 == 6);
 
 struct History {
     lines: [[u8; MAX_LINE]; HIST_MAX],
@@ -2422,11 +2417,11 @@ struct Line {
     buf: [u8; MAX_LINE],
     len: usize,
     cur: usize,
-    /// The prompt this line is typed after: `gsh> `, or `...> ` inside a block (`backlog/fixed/105`).
-    prompt: &'static str,
+    /// The prompt this line is typed after. Its width is the column the typed text starts at.
+    prompt: Prompt,
 }
 impl Line {
-    fn new() -> Self { Line { buf: [0u8; MAX_LINE], len: 0, cur: 0, prompt: PROMPT } }
+    fn new() -> Self { Line { buf: [0u8; MAX_LINE], len: 0, cur: 0, prompt: Prompt::at("/") } }
     fn bytes(&self) -> &[u8] { &self.buf[..self.len] }
 
     /// Reprint from the cursor to end-of-line, erase any stale tail (`ESC[K`), then
@@ -2551,7 +2546,7 @@ impl Line {
         // CHA cannot drift: it names the column outright, so the erase always starts at the true
         // start of the typed text and the prompt itself is preserved (which is why this is not a
         // carriage return + reprint - a second prompt is indistinguishable from a real one).
-        term::print(ctx, REDRAW);
+        term::print_fmt(ctx, format_args!("\x1b[{}G\x1b[K", self.prompt.len() + 1)); // to the first column of the typed text (from 1), then erase
         self.cur = 0;
         let n = new.len().min(MAX_LINE);
         self.buf[..n].copy_from_slice(&new[..n]);
@@ -2574,7 +2569,7 @@ impl Line {
         (self.prompt.len() + core::str::from_utf8(&self.buf[..self.cur]).map_or(self.cur, |s| s.chars().count())) / cols
     }
     fn reprint(&self, ctx: &ShellCtx) {
-        term::print(ctx, self.prompt);
+        term::print(ctx, self.prompt.as_str());
         if self.len > 0 {
             term::print(ctx, core::str::from_utf8(&self.buf[..self.len]).unwrap_or(""));
         }
@@ -3560,9 +3555,6 @@ impl Vars {
 const SESSION_FN_MAX: usize = 2048;
 /// A block typed over several lines, held until its braces balance. Longer belongs in a script.
 const BLOCK_MAX: usize = 1024;
-/// The prompt while a block is open. The width of `gsh> `, so line editing keeps its column (`REDRAW`).
-const CONT_PROMPT: &str = "...> ";
-const _: () = assert!(CONT_PROMPT.len() == PROMPT.len());
 
 /// What the prompt keeps between lines: the global bindings (`let`, `let mut`) and the functions typed or
 /// imported there. Owned by the shell's context, never global (§3.9), and lost with the shell, which is what
@@ -27627,8 +27619,9 @@ fn cmd_cd(ctx: &ShellCtx, cwd: &mut Cwd, arg: &str) -> Result<(), ShellError> {
     }
     match fs_stat_r(ctx, path) {
         Ok(st) if st.is_dir => {
-            // Where you are keeps the label it was reached by, to be looked up again by the next command.
-            let label = drive_of(arg).or_else(|| drive_of(cwd.as_str()).filter(|_| !arg.starts_with('/'))).map(|(d, _)| d).filter(|d| !is_drive_name(d));
+            // Where you are keeps the label it was reached by, to be looked up again by the next command. On the drive in use there is none to keep:
+            // `/` is that drive, and the prompt names a drive only away from it (`backlog/fixed/283`).
+            let label = drive_of(arg).or_else(|| drive_of(cwd.as_str()).filter(|_| !arg.starts_with('/'))).map(|(d, _)| d).filter(|d| !is_drive_name(d) && !path.starts_with(b"/"));
             let rest = drive_of(str_of(path)).map_or(str_of(path), |(_, r)| r).trim_start_matches('/');
             let mut kept = [0u8; PATH_MAX];
             match label.and_then(|l| on_drive(l, rest, &mut kept)) { Some(p) => cwd.set(p.as_bytes()), None => cwd.set(path) }

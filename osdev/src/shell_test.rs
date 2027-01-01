@@ -2661,7 +2661,7 @@ pub fn run_drives(image_path: &Path, persist_path: &str, smp: u32) {
         (b"drives clear label for drive\r", "drive: holiday 2026 -> (no label)", "label: cleared"),
         (b"drives set label data for drive\r", "drive: (no label) -> data", "label: set again"),
         (b"dir DATA://users\r", "default", "a path: a label reaches the drive, in capitals or not"),
-        (b"cd data://users\r", "data://users", "cd: where you are keeps the label"),
+        (b"cd data://users\r", "/users", "cd: the drive in use needs no name"),
         (b"dir default\r", "  NAME", "a path from there is on that drive"),
         (b"cd drive://\r", "/", "a path: the drive by its name"),
         (b"dir nosuch://a\r", "no drive is called or labelled 'nosuch'", "a path: a label no drive has is said"),
@@ -2767,10 +2767,63 @@ pub fn run_drives(image_path: &Path, persist_path: &str, smp: u32) {
         if fail > before { println!("drives-test: it said: {said}"); }
     }
 
+    // A drive as large as a real one, which gets a partition table (backlog/282): formatted twice, started again with its first table damaged, and reset.
+    let big = "build/tests/drives_large.img";
+    let size = 120_000u64 << 20;
+    blank_drive(big, size);
+    let at = |block: u64, n: usize| -> Vec<u8> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut b = vec![0; n * 512];
+        let mut f = std::fs::File::open(big).expect("open the drive");
+        f.seek(SeekFrom::Start(block * 512)).and_then(|_| f.read_exact(&mut b)).expect("read the drive");
+        b
+    };
+    let mut said = String::new();
+    for lines in [&[("drives flash drive as first yes", "gsh>"), ("drives flash drive as room yes", "gsh>"), ("write /r.txt kept-over-a-restart", "gsh>"), ("drives", "gsh>")][..],
+                  &[("read /r.txt", "gsh>"), ("drives check", "gsh>"), ("drives", "gsh>"), ("drives reset drive", "[y/N]"), ("y", "gsh>"), ("drives", "gsh>")]] {
+        let (mut child, buf, mut write_half) = boot_shell(image_path, big, smp, "drives");
+        let mut cursor = 0;
+        said += "=== start ===\n";
+        match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(40)) { Some(r) => said += &r, None => said += "(no prompt)" }
+        for (line, until) in lines {
+            send(&mut write_half, format!("{line}\r").as_bytes());
+            match collect_until(&buf, &mut cursor, until.as_bytes(), Duration::from_secs(40)) { Some(r) => said += &r, None => said += "(no answer)" }
+        }
+        child.kill().ok();
+        child.wait().ok();
+        if lines[0].0.starts_with("drives flash") {
+            let blocks = size / 512;
+            check!(&at(1, 1)[..8] == b"EFI PART" && &at(blocks - 1, 1)[..8] == b"EFI PART", "large: a table, and its copy at the end");
+            check!(&at(2048, 1)[..4] == b"GSFS", "large: the files begin after one MiB");
+            use std::io::{Seek, SeekFrom, Write};
+            let mut f = std::fs::OpenOptions::new().write(true).open(big).expect("open the drive");
+            f.seek(SeekFrom::Start(512 + 40)).and_then(|_| f.write_all(&[0xFF; 8])).expect("damage the table");
+        }
+    }
+    let before = fail;
+    let again = said.split("=== start ===").nth(2).unwrap_or("");
+    check!(said.matches("partition table written").count() == 2, "large: formatted, and formatted again without force");
+    check!(again.contains("its files begin at block 2048") && again.contains("kept-over-a-restart"), "large: read after a restart, from the copy of a damaged table");
+    check!(again.contains("room") && again.contains("120000 MiB"), "large: `drives` says the drive's own size");
+    check!(again.rsplit("drives").next().is_some_and(|r| r.contains("not formatted")), "large: reset leaves a blank drive");
+    if fail > before { println!("drives-test: it said: {said}"); }
+    std::fs::remove_file(big).ok();
+
     println!("\ndrives-test: {pass} passed, {fail} failed");
     if fail > 0 {
         std::process::exit(1);
     }
+}
+
+/// A drive of zeros as large as a real one, that takes up only what is written to it.
+fn blank_drive(path: &str, bytes: u64) {
+    let f = std::fs::File::create(path).expect("make the drive");
+    // Windows writes the zeros before a far block unless the file is said to be sparse. Elsewhere it is so already.
+    if cfg!(windows) {
+        let ok = std::process::Command::new("fsutil").args(["sparse", "setflag", &path.replace('/', "\\")]).status().is_ok_and(|s| s.success());
+        assert!(ok, "the drive's file could not be made sparse");
+    }
+    f.set_len(bytes).expect("size the drive");
 }
 
 /// Step 4: drive the file commands (dir / read / write / mkdir / cd) end to end. Boots
