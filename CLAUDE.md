@@ -2375,7 +2375,7 @@ client reacquires it by name and keeps working.
 ```
 test fs_survives_own_restart:                     # osdev test fs-restart
     boot(bare-metal + AHCI disk; shell on COM1, control on COM2)
-    shell("drives flash data" → y)                # format
+    shell("drives flash drive as data" → y)       # format
     shell("write /t.txt survives-restart")
     assert shell("read /t.txt") contains "survives-restart"
 
@@ -2389,6 +2389,8 @@ test fs_survives_own_restart:                     # osdev test fs-restart
     assert shell("read /t.txt") contains "survives-restart"
     assert kernel_did_not_panic()
 ```
+
+History: docs/constitution-history.md (Test 13: 2027-01-01).
 
 ---
 

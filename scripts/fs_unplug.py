@@ -165,7 +165,7 @@ def main():
         pump(55)
 
         # ---- a real filesystem, with something on it worth losing ----
-        typ("drives flash data", 6)
+        typ("drives flash drive as data", 6)
         typ("y", 25)
         typ("write /before.txt written-before-the-unplug", 12)
         before = len(buf)

@@ -171,3 +171,8 @@
 + contract type $.capabilities.hw_usb array
 + contract type $.capabilities.hw_usb[] string
 + gs driver::device fn pci_id(_:&ServiceContext)->Option<(u16,u16)>
+
+## 2027-01-01: backlog/276: drives label became drives set label and drives clear label, one form for all that is set on a drive; not released
+- util sub drives label
++ util sub drives clear
++ util sub drives set

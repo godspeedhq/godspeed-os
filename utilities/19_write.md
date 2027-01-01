@@ -39,7 +39,7 @@ usage:
   write version                    print the version
   write help                       print this message
 
-<path> = [index:]label/path | /abs | rel   (see docs/drives.md §4.1)
+<path> = <drive>://<path> | /abs | rel   (see docs/drives.md 3)
 ```
 
 `content` is the rest of the line (quote it to keep spaces). Plain `write` always **overwrites**;

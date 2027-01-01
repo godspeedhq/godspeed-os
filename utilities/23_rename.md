@@ -11,7 +11,7 @@ hierarchical GSFS (`docs/persistence.md`). Trails `CLAUDE.md`; does not amend it
 `rename <path> <newname>` changes the **name** of a file or directory, in the same
 directory - it does not move it. This is the half of POSIX `mv` that is purely a name
 change; relocation is `move` (`22_move.md`). Splitting the two is the explicit GodspeedOS
-way (§26.5), and it mirrors `drives label`, which renames a *drive* - same idea, one level
+way (§26.5), and it mirrors `drives set label`, which renames a *drive* - same idea, one level
 up.
 
 ## 2. Usage
@@ -24,7 +24,7 @@ usage:
   rename version            print the version
   rename help               print this message
 
-<path>    = [index:]label/path | /abs | rel   (see docs/drives.md §4.1)
+<path>    = <drive>://<path> | /abs | rel   (see docs/drives.md 3)
 <newname> = a single name component (no '/')
 ```
 

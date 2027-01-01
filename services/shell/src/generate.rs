@@ -125,7 +125,7 @@ fn make(ctx: &ShellCtx, path: &[u8], size: u64, fill: Fill, overwrite: bool) -> 
         }
         Ok(_) | Err(gs::Error::NotFound) => {}
         Err(gs::Error::NoFilesystem) => {
-            term::println(ctx, "no filesystem - run 'drives flash' first");
+            term::println(ctx, "no filesystem - run 'drives flash drive' first");
             return Err(ShellError::Unknown);
         }
         Err(_) => { fs_no_answer(ctx, "generate"); return Err(ShellError::Unknown); }

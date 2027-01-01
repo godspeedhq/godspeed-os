@@ -108,7 +108,7 @@ The distinction the whole model rests on:
 
 | Command | Makes | Result |
 |---------|-------|--------|
-| `drives flash <n> [label]` | a **data** drive (GSFS only) | files; not bootable |
+| `drives flash <drive> [as <label>]` | a **data** drive (GSFS only) | files; not bootable |
 | `drives install <n>` | a **bootable GodspeedOS** drive (boot region + GSFS) | the machine can boot GodspeedOS from it |
 | `drives update <n>` | a new kernel in the **inactive A/B slot** of an existing Prime | reboot boots the new kernel; the old stays as fallback (§10) |
 

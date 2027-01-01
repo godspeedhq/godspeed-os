@@ -156,7 +156,7 @@ pair.
   string cells - no clipping), `to_json`, `to_yaml`; the compact `where`, `select`,
   `sort [reverse] <col>`; **the shell-side record producers - `status` (task roster),
   `dir` (`name`/`type`/`size`/`sealed`), `caps` (`resource`/`rights`), `drives`
-  (`index`/`label`/`status`/`size_mib`/`free_mib`), `find` (`name`/`type`/`path`),
+  (`index`/`name`/`label`/`status`/`size_mib`/`free_mib`), `find` (`name`/`type`/`path`),
   `uptime`, `events`, `trace`, `jobs`, `wifi list` (`network`/`band`/`signal`/`dbm`/`security`/`note`), and
   `observe now` (the roster + a `ticks` cumulative-cpu-time column - the native "top",
   `observe now | sort reverse ticks`)**; **`from json`** (text → records); and the **unified

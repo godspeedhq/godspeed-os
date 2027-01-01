@@ -2535,7 +2535,7 @@ fn run_drives_raw_test() {
 
 /// Step 3b: scripted `drives` end-to-end. Build the bare-metal image (now spawns
 /// block-driver + fs before the shell), attach a RAW AHCI disk, and script
-/// `drives` → `drives flash data` (with [y/N] confirm) → list → `drives label`.
+/// `drives` → `drives flash drive as data` (with [y/N] confirm) → list → `drives set label`.
 fn run_drives_scripted_test() {
     println!("\n=== drives 3b: flash + label from the shell (RAW AHCI disk) ===");
     cmd_build_bare_metal();

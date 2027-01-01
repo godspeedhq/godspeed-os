@@ -354,7 +354,7 @@ the readers' findings, each with its evidence, and none has been reproduced by r
   `shell`, which `restart` refuses. The `pwd` hint sends the user to `cd`, which goes to `/`.
   **FIXED on `fix/backlog-80`, 2026-10-10:** `ping` completes `version` and `help`; `restart` offers neither `supervisor` nor `shell`; the hint is `cd .`.
 
-- **H15. `drives flash typo` erases drive 0** (after the y/N): `drive_sel_ok` accepts any non-numeric word as
+- **H15. `drives flash typo` erases drive 0** (after the y/N): the selector check accepts any non-numeric word as
   a label without comparing it to anything. The most dangerous item in this section. Fix: compare against
   the superblock label, and refuse a word that does not match.
   **FIXED on `fix/backlog-80`, 2026-10-10:** a word selector must be drive 0's own label, read from `fs`, or it is refused before the `[y/N]`. `osdev test drives` 11 of 11, and 9 passed, 2 failed against the old shell.

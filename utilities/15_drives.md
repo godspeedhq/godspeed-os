@@ -42,73 +42,55 @@ Conflating them is the mistake to avoid: formatting a data disk and installing a
 different acts with different consequences, so they are different verbs. Likewise there
 are **two distinct "defaults"** (§5), one per layer - never one ambiguous `default`.
 
-## 3. Addressing a drive - `index | label | index:label`
+## 3. Naming a drive
 
-Every subcommand that picks a drive takes the same **drive selector**:
-
-```
-  <drive> ::= 0          index        (location - the SATA port; changes on replug)
-            | data       label        (identity - stored in the GSFS superblock)
-            | 1:data     index:label  (always unambiguous)
-```
-
-This is **identity over location** (invariant 11): the **label is the drive's identity**
-(stable across replug), the **index is its location** (the port). You normally use the
-label alone; you prefix the index only to disambiguate.
-
-**Ambiguous label → loud, teaching refusal** (§3.12, §26.7). If two drives share a label,
-a bare-label command does not guess - it refuses, lists the matches, and prints the exact
-disambiguated commands to run:
+Every drive has a name and a number, shown by `drives`, and either is taken wherever a drive is named. A disk is `drive`, and 0. `docs/drives.md` has the
+whole model and its reasons.
 
 ```
-gsh> drives flash data
-  drives: 'data' is ambiguous - 2 drives are labelled 'data':
-    0:data   16 MiB   GSFS
-    1:data   32 MiB   GSFS
-  run one of:
-    drives flash 0:data
-    drives flash 1:data
+gsh> drives set label archive for drive
+drive: data -> archive
+gsh> drives set label data for 0
+drive: archive -> data
 ```
 
-A **raw** (unformatted) drive has **no label yet** - flashing is what names it - so a raw
-drive is addressable only by **index** (its sole honest handle). While exactly one disk is
-attached, `<drive>` defaults to that disk, so the index can be omitted entirely.
+**A command that changes a drive takes no label**, since two drives can have the same one, and erases nothing until the drive is said:
 
-> **As built (2026-10-10): one drive, and the selector is checked against it.** The shell
-> addresses drive 0 only (`drive_sel_ok`). An index other than `0` is refused (`drives: no drive
-> N - only drive 0 is attached`), and a word selector must be drive 0's own label, read from `fs`:
-> `drives flash typo data` answers `drives: no drive labelled 'typo' - drive 0 is labelled 'data'
-> (or select it as 0)` and erases nothing. Until 2026-10-10 any word was accepted unread, so a
-> mistyped label selected drive 0 and, after the `[y/N]`, erased it. The ambiguous-label refusal
-> shown above is the multi-drive design (step 4, §8) and is not built.
+```
+gsh> drives reset data
+drives: 'data' is a label, and a drive is named here by its name or number: drive, or 0
+```
 
 **A CD or DVD drive is drive 1** (2027-01-01, `backlog/fixed/272`), with the kind of disc in it by the drive's own word:
 
 ```
 gsh> drives
-  #  LABEL        STATUS   SIZE
-  0  data         GSFS     457862 MiB (457650 MiB free)
-  1  WebrootInc   CD-ROM   11 MiB   read only
+  #  NAME    LABEL        STATUS   SIZE
+* 0  drive   data         GSFS     457862 MiB (457650 MiB free)
+  * in use: `/` is this drive
+  1  disc    WebrootInc   CD-ROM   11 MiB   read only
 ```
 
 `empty` is a drive with no disc, and `getting a disc ready` can last half a minute after a new one is put in. Godspeed writes no disc, so a `CD-RW` is read only here too.
-The label is the disc's own, and `-` where it has none. Every subcommand refuses drive 1. A number alone is a drive and never a name, so `drives flash 1` does not erase drive 0 and call it `1`.
+The label is the disc's own, and `-` where it has none. Every subcommand that changes a drive refuses it.
 
-**Its files are reached by a path that begins with the drive** (2027-01-01, `backlog/276`), by name or by number:
+**Files on a drive are reached by a path that begins with it** (2027-01-01, `backlog/276`), by name, number or label:
 
 ```
 gsh> dir disc://
 gsh> read disc://Autorun.inf
 gsh> copy disc://setup.exe /users/default/setup.exe
 gsh> cd 1://
+gsh> dir WebrootInc://
 ```
 
-- The name is the drive's and not the disc's, so it is the same whatever is in it. A disc's own label is shown and is no address: it can be blank, or another's too.
-- A path that names no drive is on this machine's own disk, as always; after `cd disc://` a relative one is on the disc.
+- The name is the drive's and not the disc's, so it is the same whatever is in it. A label goes with the disc.
+- In a label, large and small letters are the same. Quote one with a space in it: `"HOLIDAY 2026://"`. Two drives with one label are refused, and both are named.
+- A name or a number comes before a label, so a disc labelled `drive` cannot pass for the disk.
+- A path that names no drive is on the drive in use, as always; after `cd disc://` a relative one is on the disc.
 - Nothing on a disc can be changed: `delete disc://x` says so.
 - How files are laid out on a disc is known to a package, `godspeed/disc`, and not to `fs`. Without it, such a path says which package to install.
-- It is written with `//`, as a web address is, so a drive is never mistaken for a folder. Every drive but the machine's own disk is
-  written so, and no other way: `disc:/x` answers with `disc://x`.
+- It is written with `//`, as a web address is, so a drive is never mistaken for a folder. There is no other way: `disc:/x` answers with `disc://x`.
 - A file of your own that is called `disc:` is `./disc:`.
 
 ### 3.1 There is no `mount` (and why)
@@ -117,57 +99,43 @@ A POSIX reflex says "you flash a disk, then you *mount* it." GodspeedOS has **no
 deliberately. In Unix, `mount` grafts a filesystem into the *one global directory tree*
 (`/mnt/usb`) - it exists because Unix has a single unified namespace you must splice
 external filesystems into. GodspeedOS has no such tree: **each drive is its own
-independent GSFS**, addressed as `[index:]label/path`. There is nothing to graft into, so
+independent tree**, addressed as `<drive>://<path>`. There is nothing to graft into, so
 there is nothing to mount.
 
 A drive's availability **is** its physical presence:
 
 ```
   plug in a raw drive → `drives` shows it as raw
-  flash it            → available at once (addressable by index/label)
+  flash it            → available at once (by name, number or label)
   unplug it           → it disappears from `drives`
   replug it           → it reappears
 ```
 
-When you address `1:data/notes.txt`, `fs` reads that drive's superblock on demand and
-walks the path - no "load into fs" step, no mount table, no bounded mount-slots. "Where am
+When you address `disc://notes.txt`, the service that reads that drive walks the path - no "load into fs" step, no mount table, no bounded mount-slots. "Where am
 I working" is a single **current location** (drive + directory), moved by `cd` (a
 file-command utility, §3.2), *not* a mount. This note exists so the concept is not
 reintroduced by reflex (cf. `14_poweroff.md`).
 
-### 3.2 There is no `drives use` either - `cd` is the one location pointer
+### 3.2 `drives use` and `cd`
 
-A second POSIX reflex: "set the current drive, then `cd` within it." That is also two
-pointers where one suffices. GSFS is hierarchical, so a **current directory** already
-exists; the honest model is that *where you are* is one address - **drive + path** - moved
-by a single verb. `cd` takes a full drive-qualified address, so it subsumes "pick a drive"
-entirely:
+Two things could be meant by "the current drive", and each has its own word:
 
-```
-  cd 1:data/projects    current = drive 1 (data), dir /projects
-  cd /etc               current drive, absolute path
-  cd ../bin             relative
-  cd archive            switch to the 'archive' drive's root
-```
+- **The drive the system lives on**: its settings, packages and keys, and every path from `/`. That is `drives use`.
+- **Where you are**: a drive and a folder on it. That is `cd`, which takes a drive too: `cd disc://projects`.
 
-`cd` is **not** an unwanted import - a "where am I" pointer is inherent to any hierarchical
-namespace (DOS and Windows have `cd` too), and real directories were a deliberate GSFS
-choice. `cd` is a **file-command utility** (its own doc, step 3-file-commands), not a
-`drives` subcommand - `drives` manages *drives*; `cd`/`dir`/`read` navigate within and across
-them. The one thing the old `drives use default` would have added - *persisting* a starting
-drive across boots (a session `cd` does not) - is **deferred** (§26.2): decided when file
-commands + multi-drive exist, not invented now.
+`/` is always the drive in use and not the one you happen to be on. If it moved with `cd`, `copy HOLIDAY://a.jpg /users/default/a.jpg` could put the file back on the stick it came from.
 
 ## 4. Labelling is optional, and separate from flashing
 
 `flash` *formats*; `label` *names*. They are deliberately separate verbs:
 
-- `drives flash 1` → working GSFS storage immediately, addressed by index. No name forced.
-- `drives label 1 archive` → give it identity later, when identity starts to matter.
-- `drives flash 1 archive` → the one-shot convenience (format **and** name).
+- `drives flash drive` → working GSFS storage immediately. No label forced.
+- `drives set label archive for drive` → give it one later; the same command relabels.
+- `drives clear label for drive` → take it away.
+- `drives flash drive as archive` → the one-shot convenience (format **and** label).
 
 An unlabelled drive is not broken - it genuinely *has no identity yet*, so addressing it by
-index (location) is honest, not a fallback. Forcing a name at flash time would be imposing
+name or number is honest, not a fallback. Forcing a name at flash time would be imposing
 policy; GodspeedOS adds identity deliberately (like the boot/default flags), never by
 compulsion.
 
@@ -190,10 +158,11 @@ from the boot default - you might boot off drive 0 yet work on drive 1.)
 
 | Command | Effect | Persists? | Step |
 |---------|--------|-----------|------|
-| `drives` | list every drive: index, label, status, size, and free space when formatted. The status is `GSFS`, `raw`, or the name of another system's file system (`FAT32`, `exFAT`, `NTFS`, `ext`, `FAT32+NTFS` for two partitions, `partitions` for a table whose contents are not known), which is not read yet | - | **3** |
-| `drives flash [drive] [label] [force] [yes]` | format the drive as a GSFS data drive (asks `[y/N]` - it ERASES); optional label; usable at once. `fs` REFUSES a disk that holds another system's files or partitions, and one it could not read; the word `force` formats it anyway. The word `yes` answers the `[y/N]` in advance (the warning still prints), as for `seal`; like `force` it is recognised anywhere, so neither can be a label | data: yes | **3** |
-| `drives label <drive> <name>` | name / rename a drive - rewrites the superblock (duplicates allowed, §3) | data: yes | **3** |
-| `drives reset [drive] [force]` | un-format a drive back to raw (asks `[y/N]` - it ERASES the GSFS marker); the inverse of `flash`. NOT a secure wipe (data blocks remain) - a quick clean slate, mainly for re-testing the raw→flash path | data: yes | **3** |
+| `drives` | list every drive: number, name, label, status, size, and free space when formatted. The status is `GSFS`, `raw`, or the name of another system's file system (`FAT32`, `exFAT`, `NTFS`, `ext`, `FAT32+NTFS` for two partitions, `partitions` for a table whose contents are not known), which is not read yet | - | **3** |
+| `drives use <drive>` | the drive the system lives on: its settings and packages, and every path from `/`. By name, number or label, since it erases nothing. One disk is found today, and it is the one in use whenever it can be (`backlog/282`), so this says whether it is | - | **3** |
+| `drives flash <drive> [as <label>] [force] [yes]` | format the drive as a GSFS data drive (asks `[y/N]` - it ERASES); optional label; usable at once. `fs` REFUSES a disk that holds another system's files or partitions, and one it could not read; the word `force` formats it anyway. The word `yes` answers the `[y/N]` in advance (the warning still prints), as for `seal`; like `force` it is recognised anywhere, so neither can be a label | data: yes | **3** |
+| `drives set label <label> for <drive>`, `drives clear label for <drive>` | label a drive, label it anew, or take its label away; prints the old and the new. At most 31 plain characters, without `/` or `:`. Two drives may have the same one (§3) | data: yes | **3** |
+| `drives reset <drive> [force]` | un-format a drive back to raw (asks `[y/N]` - it ERASES the GSFS marker); the inverse of `flash`. NOT a secure wipe (data blocks remain) - a quick clean slate, mainly for re-testing the raw→flash path | data: yes | **3** |
 | `drives check [drive]` | verify (fsck): rebuild the bitmap/free count, report CRC failures and names a folder holds twice (it removes neither) | data: yes | **3** |
 | `drives scrub [drive]` | read-only integrity sweep: verify every block's CRC, change nothing | - | **3** |
 | `drives godspeed install <drive>` | install bootable GodspeedOS onto the drive (Prime) | **yes** | 6 |
@@ -205,13 +174,13 @@ from the boot default - you might boot off drive 0 yet work on drive 1.)
 
 Drive *contents* (`dir` / `read` / `write` / `cd` / `mkdir`) are **their own utilities**, not
 `drives` subcommands - they operate on paths within a drive, addressable as
-`[index:]label/path` or `/abs` / `rel` on the current drive (`docs/drives.md` §4.1).
+`<drive>://<path>`, or `/abs` / `rel` (`docs/drives.md` 3).
 
 ### 6.1 The list is a record producer (typed pipes)
 
 Bare `drives` prints the table above; **piped**, the *list* view is a record producer
 (`docs/records.md`, `utilities/31_records.md`) emitting columns
-**`index` / `label` / `status` / `size_mib` / `free_mib`** (`free_mib` is empty for a raw,
+**`index` / `name` / `label` / `status` / `size_mib` / `free_mib`** (`free_mib` is empty for a raw,
 unformatted drive). So the inventory is queryable as data - useful once multi-drive (step 4)
 lands:
 
@@ -266,8 +235,8 @@ persistence (the bytes survive a power-cycle); it is never part of the workflow.
    `fs` raw-tolerant (serve the drives API even with no filesystem) + in-OS `format()`.
 3. **File commands** - `dir` / `read` / `write` / `cd` / `mkdir` on the current drive; `cd`
    is the single current-location pointer (drive + dir).
-4. **Multi-drive** - enumerate all SATA disks; per-drive block IPC; `cd [index:]label/path`
-   cross-drive addressing read on demand; duplicate labels disambiguated by index;
+4. **Multi-drive** - enumerate all SATA disks; per-drive block IPC; `<drive>://<path>`
+   cross-drive addressing read on demand;
    (deferred) a persistent working-location default.
 5. **Boot layer (Prime)** - `drives godspeed install` / `update` / `default`; ESP boot
    region + A/B kernel slots (`docs/prime.md`).
@@ -279,10 +248,12 @@ drives 0.4.0 - manage attached disks (records when piped)
 
 usage:
   drives                        list attached drive(s)
-  drives | <verb>               piped: records index/label/status/size_mib/free_mib
-  drives flash [drive] [label]  format a drive as GSFS (ERASES)
-  drives label [drive] <name>   name / rename a drive
-  drives reset [drive]          un-format a drive back to raw
+  drives | <verb>               piped: records index/name/label/status/size_mib/free_mib
+  drives use <drive>                    the drive the system lives on: its settings and packages, and `/`
+  drives flash <drive> [as <label>]     format a drive as GSFS (ERASES)
+  drives set label <label> for <drive>  label a drive, or label it anew
+  drives clear label for <drive>        take a drive's label away
+  drives reset <drive>          un-format a drive back to raw
   drives check [drive]          verify (fsck): rebuild bitmap/free, report CRC failures and duplicate names
   drives scrub [drive]          read-only integrity sweep: verify every block's CRC, report (changes nothing)
   drives version                print the version
@@ -290,7 +261,7 @@ usage:
 ```
 
 (Each row is followed by a real example in the shell's own output, `help_block`.) Every
-subcommand has its own help: `drives flash help`, `drives label help`, `drives reset help`,
+subcommand has its own help: `drives use help`, `drives flash help`, `drives set help`, `drives clear help`, `drives reset help`,
 `drives check help`, `drives scrub help`.
 
 > **Conformance note (honest, per `0_conventions.md` §3).** `drives` is being built

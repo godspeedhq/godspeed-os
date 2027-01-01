@@ -3,7 +3,7 @@
 **Status:** **Built + QEMU-verified** (`osdev test files` 222/0, `osdev test shell` 174/0) - a
 shell built-in over the `fs` LIST_DIR API, on hierarchical GSFS (`docs/persistence.md`). Read-only.
 Trails `CLAUDE.md`; does not amend it. Shared addressing/current-location rules live in `17_cd.md`
-and `docs/drives.md` §4.1.
+and `docs/drives.md` 3.
 
 **Renamed from `ls` (2026-09-17).** Typing `ls` is not an error you have to decode: the shell names
 the word for you, once, and does not run anything (`FOREIGN_HINTS` in `services/shell`).
@@ -92,7 +92,7 @@ usage:
   dir version               print the version
   dir help                  print this message
 
-<path> = [index:]label/path | /abs | rel   (see docs/drives.md §4.1)
+<path> = <drive>://<path> | /abs | rel   (see docs/drives.md 3)
 ```
 
 The name column is as wide as the longest name in the listing, and never narrower than 20. A name is at most 38 characters, so a
@@ -190,7 +190,7 @@ This is the structured replacement for the old plan to bolt name/size sorting on
 
 ## 3. Addressing & current location
 
-`<path>` is the standard file address: a `[index:]label/path` on any present drive, a
+`<path>` is the standard file address: a `<drive>://<path>` on any present drive, a
 `/absolute` path on the current drive, or a `relative` path from the current directory.
 The current location is one drive+directory pointer moved by `cd` (`17_cd.md`).
 

@@ -1115,6 +1115,7 @@ record services/shell/src/main.rs:build_dir_table type
 record services/shell/src/main.rs:build_drives_table free_mib
 record services/shell/src/main.rs:build_drives_table index
 record services/shell/src/main.rs:build_drives_table label
+record services/shell/src/main.rs:build_drives_table name
 record services/shell/src/main.rs:build_drives_table size_mib
 record services/shell/src/main.rs:build_drives_table status
 record services/shell/src/main.rs:build_endpoints_table endpoint
@@ -1379,10 +1380,12 @@ util sub date sync
 util sub dir bytes
 util sub download serial
 util sub drives check
+util sub drives clear
 util sub drives flash
-util sub drives label
 util sub drives reset
 util sub drives scrub
+util sub drives set
+util sub drives use
 util sub events failures
 util sub events ipc
 util sub events log

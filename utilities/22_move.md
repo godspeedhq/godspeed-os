@@ -10,7 +10,7 @@ multi-drive.) Trails `CLAUDE.md`; does not amend it.
 ## 1. What it is
 
 `move <src> <dst>` relocates a file to a new path - a different directory, or a different
-drive (`move 0:data/a 1:archive/a`). It replaces POSIX `mv`, but **only the relocation
+drive (`move usb://a /a`). It replaces POSIX `mv`, but **only the relocation
 half**: renaming a file in place is a separate verb, `rename` (`23_rename.md`). POSIX's `mv`
 secretly does both; GodspeedOS keeps them distinct because they are different acts (§26.5).
 
@@ -24,7 +24,7 @@ usage:
   move version        print the version
   move help           print this message
 
-<src>,<dst> = [index:]label/path | /abs | rel   (see docs/drives.md §4.1)
+<src>,<dst> = <drive>://<path> | /abs | rel   (see docs/drives.md 3)
 ```
 
 ## 3. Behaviour

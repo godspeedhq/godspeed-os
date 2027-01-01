@@ -198,6 +198,44 @@ from the card and puts itself on its drive.
 - **The machine must then boot from that drive.** The x86 machines can. For the others it is the question of the USB
   stick, above.
 
+**The words, 2027-01-01** (decided, not built; `backlog/282` has the drives):
+
+| Command | What it does |
+|---|---|
+| `os` | each drive that has GodspeedOS, its version, which one started the machine, and which starts next |
+| `os install on <drive>` | put it on a drive |
+| `os use <version>`, `os use <version> once` | on one drive, which of its copies starts: from now on, or the next time only |
+| `os use <drive>`, `os use <drive> once` | the same between drives; the drive is named, since two can have the same version |
+| `os remove from <drive>` | take it off, and keep the files |
+
+- **`once` is how a new one is tried.** If it hangs, switching the machine off and on brings the old one back.
+- **A drive with room left at its front takes the system without losing its files.** `drives flash` is to leave that room (`backlog/282`), so the line above that installing always erases is
+  for a drive flashed before it, or one with another system on it.
+- Whichever version starts uses the drive that is in use, so both see the same settings and packages. A newer one must not keep them in a way the older one cannot read.
+- **Starting from another drive is the hard part**, since the machine's firmware chooses before any of this runs. Either the firmware is told, which changes something kept in the machine and which
+  an older PC may not have, or the same disk always starts and its boot loader hands over. Neither has been looked at yet. So: install first, then two copies on one drive, then between drives.
+
+**`os install on <drive>` is enough by itself on a blank drive** (decided 2027-01-01): it formats it, makes it the one in use and installs, after one question. `as <label>` labels it.
+
+| The drive | What it does |
+|---|---|
+| Blank | all three |
+| GSFS, with room at its front | installs, and the files stay |
+| GSFS without that room | refuses, and says to copy the files off and use `drives flash` |
+| Another system's | refuses without `force`, and still asks with it |
+| The one the machine was started from | refuses: it is there already |
+
+With another drive in use already, that one stays in use, and it says so: installing does not move anybody's settings.
+
+The whole form is `os install on <drive> [as <label>] [force] [yes]`, as `drives flash` has it. `yes` answers the question and still prints it. It is not `force`, so a mistyped drive cannot erase
+another system, and it does not answer the questions that `godspeed install` asks by themselves, of a driver that sees everything the machine sends or that can reach all of its memory.
+
+**Drivers are not in the system, but for those that the others cannot be installed without**: the disk, USB and the keyboard, the screen, and a wired network card. Everything else is a package, so
+a machine has the drivers that it needs and the system stays small. Firmware that a chip needs is the large part of some, and goes with its package.
+
+**The install stick carries driver packages as files**, for a laptop whose only network is WiFi and whose WiFi driver is a package. `os install` reads what hardware the machine has, and offers the ones
+that are for it (`docs/driver-discovery.md`, step 3). The stick may be as large as it likes; what is installed is not.
+
 | Board | What it would need |
 |---|---|
 | HP T630, Dell Wyse | The disk driver exists. The disk must hold a boot part and a storage part, which erases it once, and GSFS must be able to start somewhere other than LBA 0 |

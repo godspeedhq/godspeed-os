@@ -1654,6 +1654,11 @@ rule in the same change, with its date added to that section's History line.
 > guarantee is unchanged; what pins it is stronger, and an emulated IOMMU now carries part of what only the
 > T630 could carry.
 
+## Test 13: Filesystem Survives Its Own Restart (Phase D)
+
+> **Amendment 2027-01-01: the test's format command is `drives flash drive as data`.** `drives flash` now always says which drive it
+> erases, and a label is given with `as` (`backlog/276`). The test asks nothing else than it did.
+
 ## Test 15: Supervisor Survives Its Own Restart (Path C / Phase 6)
 
 > **Amendment 2026-06-21 (Path C / Phase 6): the supervisor is restartable.** Killing it (a fault, or

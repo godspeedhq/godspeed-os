@@ -33,7 +33,7 @@ usage:
   match help                     print this message
 
 <pattern> = substring (default) | *? glob (like find)
-<path>    = [index:]label/path | /abs | rel
+<path>    = <drive>://<path> | /abs | rel
 ```
 
 ## 3. Agreed behaviour

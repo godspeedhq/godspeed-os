@@ -30,11 +30,57 @@ force it, and would have erased one that is ext from its first block to its last
 - **The commands are those there are.** `dir`, `read` and `copy` take a path on another drive, and `disc` is no longer a command. Decided 2027-01-01, and built for the disc (`gs::fs::served_by`, `resolve_path` in the shell):
   - Each drive has a **name**, given by what it is and not by what is in it: `disc` for the CD or DVD drive, `usb`, `usb2` for sticks. `drives` shows it, and so does its number.
   - A path may start with either: `disc://path/` or `1://path/`. One that does not is on the machine's own disk, as today.
-  - The label somebody gave a disc is shown and is not an address: it can be blank, hold spaces, or be another's too.
+  - A drive can be reached by its label too: see *Names and labels*.
   - The path is only text. What lets a program reach a disc is a capability to the service that reads it, asked for in its contract like any other peer: the shell has it, `fs` is not asked, and the
     `copier` behind `background copy` has not got it yet.
   - A file of our own called `disc:` is reached as `./disc:`.
 - **Memory is fixed** (CLAUDE.md 26.6.1): no heap.
+
+## Names and labels
+
+Decided 2027-01-01. Built for `drive` and `disc` the same day: names, numbers, labels and the commands. `usb`, and a second disc drive (the disk driver looks for one), are not.
+
+**Every drive has a name and a number, and either is taken wherever a drive is named.** A disk is `drive`, then `drive2`. The first CD or DVD drive is `disc`
+and the next `disc2`; the first stick is `usb` and the next `usb2`, as the second EHCI controller is `ehci2`. The first has no `1` form, and `disc1://` is answered with
+`disc://`. A drive keeps its name and number while it is plugged in, whatever else comes or goes; what was unplugged gives them back.
+
+```
+gsh> drives
+  #  NAME    LABEL        FORMAT   SIZE
+* 0  drive   data         GSFS     457862 MiB (457650 MiB free)
+  1  disc    BACKUPS      CD-ROM   11 MiB   read only
+  2  usb     HOLIDAY      FAT32    15288 MiB
+```
+
+**A path may begin with a label as well**, `HOLIDAY://photos`, or `"MY STICK://photos"` with a space in it. Which stick is `usb` depends on the order they were plugged in;
+a label goes with the stick.
+
+- Large and small letters are the same.
+- Two drives with one label: refused, naming both, `usb://` or `usb2://`.
+- A name or a number comes before a label, so a stick labelled `disc` cannot pass for the disc drive.
+- It is looked up at each command. After `cd HOLIDAY://` and another stick in its place, the next command fails and reads nothing of the other.
+
+**A command that changes the drive itself takes its name or number, and never its label**, since two can have the same label. The drive is always said:
+
+| Command | In place of |
+|---------|-------------|
+| `drives set label TRIP for usb2`, which also renames and prints `usb2: HOLIDAY -> TRIP` | `drives label [drive] <name>` |
+| `drives clear label for usb2` | nothing |
+| `drives flash drive as data` | `drives flash [drive] [label]` |
+| `drives reset drive` | `drives reset [drive]` |
+
+`drives check` and `drives scrub` destroy nothing, and may leave the drive out: that is the one in use. The old forms are gone, and get the usage line. `drives flash` and `reset` show
+the drive's name, label and size in their question.
+
+**A format is given with `format`**, `drives flash usb as HOLIDAY format exfat`; with none it is GSFS. `as` is always the label. `gsfs`, `fat32` and `exfat` can be
+written, and the drive in use is always GSFS, since the system's own settings and packages are on it. The question shows the old format and the new, `FAT32 -> exFAT`, as another
+system cannot read GSFS. A FAT32 or exFAT label has at most 11 characters, and a longer one is refused. `force` is for disks alone: most sticks come formatted, so for a stick
+it would be typed every time and mean nothing.
+
+A disc's label was written when it was burned and cannot be set. A stick's is written on the stick, so it needs writing to FAT first. Nothing keeps a name of this machine's
+own for a drive whose label cannot be changed: one stick would be called two things on two machines.
+
+Order: the words above for the disk, and labels of discs; then sticks, read by name and label; then setting a stick's label.
 
 ## Libraries looked at, 2027-01-01
 

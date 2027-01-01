@@ -2068,7 +2068,7 @@ pub fn run(image_path: &Path, smp: u32) {
     }
     send(&mut write_half, b"drives flash help\r");
     match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(5)) {
-        Some(r) => check!(r.contains("drives flash") && r.contains("drives flash 0 data"), "subcommand help: drives flash help + example"),
+        Some(r) => check!(r.contains("drives flash") && r.contains("drives flash drive as data"), "subcommand help: drives flash help + example"),
         None    => { println!("shell-test: FAIL - timed out after `drives flash help`"); fail += 1; }
     }
     // backlog/fixed/80 H8: seven commands answered a command and not `help` / `version`. `fmt help` read
@@ -2508,8 +2508,8 @@ pub fn run(image_path: &Path, smp: u32) {
 
 /// Step 3b: drive the `drives` shell command end to end against a RAW AHCI disk.
 /// Boots the bare-metal build (which now spawns block-driver + fs before the shell),
-/// then scripts: `drives` (raw) → `drives flash data` + confirm → `drives` (GSFS) →
-/// `drives label archive` → `drives` (archive). Proves the OS formats its own disk
+/// then scripts: `drives` (raw) → `drives flash drive as data` + confirm → `drives` (GSFS) →
+/// `drives set label archive for drive` → `drives` (archive). Proves the OS formats its own disk
 /// over IPC from a user command, and lists/relabels it - all with no reboot.
 pub fn run_drives(image_path: &Path, persist_path: &str, smp: u32) {
     // A disc whose first name is blank and whose second, in two bytes a letter, is not: what Windows makes. 3 MiB.
@@ -2619,8 +2619,8 @@ pub fn run_drives(image_path: &Path, persist_path: &str, smp: u32) {
         None    => { println!("drives-test: FAIL - `drives flash 1` asked something"); fail += 1; send(&mut write_half, b"n\r"); }
     }
 
-    // 2. `drives flash data` - confirm the [y/N], then format.
-    send(&mut write_half, b"drives flash data\r");
+    // 2. `drives flash drive as data` - confirm the [y/N], then format.
+    send(&mut write_half, b"drives flash drive as data\r");
     match collect_until(&buf, &mut cursor, b"[y/N]", Duration::from_secs(10)) {
         Some(_) => {
             check!(true, "flash: destructive [y/N] confirm shown");
@@ -2637,33 +2637,56 @@ pub fn run_drives(image_path: &Path, persist_path: &str, smp: u32) {
     send(&mut write_half, b"drives\r");
     match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(10)) {
         Some(r) => {
-            check!(r.contains("GSFS"), "drives: now formatted GSFS");
+            check!(r.contains("GSFS") && r.contains("* 0  drive"), "drives: now formatted GSFS, and marked as the one in use");
             check!(r.contains("data"), "drives: label 'data' shown");
         }
         None => { println!("drives-test: FAIL - timed out after `drives` (2)  [×2]"); fail += 2; }
     }
 
-    // 3b. A word selector must BE the drive's label (backlog/fixed/80 H15). `drives flash typo data` used to
-    //     take `typo` unread as drive 0's label and, after the [y/N], erase it. It must be refused
-    //     before the confirm, naming the label the drive really has; the real label still selects it.
-    send(&mut write_half, b"drives flash typo data\r");
+    // 3b. A word that names no drive is refused before the confirm, and so is the drive's own label, since two drives can have the same one (backlog/276).
+    send(&mut write_half, b"drives flash typo as data\r");
     match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(10)) {
-        Some(r) => check!(r.contains("no drive labelled 'typo' - drive 0 is labelled 'data'") && !r.contains("[y/N]"),
+        Some(r) => check!(r.contains("no drive 'typo'") && !r.contains("[y/N]"),
                           "flash: a word that is not the drive's label is refused, before the erase confirm"),
         None    => { println!("drives-test: FAIL - timed out after `drives flash typo data`"); fail += 1; }
     }
-    send(&mut write_half, b"drives check data\r");
-    match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(20)) {
-        Some(r) => check!(!r.contains("no drive labelled") && r.contains("check: ") && r.contains("files"),
-                          "check: the drive's own label still selects it"),
-        None    => { println!("drives-test: FAIL - timed out after `drives check data`"); fail += 1; }
+    for (line, want, what) in [
+        (&b"drives reset data\r"[..], "'data' is a label", "reset: a label does not choose what is erased"),
+        (b"drives flash data\r", "no drive 'data'|'data' is a label", "flash: the old form erases nothing"),
+        (b"drives flash drive data\r", "usage: drives flash <drive>", "flash: a label wants `as`"),
+        (b"drives set label archive\r", "usage: drives set label", "label: the drive must be said"),
+        (b"drives set label a/b for drive\r", "without `/` or `:`", "label: one that no path could begin with is refused"),
+        (b"drives set label \"holiday 2026\" for 0\r", "drive: data -> holiday 2026", "label: a number names the drive, and a label may have a space"),
+        (b"dir \"HOLIDAY 2026://\"\r", "use `drive://` or `disc://`", "a path: a label that two drives have is refused, naming both"),
+        (b"drives clear label for drive\r", "drive: holiday 2026 -> (no label)", "label: cleared"),
+        (b"drives set label data for drive\r", "drive: (no label) -> data", "label: set again"),
+        (b"dir DATA://users\r", "default", "a path: a label reaches the drive, in capitals or not"),
+        (b"cd data://users\r", "data://users", "cd: where you are keeps the label"),
+        (b"dir default\r", "  NAME", "a path from there is on that drive"),
+        (b"cd drive://\r", "/", "a path: the drive by its name"),
+        (b"dir nosuch://a\r", "no drive is called or labelled 'nosuch'", "a path: a label no drive has is said"),
+        (b"drives use DATA\r", "drive, labelled 'data', is in use", "use: a label will do, since nothing is erased"),
+        (b"drives use 1\r", "`cd disc://`", "use: a disc cannot be the system's drive"),
+        (b"drives use nosuch\r", "no drive is called or labelled 'nosuch'", "use: what is not there is said"),
+        (b"drives use\r", "usage: drives use <drive>", "use: the drive must be said"),
+        (b"drives check drive\r", "files", "check: a drive can be named"),
+    ] {
+        send(&mut write_half, line);
+        match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(20)) {
+            Some(r) => {
+                let right = want.split('|').any(|w| r.contains(w)) && !r.contains("[y/N]");
+                if !right { println!("drives-test: it said: {r}"); }
+                check!(right, what);
+            }
+            None => { println!("drives-test: FAIL - timed out: {what}"); fail += 1; }
+        }
     }
 
-    // 4. `drives label archive` - rename, then confirm it stuck.
-    send(&mut write_half, b"drives label archive\r");
+    // 4. `drives set label archive for drive` - rename, then confirm it stuck.
+    send(&mut write_half, b"drives set label archive for drive\r");
     match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(10)) {
-        Some(r) => check!(r.contains("labelled 'archive'"), "label: rename acknowledged"),
-        None    => { println!("drives-test: FAIL - timed out after `drives label`"); fail += 1; }
+        Some(r) => check!(r.contains("drive: data -> archive"), "label: the old and the new are said"),
+        None    => { println!("drives-test: FAIL - timed out after `drives set label`"); fail += 1; }
     }
     send(&mut write_half, b"drives\r");
     match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(10)) {
@@ -2673,7 +2696,7 @@ pub fn run_drives(image_path: &Path, persist_path: &str, smp: u32) {
 
     // 4b. An answer typed before its question is not one. Both lines are typed while `wait` runs, so the shell holds the
     //     `y` before it asks; it used to take it, and erase the drive.
-    send(&mut write_half, b"wait 3\rdrives reset\ry\r");
+    send(&mut write_half, b"wait 3\rdrives reset drive\ry\r");
     match collect_until(&buf, &mut cursor, b"[y/N]", Duration::from_secs(15)) {
         Some(_) => {
             send(&mut write_half, b"n\r");
@@ -2690,7 +2713,7 @@ pub fn run_drives(image_path: &Path, persist_path: &str, smp: u32) {
     }
 
     // 5. `drives reset` - un-format back to raw (confirm [y/N]), then list shows raw.
-    send(&mut write_half, b"drives reset\r");
+    send(&mut write_half, b"drives reset drive\r");
     match collect_until(&buf, &mut cursor, b"[y/N]", Duration::from_secs(10)) {
         Some(_) => {
             send(&mut write_half, b"y\r");
@@ -2728,8 +2751,8 @@ pub fn run_drives(image_path: &Path, persist_path: &str, smp: u32) {
         let mut said = String::new();
         if collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(40)).is_some() {
             // `drives reset` always asks, and takes no `yes`.
-            for (line, until) in [(&b"drives\r"[..], &b"gsh>"[..]), (b"drives | to json\r", b"gsh>"), (b"drives flash mine yes\r", b"gsh>"),
-                                  (b"drives reset\r", b"[y/N]"), (b"y\r", b"gsh>")] {
+            for (line, until) in [(&b"drives\r"[..], &b"gsh>"[..]), (b"drives | to json\r", b"gsh>"), (b"drives flash drive as mine yes\r", b"gsh>"),
+                                  (b"drives reset drive\r", b"[y/N]"), (b"y\r", b"gsh>")] {
                 send(&mut write_half, line);
                 match collect_until(&buf, &mut cursor, until, Duration::from_secs(20)) { Some(r) => said += &r, None => said += "(no answer)" }
             }
@@ -2851,7 +2874,7 @@ pub fn run_sticky(image_path: &Path, persist_path: &str, smp: u32) {
         println!("\n  0 passed  1 failed");
         std::process::exit(1);
     }
-    send(&mut write_half, b"drives flash\r");
+    send(&mut write_half, b"drives flash drive\r");
     let _ = collect_until(&buf, &mut cursor, b"?", Duration::from_secs(20));
     send(&mut write_half, b"y\r");
     let _ = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(90));
@@ -3009,7 +3032,7 @@ pub fn run_fs_tear_detect(image_path: &Path, persist_path: &str, smp: u32) {
         println!("fs-tear-detect: FAIL - no prompt"); child.kill().ok(); child.wait().ok();
         std::process::exit(1);
     }
-    send(&mut write_half, b"drives flash data\r");
+    send(&mut write_half, b"drives flash drive as data\r");
     if collect_until(&buf, &mut cursor, b"[y/N]", Duration::from_secs(10)).is_some() {
         send(&mut write_half, b"y\r");
         let _ = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(30));
@@ -3148,7 +3171,7 @@ pub fn run_fs_model(image_path: &Path, persist_path: &str, smp: u32, seed: u64, 
         std::process::exit(1);
     }
     // A fresh volume, so the model's empty state and the disk's agree at operation zero.
-    send(&mut write_half, b"drives flash data\r");
+    send(&mut write_half, b"drives flash drive as data\r");
     if collect_until(&buf, &mut cursor, b"[y/N]", Duration::from_secs(10)).is_some() {
         send(&mut write_half, b"y\r");
         if collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(30)).is_none() {
@@ -3356,7 +3379,7 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
     }
 
     // Format the disk first (file commands need a filesystem).
-    send(&mut write_half, b"drives flash data\r");
+    send(&mut write_half, b"drives flash drive as data\r");
     if collect_until(&buf, &mut cursor, b"[y/N]", Duration::from_secs(10)).is_some() {
         send(&mut write_half, b"y\r");
         match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(20)) {
@@ -3554,9 +3577,9 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
         Some(r) => check!(r.contains("filesystem is consistent"), "pipe: drives check is what is piped, not the drive list"),
         None    => { println!("files-test: FAIL - pipe timeout: drives check | match consistent"); fail += 1; }
     }
-    match run!(b"drives label x | count\r", 30) {
+    match run!(b"drives set label x for drive | count\r", 30) {
         Some(r) => check!(r.contains("pipe a report: drives"), "pipe: a drives action is refused in a pipe"),
-        None    => { println!("files-test: FAIL - pipe timeout: drives label x | count"); fail += 1; }
+        None    => { println!("files-test: FAIL - pipe timeout: drives set label x | count"); fail += 1; }
     }
     match run!(b"mkdir sub\r", 10) {
         Some(r) => check!(r.contains("created /docs/sub"), "mkdir relative → /docs/sub"),
@@ -5478,7 +5501,7 @@ pub fn run_fs_restart(image_path: &Path, persist_path: &str, smp: u32) {
     }
 
     // Flash the disk, then write a file and read it back (pre-restart baseline).
-    send(&mut write_half, b"drives flash data\r");
+    send(&mut write_half, b"drives flash drive as data\r");
     if collect_until(&buf, &mut cursor, b"[y/N]", Duration::from_secs(10)).is_some() {
         send(&mut write_half, b"y\r");
         match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(20)) {
@@ -5743,7 +5766,7 @@ pub fn run_counter(image_path: &Path, persist_path: &str, smp: u32) {
 
     // Format the data disk so `fs` mounts a filesystem - counter's saves succeed only once one exists
     // (before this they fail loudly with FS_NOFS and the count lives only in RAM).
-    send(&mut write_half, b"drives flash data\r");
+    send(&mut write_half, b"drives flash drive as data\r");
     if collect_until(&buf, &mut cursor, b"[y/N]", Duration::from_secs(10 * sc)).is_some() {
         send(&mut write_half, b"y\r");
         match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(20 * sc)) {
@@ -7642,7 +7665,7 @@ pub fn run_peer_storm(image_path: &Path, persist_path: &str, smp: u32) {
 
     // Baseline: a working filesystem, so a later failure is attributable to the storm and not to a
     // disk that never worked.
-    send(&mut write_half, b"drives flash data\r");
+    send(&mut write_half, b"drives flash drive as data\r");
     if collect_until(&buf, &mut cursor, b"[y/N]", Duration::from_secs(10)).is_some() {
         send(&mut write_half, b"y\r");
         match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(20)) {
@@ -7890,7 +7913,7 @@ pub fn run_adopt_storm(image_path: &Path, persist_path: &str, smp: u32) {
 
     // Baseline: a working filesystem, so a later failure is attributable to the storm and not to a
     // disk that never worked.
-    send(&mut write_half, b"drives flash data\r");
+    send(&mut write_half, b"drives flash drive as data\r");
     if collect_until(&buf, &mut cursor, b"[y/N]", Duration::from_secs(10)).is_some() {
         send(&mut write_half, b"y\r");
         match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(20)) {
@@ -8945,16 +8968,16 @@ pub fn run_godspeed(image_path: &Path, persist_path: &str, smp: u32) {
     // ---- NO FILESYSTEM YET: the disk is blank (`run_godspeed_test`), and every package command says what to do
     //      first, not the error's name (backlog/fixed/115). The image's registry is there all along; its file is not.
     let nofs = run!(b"godspeed search hello\r", 60);
-    check!(nofs.contains("no filesystem - run `drives flash` first") && !nofs.contains("NoFilesystem"),
-           "with no filesystem, a godspeed command says to run `drives flash` first");
+    check!(nofs.contains("no filesystem - run `drives flash drive` first") && !nofs.contains("NoFilesystem"),
+           "with no filesystem, a godspeed command says to run `drives flash drive` first");
     let nofs_list = run!(b"godspeed list installed\r", 60);
-    check!(nofs_list.contains("no filesystem - run `drives flash` first"), "and so does one that reads no settings");
+    check!(nofs_list.contains("no filesystem - run `drives flash drive` first"), "and so does one that reads no settings");
 
     // ---- `drives flash ... yes` answers the confirmation in advance (`utilities/15_drives.md`), and the
     //      fresh volume is the one every check below runs on.
-    let flashed = run!(b"drives flash data yes\r", 60);
+    let flashed = run!(b"drives flash drive as data yes\r", 60);
     check!(flashed.contains("yes (given on the command line)") && !flashed.contains("aborted"),
-           "`drives flash data yes` formats without asking, and says the answer came from the command line");
+           "`drives flash drive as data yes` formats without asking, and says the answer came from the command line");
     let listed = run!(b"drives\r", 30);
     check!(listed.contains("data"), "the drive flashed with `yes` carries its label");
 
@@ -11301,8 +11324,8 @@ pub fn run_fs_tear(tapped_image: &Path, plain_image: &Path, persist_path: &str, 
         // visible, mutually exclusive: the drive answers to the old name or the new one. A label
         // that came back blank, or as a mixture, would be a superblock written non-atomically, and
         // every other guarantee rests on that block being readable.
-        TearCase { name: "label", setup: &["drives label 0 tearvol", "drives"],
-                   op: "drives label 0 ZZNEWLABEL", probe: "drives",
+        TearCase { name: "label", setup: &["drives set label tearvol for drive", "drives"],
+                   op: "drives set label ZZNEWLABEL for drive", probe: "drives",
                    oracle: Oracle::ExactlyOne("tearvol", "ZZNEWLABEL"),
                    probe_secs: 30, answered: &["LABEL"] },
 
@@ -12625,7 +12648,7 @@ pub fn run_quit(image_path: &Path, persist_path: &str, smp: u32) {
         }};
     }
     // SETUP, not timed: a disk with a tree, a big file and a script.
-    send(&mut write_half, b"drives flash data\r");
+    send(&mut write_half, b"drives flash drive as data\r");
     let _ = collect_until(&buf, &mut cursor, b"[y/N]", Duration::from_secs(20));
     send(&mut write_half, b"y\r");
     let _ = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(90));
@@ -15852,7 +15875,7 @@ pub fn run_self_hosted_registry(image_path: &Path, persist_path: &str, smp: u32,
         let inst = run!(b"godspeed install godspeed/hello-utility yes\r", 180);
         let (v, h) = (run!(b"hello-utility version\r", 60), run!(b"hello-utility help\r", 60));
         check!(v.contains("hello-utility 0.9.0") && v.contains("godspeed/hello-utility, an installed package, licence") && !v.contains("hello, version"),
-               "an installed utility says its version without a word of its own (backlog/281)");
+               "an installed utility says its version without a word of its own (backlog/fixed/281)");
         check!(h.contains("hello-utility 0.9.0"), "and its help begins with it");
         check!(inst.contains("a utility: type `hello-utility") && !inst.contains("operator trusts"),
                "it installs as any registry's package: the registry's namespaces vouch for its key, no `trust add`");

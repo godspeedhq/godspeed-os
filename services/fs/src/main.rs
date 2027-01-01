@@ -2327,7 +2327,7 @@ impl Fs {
             // unreadable root). Block 0 is the truth about what the disk currently IS; honour it.
             if let Some(what) = holds::by_first_block(b) {
                 ctx.log_fmt(format_args!(
-                    "fs: block 0 holds {} - a foreign disk, not GodspeedOS; NOT recovering from any stale backup (run 'drives flash <n> data force' to format)", what));
+                    "fs: block 0 holds {} - a foreign disk, not GodspeedOS; NOT recovering from any stale backup (run 'drives flash drive force' to format)", what));
                 return Err("disk holds a foreign partition table, not a GodspeedOS filesystem");
             }
         }
@@ -2353,7 +2353,7 @@ impl Fs {
                 Err("superblock checksum mismatch (both copies) - refusing to mount corrupt filesystem"),
             // Read OK, wrong magic: a never-formatted / blank disk. Legitimately raw - tell the
             // user to flash it. (A blank disk reads back as zeros: Some(_), not None.)
-            Some(_) => Err("bad superblock magic - disk not formatted (run drives flash)"),
+            Some(_) => Err("bad superblock magic - disk not formatted (run drives flash drive)"),
             // Read FAILED (block_read -> None): the device itself is unreadable (e.g. a controller
             // left wedged BSY by a chaos soak - the block-driver COMRESET clears it). RETRYABLE,
             // and NEVER invite a reformat (the data is intact, run-time recovery not data loss).
@@ -2592,7 +2592,7 @@ impl Fs {
                     ctx.log_fmt(format_args!(
                         "fs: ROOT directory block (lba {}) failed its CRC - the file tree is unreadable. \
                          No redundancy exists for it, so this is not repairable: reformat with \
-                         `drives flash <n> data force`, and let the format finish before resetting.", lba));
+                         `drives flash drive force`, and let the format finish before resetting.", lba));
                 } else {
                     ctx.log_fmt(format_args!(
                         "fs: directory block CRC mismatch at lba {} - refusing (that directory's entries \

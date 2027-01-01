@@ -37,7 +37,7 @@ were false, in two ways worth recording:
   backtick of one span and the opening of the next, the text " to scan " - and `to` really is a pipe
   stage (`to json`). Any rule that reads between backticks without tracking parity has this bug.
 
-  PROPOSALS. `docs/drives.md` discusses `drives use`; `backlog/28` proposes `net listeners`. Naming a
+  PROPOSALS. `backlog/28` proposes `net listeners`. Naming a
   command that does not exist yet is what a design note is FOR, and a check hostile to that gets
   switched off.
 

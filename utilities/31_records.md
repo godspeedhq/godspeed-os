@@ -28,7 +28,7 @@ record producer (`status | where …`, `dir | where …`) or after `from`
 (`read x.json | from json | where …`). The shell-side record producers include **`status`**
 (task roster, `slot`/`name`/`core`/`state`/`mem`/`queue`/`restarts`), **`dir`**
 (`name`/`type`/`size`/`sealed`), **`caps`** (`resource`/`rights`), **`drives`**
-(`index`/`label`/`status`/`size_mib`/`free_mib`), **`find`** (`name`/`type`/`path`/`size`),
+(`index`/`name`/`label`/`status`/`size_mib`/`free_mib`), **`find`** (`name`/`type`/`path`/`size`),
 **`observe now`** (the roster plus a `ticks` cumulative-cpu-time column - `observe now | sort
 reverse ticks` is the native "top"), and `uptime`, `events`, `trace`, `jobs` and `wifi list`
 (`is_record_producer` and `0_conventions.md` rule 12 have the full list). One record producer is

@@ -1,6 +1,6 @@
 # 281. An installed utility did not say its version
 
-**Status: OPEN.** Built 2027-01-01, to be seen on a machine.
+**Status: CLOSED 2027-01-01.** Seen on the T630 (`hdmi-sound version`) and the X201 (`ram version`).
 
 Every command answers `version`, and prints its name and version above its `help` (`utilities/0_conventions.md`, rules 5 and 6). The built-in ones did, all 76
 asked on the X201 and the T630. The seven installed ones did not:
