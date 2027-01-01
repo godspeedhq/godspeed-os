@@ -6626,13 +6626,13 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
             ("wifi", "this usage (rule 1: a bare utility name teaches its verbs)", "wifi"),
             ("wifi scan", "sweep for networks; ends in a numbered picker (q stops the sweep, b backgrounds it)", "wifi scan"),
             ("wifi list", "the last complete scan, one record per network; never scans", "wifi list"),
-            ("wifi join <ssid>", "join a network (asks the passphrase once if needed; never takes it as an argument)", "wifi join Bankole-WiFi"),
+            ("wifi join <ssid>", "join a network (asks the passphrase once if needed; never takes it as an argument)", "wifi join Home-WiFi"),
             ("wifi leave", "leave the current network; the radio stays up", "wifi leave"),
             ("wifi status", "what is true now: radio, network, signal, security, time joined, last scan", "wifi status"),
             ("wifi info", "the link in detail: bssid, band, channel, signal, security; for the address, type net", "wifi info"),
             ("wifi debug [events|stats|firmware|transport|trace]", "the driver's own account: counters, the firmware's words, the last 64 frames", "wifi debug trace"),
             ("wifi stored", "which networks a passphrase is held for (names only, never secrets)", "wifi stored"),
-            ("wifi forget <ssid>", "delete a stored passphrase; does not disconnect", "wifi forget Bankole-WiFi"),
+            ("wifi forget <ssid>", "delete a stored passphrase; does not disconnect", "wifi forget Home-WiFi"),
             ("wifi radio on|off|off hard|powercycle", "the radio's switch and the chip's power: `off` is the firmware's switch, `off hard` cuts the chip's power, `on` brings it back from either (cold from `off hard`), `powercycle` is off hard and on in one", "wifi radio off"),
             ("wifi hardware", "the radios this machine has, one record each: radio, chip, bus, state, network, in use", "wifi hardware"),
             ("wifi hardware <radio>", "one radio in full: chip, id, address, firmware, bus, endpoints, queues", "wifi hardware usb"),
@@ -7184,7 +7184,7 @@ fn sub_help(ctx: &ShellCtx, util: &str, sub: &str) -> bool {
             ("wifi list", "NETWORK BAND SIGNAL SECURITY NOTE, one line per network; never scans - an error while a sweep runs or before any", "wifi list | match saved"),
         ], false),
         ("wifi", "join") => help_block(ctx, "wifi join", "join a network by name", &[
-            ("wifi join <ssid>", "uses a held key, joins open, or asks the passphrase once (never on the command line); `already joined` if you are on it", "wifi join Bankole-WiFi"),
+            ("wifi join <ssid>", "uses a held key, joins open, or asks the passphrase once (never on the command line); `already joined` if you are on it", "wifi join Home-WiFi"),
         ], false),
         ("wifi", "leave") => help_block(ctx, "wifi leave", "leave the current network", &[
             ("wifi leave", "the radio stays up; the held key is kept", "wifi leave"),
@@ -7199,7 +7199,7 @@ fn sub_help(ctx: &ShellCtx, util: &str, sub: &str) -> bool {
             ("wifi stored", "names only, never a key; kept across reboots in /system/shared/wifi/keys", "wifi stored"),
         ], false),
         ("wifi", "forget") => help_block(ctx, "wifi forget", "drop a held key", &[
-            ("wifi forget <ssid>", "the key is wiped; the link, if any, is not touched", "wifi forget Bankole-WiFi"),
+            ("wifi forget <ssid>", "the key is wiped; the link, if any, is not touched", "wifi forget Home-WiFi"),
         ], false),
         ("wifi", "radio") => help_block(ctx, "wifi radio", "power the radio", &[
             ("wifi radio on|off", "the firmware's switch: off disconnects first and says so, and is kept over a restart; on rejoins", "wifi radio off"),
@@ -8957,7 +8957,12 @@ fn in_use_rows(ctx: &ShellCtx, t: &mut Table, part: Value, failed: &mut bool) {
         // Sectors of 512 bytes. A disk of none is no disk (`build_drives_table`).
         Some(p) if p.first() == Some(&FS_OK) && p.len() >= 28 => {
             if u64_le(&p[2..10]) == 0 { row("disk", "fs", format_args!("none")) }
-            else if p[1] == 0 { row("disk", "fs", format_args!("{}, not formatted", Mib(u64_le(&p[2..10]) / 2048))) }
+            else if p[1] == 0 {
+                let (status, note) = not_mounted(p);
+                let size = Mib(u64_le(&p[2..10]) / 2048);
+                if status == "raw" { row("disk", "fs", format_args!("{}, {}", size, note)) }
+                else { row("disk", "fs", format_args!("{}, {}, {}", size, status, note)) }
+            }
             else { row("disk", "fs", format_args!("{} of {}", Mib(u64_le(&p[18..26]) / 2048), Mib(u64_le(&p[10..18]) / 2048))) }
         }
         _ => { silent("fs"); row("disk", "", format_args!("N/A")) }
@@ -13615,7 +13620,7 @@ fn cmd_wifi(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError> 
     // word here is refused by name rather than ignored.
     match arg {
         "join" => {
-            out.line_fmt(ctx, format_args!("wifi: usage: wifi join <ssid>  (e.g. wifi join Bankole-WiFi)"));
+            out.line_fmt(ctx, format_args!("wifi: usage: wifi join <ssid>  (e.g. wifi join Home-WiFi)"));
             return Err(ShellError::Unknown);
         }
         // The words this utility used until 2026-09-29. Not aliases (rule 3): a hint that teaches the word,
@@ -13627,7 +13632,7 @@ fn cmd_wifi(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError> 
             return Err(ShellError::Unknown);
         }
         "forget" => {
-            out.line_fmt(ctx, format_args!("wifi: usage: wifi forget <ssid>  (e.g. wifi forget Bankole-WiFi)"));
+            out.line_fmt(ctx, format_args!("wifi: usage: wifi forget <ssid>  (e.g. wifi forget Home-WiFi)"));
             return Err(ShellError::Unknown);
         }
         "radio" => {
@@ -17187,7 +17192,7 @@ fn build_drives_table(ctx: &ShellCtx) -> Option<Table> {
         t.add_row(&[Value::Int(0), label, status, Value::Int(mib), Value::Int(free_mib)]);
     } else {
         let label = t.intern(b"-");
-        let status = t.intern(b"raw");
+        let status = t.intern(not_mounted(p).0.as_bytes());
         t.add_row(&[Value::Int(0), label, status, Value::Int(mib), Value::Empty]);
     }
     drives_disc_row(ctx, &mut t);
@@ -30112,7 +30117,7 @@ fn drive_sel_ok(ctx: &ShellCtx, sel: &str) -> bool {
         }
         Some(None) => {
             term::println_fmt(ctx, format_args!(
-                "drives: no drive labelled '{}' - drive 0 is not formatted, so it has no label (select it as 0)", sel));
+                "drives: no drive labelled '{}' - drive 0 has none, since it is not formatted as GSFS (select it as 0)", sel));
             false
         }
         None => {
@@ -30217,6 +30222,18 @@ fn disc_here(ctx: &ShellCtx) -> Option<DiscHere> {
     Some(here)
 }
 
+/// What `fs` says of a disk it has not mounted (`OP_DRIVES_INFO`): the word for its status, and what to say of it.
+fn not_mounted(p: &[u8]) -> (&str, &'static str) {
+    let name = p.get(28..28 + p[27] as usize).and_then(|n| core::str::from_utf8(n).ok()).unwrap_or("?");
+    match p[26] {
+        0 => ("raw", "not formatted"),
+        1 => (name, "another system's, not read"),
+        3 => ("GSFS", "cannot be mounted, `events log` says why"),
+        4 => ("raw", "could not be read"),
+        _ => ("raw", "what it holds is not recognised"),
+    }
+}
+
 fn drives_list_disk(ctx: &ShellCtx) -> Result<(), ShellError> {
     drain_stale_fs_replies(ctx);   // start from a clean channel (see the fn; `fs_raw` drains again, harmlessly)
     let reply = match fs_raw(ctx, &[OP_DRIVES_INFO], FS_ANSWER_SECS) {
@@ -30260,8 +30277,8 @@ fn drives_list_disk(ctx: &ShellCtx) -> Result<(), ShellError> {
         term::println_fmt(ctx, format_args!(
             "  0  {:<11}  GSFS     {} MiB ({} MiB free)", label, mib, free_mib));
     } else {
-        term::println_fmt(ctx, format_args!(
-            "  0  {:<11}  raw      {} MiB  - not formatted -", "-", mib));
+        let (status, note) = not_mounted(p);
+        term::println_fmt(ctx, format_args!("  0  {:<11}  {:<7}  {} MiB  - {} -", "-", status, mib, note));
     }
     Ok(())
 }
@@ -30305,7 +30322,7 @@ fn drives_flash(ctx: &ShellCtx, label: &str, force: bool, yes: bool) -> Result<(
             Ok(())
         }
         Some(r) if r.payload_bytes().first() == Some(&FS_FOREIGN) => {
-            term::println(ctx, "drives: REFUSED - block 0 holds a partition table or boot sector, so this");
+            term::println(ctx, "drives: REFUSED - the disk holds another system's files or partitions, so this");
             term::println(ctx, "  disk is not blank. Formatting replaces whatever is on it, and if a machine");
             term::println(ctx, "  boots from this disk it will stop booting until it is re-imaged.");
             term::println(ctx, "  To format it anyway: drives flash [drive] <label> force");
@@ -30335,7 +30352,7 @@ fn drives_reset(ctx: &ShellCtx, force: bool) -> Result<(), ShellError> {
             Ok(())
         }
         Some(r) if r.payload_bytes().first() == Some(&FS_FOREIGN) => {
-            term::println(ctx, "drives: REFUSED - block 0 holds a foreign partition table or boot sector.");
+            term::println(ctx, "drives: REFUSED - the disk holds another system's files or partitions.");
             term::println(ctx, "  Zeroing it would destroy that disk's boot record. If you are certain:");
             term::println(ctx, "  drives reset force");
             Err(ShellError::Unknown)

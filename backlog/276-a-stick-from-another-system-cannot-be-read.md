@@ -1,6 +1,6 @@
 # 276. A stick from another system cannot be read, and is called "not formatted"
 
-**Status: OPEN, decided 2027-01-01.** Step 1 soon; the rest after the X201's and the T630's drivers.
+**Status: OPEN, decided 2027-01-01.** Step 1 and paths on a disc are built; the rest after the X201's and the T630's drivers.
 
 ## What is wrong
 
@@ -9,14 +9,14 @@ Godspeed reads its own file system and nothing else. A stick from Windows, a Mac
     #  LABEL        STATUS   SIZE
     0  -            raw      256 MiB  - not formatted -
 
-which is untrue for such a stick, and invites somebody to erase what is on it. `drives flash` does refuse a disk with a partition table or a FAT start block
-(`foreign_disk` in `services/fs`) unless told to force it; what is wrong is that `drives` does not say what `fs` already knows.
+which is untrue for such a stick, and invites somebody to erase what is on it. `drives flash` refused a disk with a partition table or a FAT start block unless told to
+force it, and would have erased one that is ext from its first block to its last, where the first block is empty.
 
 ## The steps
 
-1. **`drives` says what it sees.** The first block of a partition names FAT, exFAT and NTFS in plain bytes, and ext4's second kilobyte has its own number.
-   Anything recognised is shown by name and as not ours. Anything else is "not recognised", never "not formatted":
-   only a disk whose first blocks are all zero is blank.
+1. **`drives` says what it sees. BUILT 2027-01-01** (`services/fs/src/holds.rs`). The first block of a partition names FAT, exFAT and NTFS in plain bytes, and ext4's second kilobyte has its own number.
+   Anything recognised is shown by name and as not ours, and `drives flash` and `drives reset` refuse it. Anything else is "not recognised", never
+   "not formatted": only a disk whose first block is all zeros, and that has none of the marks, is blank. Seen in QEMU; no such stick has been tried on a machine.
 2. **Read FAT32 and exFAT**, which are what sticks and camera cards have.
 3. **Read NTFS**, for Windows disks. Never written.
 4. **Write FAT32 and exFAT**, by itself and later: a mistake there costs somebody their files.

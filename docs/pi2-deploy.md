@@ -63,7 +63,7 @@ the reliable check and not a boot attempt.
 ## Part 2 - The storage USB stick
 
 `fs` refuses to format a stick that still carries a partition table unless you pass `force` (the
-`foreign_disk` guard - it assumes a partitioned disk might be someone's data or a boot medium). The
+guard against another system's disk (`services/fs/src/holds.rs`) - it assumes a partitioned disk might be someone's data or a boot medium). The
 clean way to prepare a stick is therefore to **blank it first** on the PC, after which `drives flash`
 takes it with no `force` needed.
 

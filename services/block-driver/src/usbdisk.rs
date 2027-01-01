@@ -3,7 +3,7 @@
 //! (`xhciblk`: `dwc2` on the Pi 2, `xhci` on the Pi 4 and the VisionFive 2).
 //!
 //! **Why this backend exists.** The Pi has exactly one SD slot and the machine boots from it, so
-//! formatting that card destroys the boot medium (`fs` refuses to, see `foreign_disk`). A USB stick is
+//! formatting that card destroys the boot medium (`fs` refuses to, see its `theirs`). A USB stick is
 //! the storage that can actually be given to GSFS on this board: boot from SD, store on USB.
 //!
 //! **Why it does not touch the hardware.** The USB stack - controller, enumeration, Bulk-Only transport

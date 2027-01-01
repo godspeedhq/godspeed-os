@@ -2705,6 +2705,40 @@ pub fn run_drives(image_path: &Path, persist_path: &str, smp: u32) {
     child.kill().ok();
     child.wait().ok();
 
+    // Another system's disk is named, refused, and left as it was (backlog/276). The first has nothing in its first block: until
+    // 2027-01-01 it was called "not formatted", and `drives flash` would have erased it.
+    let blocks: [(&str, &[(usize, &[u8])]); 2] = [
+        ("ext", &[(1024 + 56, &[0x53, 0xEF]), (1024 + 24, &[2]), (1024 + 76, &[1]), (1024 + 33, &[0x80])]),
+        ("FAT32+NTFS", &[(446 + 4, &[0x0C]), (446 + 8, &[0, 8]), (462 + 4, &[0x07]), (462 + 8, &[0, 16]), (510, &[0x55, 0xAA]),
+                         (2048 * 512 + 82, b"FAT32   "), (2048 * 512 + 510, &[0x55, 0xAA]),
+                         (4096 * 512 + 3, b"NTFS    "), (4096 * 512 + 510, &[0x55, 0xAA])]),
+    ];
+    for (name, puts) in blocks {
+        let theirs = "build/tests/drives_theirs.img";
+        let mut disk = vec![0u8; 16 << 20];
+        for (at, p) in puts { disk[*at..*at + p.len()].copy_from_slice(p); }
+        std::fs::write(theirs, &disk).expect("write the disk");
+        let (mut child, buf, mut write_half) = boot_shell(image_path, theirs, smp, "drives");
+        let mut cursor = 0;
+        let mut said = String::new();
+        if collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(40)).is_some() {
+            // `drives reset` always asks, and takes no `yes`.
+            for (line, until) in [(&b"drives\r"[..], &b"gsh>"[..]), (b"drives | to json\r", b"gsh>"), (b"drives flash mine yes\r", b"gsh>"),
+                                  (b"drives reset\r", b"[y/N]"), (b"y\r", b"gsh>")] {
+                send(&mut write_half, line);
+                match collect_until(&buf, &mut cursor, until, Duration::from_secs(20)) { Some(r) => said += &r, None => said += "(no answer)" }
+            }
+        }
+        child.kill().ok();
+        child.wait().ok();
+        let before = fail;
+        check!(said.lines().any(|l| l.trim_start().starts_with("0 ") && l.contains(name) && l.contains("another system's")), format!("{name}: `drives` names it"));
+        check!(said.contains(&format!("\"status\": \"{name}\"")) || said.contains(&format!("\"status\":\"{name}\"")), format!("{name}: the record names it"));
+        check!(said.matches("REFUSED - the disk holds").count() == 2, format!("{name}: flash and reset are refused"));
+        check!(std::fs::read(theirs).is_ok_and(|now| now == disk), format!("{name}: not a byte of it changed"));
+        if fail > before { println!("drives-test: it said: {said}"); }
+    }
+
     println!("\ndrives-test: {pass} passed, {fail} failed");
     if fail > 0 {
         std::process::exit(1);

@@ -36,6 +36,8 @@ use gs::ipc::Message;
 
 mod crc32;
 use crc32::crc32;
+mod holds;
+use holds::{Holds, BLOCK};
 
 // ── On-disk format - MUST match `osdev format_superblock` (persistence.md §6.6/§6.10/§6.15). ──
 // GSFS0008: every block self-verifies with a CRC32 - the superblock (CRC @136), each
@@ -50,7 +52,6 @@ use crc32::crc32;
 // "is this GSFS?"; the masks answer "what does this disk use?".
 const SB_MAGIC: &[u8; 8] = b"GSFS0008";
 const SB_VERSION: u32 = 8;
-const BLOCK: usize = 512;
 const BITS_PER_BMBLOCK: u64 = (BLOCK as u64) * 8; // 4096 bits per bitmap block
 
 // Superblock feature masks (GSFS0008, §6.15). Three u32 words after the journal geometry, under
@@ -377,36 +378,30 @@ const FS_DAMAGED: u8 = 7;    // the file is THERE and a block of it failed its C
                              // damaged, not missing. Answered FS_NOTFOUND until 2026-10-10, so a damaged
                              // file read as an absent one (`backlog/fixed/80` V2)
 const FS_FOREIGN: u8 = 6;    // the disk carries someone else's partition table / boot sector. Refused
-                             // rather than formatted - see `foreign_disk`. Distinct from FS_ERR so the
+                             // rather than formatted - see `theirs`. Distinct from FS_ERR so the
                              // client can explain WHY and offer the deliberate override.
 
-/// Does block 0 belong to a foreign (non-GSFS) partitioned or bootable disk? Returns a short name for
-/// what was found, so the refusal can say what it is protecting.
+/// What the disk holds that is another system's, if it does, so a refusal can say what it is protecting.
 ///
 /// **Why this exists.** On the Raspberry Pi there is exactly ONE storage device, and it is the card the
 /// machine boots from: its MBR and FAT boot partition hold the firmware and the kernel image. `fs` sees
 /// the whole raw device, so formatting writes the GSFS superblock over LBA 0 - destroying the partition
 /// table and leaving a board that cannot boot until the card is re-imaged from another machine. (On x86
 /// the OS boots from USB and formats a separate disk, so the question never arose.) A confirmation
-/// prompt is not enough protection: the operator cannot see from `drives` that the raw disk they are
-/// about to format is also their boot medium. So refuse by default and make the override deliberate -
-/// loud failure over silent destruction (§26.7).
-fn foreign_disk(b: &[u8; BLOCK]) -> Option<&'static str> {
-    // An MBR/partition table ends with the 0x55AA boot signature.
-    if b[510] == 0x55 && b[511] == 0xAA {
-        // Distinguish a FAT volume boot record from a partition table - both carry the signature, and
-        // naming the right one makes the refusal actionable.
-        if &b[54..59] == b"FAT12" || &b[54..59] == b"FAT16" || &b[82..87] == b"FAT32" {
-            return Some("a FAT boot volume");
-        }
-        return Some("an MBR partition table");
-    }
-    // A FAT volume without the signature still starts with the x86 jump used by a boot sector.
-    if (b[0] == 0xEB || b[0] == 0xE9) && (&b[54..59] == b"FAT12" || &b[54..59] == b"FAT16" || &b[82..87] == b"FAT32") {
-        return Some("a FAT boot volume");
-    }
-    None
+/// prompt is not enough protection. So refuse by default and make the override deliberate -
+/// loud failure over silent destruction (26.7).
+#[inline(never)]
+fn theirs(ctx: &ServiceContext) -> Option<holds::Name> {
+    match holds::holds(|at| block_read(ctx, at)) { Holds::Theirs(name) => Some(name), _ => None }
 }
+
+/// `OP_DRIVES_INFO`, where nothing is mounted: what the disk holds in the place of the flags, and its name in the place of the label.
+const DISK_BLANK: u8 = 0;
+const DISK_THEIRS: u8 = 1;
+const DISK_UNKNOWN: u8 = 2;
+const DISK_OURS: u8 = 3;
+const DISK_UNREAD: u8 = 4;
+const _: () = assert!(holds::TEXT <= LABEL_MAX);
 
 // File-cap operations - the FIRST payload byte of a badged `ResourceInvoke` (§7.10). The kernel
 // has already validated the cap holds the invoked right; fs enforces that the op needs ≤ that right.
@@ -1815,7 +1810,18 @@ fn serve_once(ctx: &ServiceContext, vol: &mut Option<Fs>, capacity: u64, unreada
                 out[28..28 + ll].copy_from_slice(&f.label[..ll]);
                 send(&out[..28 + ll]);
             } else {
-                send(&out[..28]);
+                let mut name = None;
+                out[26] = match if capacity == 0 { Holds::Nothing } else { holds::holds(|at| block_read(ctx, at)) } {
+                    Holds::Nothing => DISK_BLANK,
+                    Holds::Theirs(n) => { name = Some(n); DISK_THEIRS }
+                    Holds::Unknown => DISK_UNKNOWN,
+                    Holds::Ours => DISK_OURS,
+                    Holds::Unread => DISK_UNREAD,
+                };
+                let name = name.as_ref().map_or("", |n| n.as_str()).as_bytes();
+                out[27] = name.len() as u8;
+                out[28..28 + name.len()].copy_from_slice(name);
+                send(&out[..28 + name.len()]);
             }
             return;
         }
@@ -1834,18 +1840,16 @@ fn serve_once(ctx: &ServiceContext, vol: &mut Option<Fs>, capacity: u64, unreada
                 return;
             }
             // Refuse to overwrite someone else's disk unless the caller explicitly forced it. On a
-            // single-storage board (the Pi) this disk is also the boot medium - see `foreign_disk`.
+            // single-storage board (the Pi) this disk is also the boot medium - see `theirs`.
             // The force flag rides in the op byte's high bit so the wire format is unchanged.
             if !forced {
-                if let Some(b0) = block_read(ctx, 0) {
-                    if let Some(what) = foreign_disk(&b0) {
-                        ctx.log_fmt(format_args!(
-                            "fs: REFUSED to format - block 0 holds {}. This disk is not blank; on a board \
-                             that boots from it, formatting would make it unbootable. Force to override.",
-                            what));
-                        send(&[FS_FOREIGN]);
-                        return;
-                    }
+                if let Some(what) = theirs(ctx) {
+                    ctx.log_fmt(format_args!(
+                        "fs: REFUSED to format - the disk holds {}. This disk is not blank; on a board \
+                         that boots from it, formatting would make it unbootable. Force to override.",
+                        what.as_str()));
+                    send(&[FS_FOREIGN]);
+                    return;
                 }
             }
             let ll = if p.len() >= 2 { (p[1] as usize).min(LABEL_MAX) } else { 0 };
@@ -1905,14 +1909,12 @@ fn serve_once(ctx: &ServiceContext, vol: &mut Option<Fs>, capacity: u64, unreada
             else {
                 // Same protection as OP_FLASH: reset zeroes block 0, which on a foreign disk is the
                 // partition table / boot sector. Refuse unless explicitly forced.
-                if let Some(b0) = if forced { None } else { block_read(ctx, 0) } {
-                    if let Some(what) = foreign_disk(&b0) {
-                        ctx.log_fmt(format_args!(
-                            "fs: REFUSED to reset - block 0 holds {} (not a GSFS disk). Force to override.",
-                            what));
-                        send(&[FS_FOREIGN]);
-                        return;
-                    }
+                if let Some(what) = if forced { None } else { theirs(ctx) } {
+                    ctx.log_fmt(format_args!(
+                        "fs: REFUSED to reset - the disk holds {} (not a GSFS disk). Force to override.",
+                        what.as_str()));
+                    send(&[FS_FOREIGN]);
+                    return;
                 }
                 let z = [0u8; BLOCK];
                 let ok = block_write(ctx, 0, &z) && block_write(ctx, capacity - 1, &z);
@@ -2318,7 +2320,7 @@ impl Fs {
             // superblock OVER the user's partition table, silently un-formatting the disk they just
             // formatted (observed: a freshly diskpart'd stick kept coming back as the old GSFS with an
             // unreadable root). Block 0 is the truth about what the disk currently IS; honour it.
-            if let Some(what) = foreign_disk(b) {
+            if let Some(what) = holds::by_first_block(b) {
                 ctx.log_fmt(format_args!(
                     "fs: block 0 holds {} - a foreign disk, not GodspeedOS; NOT recovering from any stale backup (run 'drives flash <n> data force' to format)", what));
                 return Err("disk holds a foreign partition table, not a GodspeedOS filesystem");
@@ -5807,7 +5809,7 @@ enum BlockFail {
 /// What block 0 holds that is another system's, if it does. In a function of its own for the block's worth of stack.
 #[inline(never)]
 fn foreign_now(ctx: &ServiceContext) -> Option<&'static str> {
-    block_read(ctx, 0).and_then(|b| foreign_disk(&b))
+    block_read(ctx, 0).and_then(|b| holds::by_first_block(&b))
 }
 
 fn block_read(ctx: &ServiceContext, lba: u64) -> Option<[u8; BLOCK]> {

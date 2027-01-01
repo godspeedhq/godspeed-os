@@ -317,7 +317,7 @@ fn backend_run(ctx: &ServiceContext, m: &godspeed::driver::Registers) -> ! { ahc
 /// FAT boot partition. It is the boot medium, full stop - there is no safe way to also hand it to GSFS,
 /// because GSFS's superblock lives at LBA 0, exactly where the card's partition table is. Reaching the
 /// card through the SD/EMMC backend let `fs` write GSFS over the boot partition and **corrupt the card
-/// to RAW - observed destroying two boot cards** (the `foreign_disk` guard is not enough: once any
+/// to RAW - observed destroying two boot cards** (`fs`'s guard against another system's disk is not enough: once any
 /// GSFS-looking bytes are on the card, or after a single `drives flash ... force` aimed at the wrong
 /// disk, `fs` mounts it and writes). So the SD backend is not a fallback; it is a hazard, and it is
 /// removed. With no USB stick, there is simply NO storage - exactly what x86 reports with no disk

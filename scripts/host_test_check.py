@@ -58,6 +58,8 @@ FILES = [
     "services/net-stack/src/resend.rs",
     # The disk's checksum, eight bytes at a time, against its definition a bit at a time (backlog/221).
     "services/fs/src/crc32.rs",
+    # What a disk of another system holds, by name (backlog/276).
+    "services/fs/src/holds.rs",
     # `ask`'s vocabulary and every truthfulness rule: what a question is read as, and what each answer
     # must and must not say for fixtures of source replies (docs/ask-design.md 8).
     "services/ask/src/know.rs",
