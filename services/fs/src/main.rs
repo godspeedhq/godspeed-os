@@ -347,7 +347,7 @@ const FLAG_IN_USE: u32 = 1;
 /// (`SB_IDS`), since anybody can write it on a stick.
 const FLAG_NEXT: u32 = 2;
 /// Two numbers of eight bytes after the superblock's sum, with a sum of their own at `SB_IDS_CRC`: which volume this is, and which is to be in use
-/// after it. A volume from before they were there has neither, and is given the first when it is next in use (`backlog/288`).
+/// after it. A volume from before they were there has neither, and is given the first when it is next in use (`backlog/fixed/288`).
 const SB_IDS: usize = 140;
 const SB_IDS_CRC: usize = 156;
 

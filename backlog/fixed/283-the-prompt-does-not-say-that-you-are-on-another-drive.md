@@ -7,9 +7,9 @@ gsh> cd disc://
 disc://
 gsh:disc> cd
 /users/default
-gsh> cd WebrootInc://
-WebrootInc://
-gsh:WebrootInc> cd /
+gsh> cd BACKUPS://
+BACKUPS://
+gsh:BACKUPS> cd /
 /
 gsh>
 ```

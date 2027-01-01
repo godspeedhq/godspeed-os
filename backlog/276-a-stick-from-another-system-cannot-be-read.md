@@ -1,6 +1,6 @@
 # 276. A stick from another system cannot be read, and is called "not formatted"
 
-**Status: OPEN, decided 2027-01-01.** Step 1 and paths on a disc are built; the rest after the X201's and the T630's drivers.
+**Status: OPEN, decided 2027-01-01.** Steps 1 and 2 are built, and a FAT stick has been read on the X201.
 
 ## What is wrong
 
@@ -18,7 +18,10 @@ force it, and would have erased one that is ext from its first block to its last
    Anything recognised is shown by name and as not ours, and `drives flash` and `drives reset` refuse it, as they refuse a disk
    that could not be read. Anything else is "not recognised", never
    "not formatted": only a disk whose first block is all zeros, and that has none of the marks, is blank. Seen in QEMU; no such stick has been tried on a machine.
-2. **Read FAT32 and exFAT**, which are what sticks and camera cards have.
+2. **Read FAT32 and exFAT. BUILT 2027-01-01**, and FAT16 with them, in the package `godspeed/usb-stick` 0.2.0: a reader of our own (`fat.rs`, no heap), which answers with `gs::drive`.
+   It reads volumes that Linux made, in tests on the PC, and a damaged one is an error and never a crash. On the X201 a stick of 15288 MiB with a FAT16 part was listed by `drives` and
+   `dir usb:`, and a file of 360448 bytes copied from it was the original to the byte. An exFAT or FAT32 stick has not been in a machine yet. One stick at a time, the one model the package's
+   contract names, and its largest part. `background copy` from a stick asks for the same `gs::fs` in `copier`, which the next image has.
 3. **Read NTFS**, for Windows disks. Never written.
 4. **Write FAT32 and exFAT**, by itself and later: a mistake there costs somebody their files.
 5. Read ext4, if it is asked for.

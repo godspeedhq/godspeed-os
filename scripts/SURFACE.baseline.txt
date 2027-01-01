@@ -512,6 +512,7 @@ gs fs const IO_CHUNK: usize
 gs fs const PATH_MAX: usize
 gs fs const READ_MAX: usize
 gs fs const REASON_MAX: usize
+gs fs const STICK: &str
 gs fs const SWEEP_SECS: i64
 gs fs enum DiscState derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
 gs fs enum DiskHolds derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive

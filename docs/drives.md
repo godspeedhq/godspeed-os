@@ -48,6 +48,8 @@ cd ssd:
 - **A program is given the number**, `1:photos/a.jpg`, and `gs::fs` takes such a path everywhere. Names and labels are what a person types, and the shell looks them up.
 - **Two drives beside the one in use are open at once**, so a copy between two sticks opens each of them once. A third closes the one asked for longest ago: nothing is lost by it, and it
   is slower. Opening a drive finishes what was cut off on it, as any start does, so it can be written to by that.
+- **A disc, and a stick from another system, are read by a package**: `godspeed/disc`, and `godspeed/usb-stick` for FAT and exFAT (`backlog/276`). Each holds a capability to that device alone, so the worst a
+  damaged stick can do is end the program that reads it. Nothing on either can be changed. Without the package, the path says which to install.
 - **`move` does not go between drives.** It would be a copy and then a delete, and a failure between the two would have to be explained; it says so, and both words are there.
 - **A label is looked up at each command.** After `cd HOLIDAY:` and another stick in its place, the next command fails and reads nothing of the other.
 
@@ -79,7 +81,7 @@ Which drive is in use is written on the drive itself, so that it is the same one
 - A choice for the next start can be taken back before it: `drives use` with the drive that is in use. If `fs` alone starts again first, that is the next start as well.
 - **Moving the mark never leaves two.** The others lose it before the chosen drive gets it, so a power cut between leaves none in use, or the choice still to be finished at the next start.
 - **A drive cannot choose itself.** Each has a number of its own, given when it is formatted or first in use, and the drive in use names the one that is to follow it. A
-  stick that says it is next, and is not named, is left as it is, and the log says so. After a restart of `block-driver` the drive must have the same number (`backlog/288`).
+  stick that says it is next, and is not named, is left as it is, and the log says so. After a restart of `block-driver` the drive must have the same number (`backlog/fixed/288`).
 - **Only the drive in use, and one that a command names, is written to**, and `block-driver` holds to that as well as `fs`. A driver that starts again is told of no drive, and may count them otherwise than the last one did. So it
   writes nothing until `fs` has read the mark again, which it does by itself.
 - **A drive unplugged or exchanged while it runs** is not touched again until it has been asked what it is and the marks have been read anew.

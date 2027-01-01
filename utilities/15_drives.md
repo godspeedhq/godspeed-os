@@ -69,7 +69,7 @@ gsh> drives
   #  NAME    LABEL        FORMAT   SIZE         FREE         MODEL
 * 0  ssd     data         GSFS     457862 MiB   457650 MiB   KINGSTON SA400S37480G
   1  ssd2    -            NTFS     228936 MiB   -            Samsung SSD 860 EVO 250GB
-  2  disc    WebrootInc   CD-ROM   11 MiB       -            HL-DT-ST DVDRAM GT33N
+  2  disc    BACKUPS      CD-ROM   11 MiB       -            HL-DT-ST DVDRAM GT33N
   * in use: `/` is ssd
   ssd2: another system's, not read
   disc: read only
@@ -87,6 +87,14 @@ With none in use the list says so, and what to type:
 `empty` is a drive with no disc, and `getting a disc ready` can last half a minute after a new one is put in. Godspeed writes no disc, so a `CD-RW` is read only here too.
 The label is the disc's own, and `-` where it has none. Every subcommand that changes a drive refuses it.
 
+**A USB stick from another system comes last** (2027-01-01, `backlog/276`), while `godspeed/usb-stick` runs for it: FAT16, FAT32 and exFAT, read only. FREE is `-`, as working it out would mean reading the
+whole table. A stick it cannot read is listed too, and the line below the table says why.
+
+```
+  2  usb     HOLIDAY      FAT32    15288 MiB    -            Sharkoon Extreme
+  usb: read only
+```
+
 **Files on a drive are reached by a path that begins with it** (2027-01-01, `backlog/276`), by name, number or label:
 
 ```
@@ -94,7 +102,7 @@ gsh> dir disc:
 gsh> read disc:Autorun.inf
 gsh> copy disc:setup.exe /users/default/setup.exe
 gsh> cd 1:
-gsh> dir WebrootInc:
+gsh> dir BACKUPS:
 gsh> copy /users/default/a.jpg ssd2:photos/a.jpg
 gsh> read archive:notes.txt
 ```
@@ -104,7 +112,7 @@ gsh> read archive:notes.txt
 - `move` works within one drive. Between two it says to `copy` and then `delete`.
 - A name or a number comes before a label, so a disc labelled `ssd` cannot pass for the disk.
 - A path that names no drive is on the drive in use, as always; after `cd disc:` a relative one is on the disc.
-- Nothing on a disc can be changed: `delete disc:x` says so.
+- Nothing on a disc, or on a stick from another system, can be changed: `delete disc:x` says so.
 - How files are laid out on a disc is known to a package, `godspeed/disc`, and not to `fs`. Without it, such a path says which package to install.
 - `disc:x` is always from the top of the drive, wherever you were on it. There is no other way to write it: `disc:/x` is answered with `disc:x`.
 - So a new file or folder cannot have `:` in its name. One that has it from before, or from another system, is opened as `./notes:old.txt`.

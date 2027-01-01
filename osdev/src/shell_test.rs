@@ -2861,7 +2861,7 @@ pub fn run_drives(image_path: &Path, persist_path: &str, smp: u32) {
     check!(a[10].contains("ssd, labelled 'first', is in use"), "several: `drives use` says which is in use");
     check!(row(&a[12], &["* 0  ssd ", "first", "GSFS"]) && row(&a[12], &["  2  ssd2 ", "second"]), "several: the one in use is marked, and the other is not");
     check!(a[13].contains("second") && a[13].contains("SECOND-SSD"), "several: the records have the model");
-    check!(a[7].contains("the package that reads discs is not running"), "several: a path on the disc goes to the package that reads discs");
+    check!(a[7].contains("the package that reads it is not running"), "several: a path on the disc goes to the package that reads discs");
     check!(row(&a[14], &["ssd ", " of "]) && row(&a[14], &["ssd2 ", "not in use"]), "several: `hardware status` has a line for each");
     check!(std::fs::read(&theirs).is_ok_and(|now| now == ext) && std::fs::read(&second).is_ok_and(|now| now == kept), "several: not a byte of the others changed");
 
@@ -2880,7 +2880,7 @@ pub fn run_drives(image_path: &Path, persist_path: &str, smp: u32) {
     let g = boot(&first, as_first, &beside, &["read /b.txt", "kill block-driver", "wait 3", "write /g.txt after-the-driver", "read /g.txt"]);
     check!(g[1].contains("on-the-second") && g[5].contains("after-the-driver"), "in use: and it stays so over a restart of the disk driver");
 
-    // A drive that says of itself that it is next, as anybody can write on a stick (backlog/288). The one in use names no other, and stays.
+    // A drive that says of itself that it is next, as anybody can write on a stick (backlog/fixed/288). The one in use names no other, and stays.
     let real = std::fs::read(&first).expect("read the disk");
     let mut said = real.clone();
     for at in [0, said.len() - 512] {

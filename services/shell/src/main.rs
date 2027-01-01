@@ -24383,6 +24383,7 @@ fn resolve_path(cwd: &str, input: &str, out: &mut [u8; PATH_MAX]) -> Option<usiz
     let mut len = match drive {
         None | Some(IN_USE) => { out[0] = b'/'; 1 }
         // `disc:`, or a drive by its number, `1:`.
+        Some(STICK) => { out[..4].copy_from_slice(gs::fs::STICK.as_bytes()); 4 }
         Some(d) if d == "disc" || NUMBERS.contains(&d) => { out[..d.len()].copy_from_slice(d.as_bytes()); out[d.len()] = b':'; d.len() + 1 }
         Some(_) => return None,
     };
@@ -24409,6 +24410,8 @@ fn drive_of(path: &str) -> Option<(&str, &str)> {
 
 /// How `resolve_path` is told of the drive in use, when a path names it. Nobody can type it, so a name or a number is always looked up first.
 const IN_USE: &str = "\u{1}";
+/// The same for a stick. `usb` may be what a disk of this machine is called, so as it is typed it is looked up too.
+const STICK: &str = "\u{2}";
 
 /// Is `d` a word that `resolve_path` takes as it is, or a number? Then it is no label, and where you are need not keep it.
 fn is_drive_name(d: &str) -> bool { d == "disc" || !d.is_empty() && d.bytes().all(|c| c.is_ascii_digit()) }
@@ -24440,6 +24443,15 @@ impl Disks {
 
     /// The number of the CD or DVD drive, which comes after the disks. 0 is the disk's, whether it is there or not.
     fn disc(&self) -> usize { self.n.max(1) }
+
+    /// What a stick that a package reads is called: `usb`, with a number when disks of this machine are called that.
+    fn stick(&self) -> FixedStr<8> {
+        use core::fmt::Write;
+        let mut name = FixedStr::new();
+        let before = self.there().filter(|(_, d)| d.usb).count();
+        let _ = if before == 0 { name.write_str("usb") } else { write!(name, "usb{}", before + 1) };
+        name
+    }
 }
 
 /// `None` after saying that `fs` did not answer, or that it was stopped.
@@ -24472,13 +24484,16 @@ fn or_dash(s: &str) -> &str { if s.is_empty() { "-" } else { s } }
 
 /// A drive that somebody named.
 #[derive(Clone, Copy, PartialEq)]
-enum Which { Disk(usize), Disc }
+enum Which { Disk(usize), Disc, Stick }
 
 /// The drive whose name or number `word` is. These come before any label, so that no label can pass for one of them.
 fn drive_named(ctx: &ShellCtx, disks: &Disks, word: &str) -> Option<Which> {
     let number = word.parse::<usize>().ok().filter(|_| is_drive_name(word));
     if let Some((i, _)) = disks.there().find(|(i, _)| number == Some(*i) || disks.called(*i).as_str() == word) { return Some(Which::Disk(i)); }
-    ((word == "disc" || number == Some(disks.disc())) && disc_here(ctx).is_some()).then_some(Which::Disc)
+    if word == "disc" || number == Some(disks.disc()) { if disc_here(ctx).is_some() { return Some(Which::Disc); } }
+    let stick = disks.stick();
+    let last = number.is_some_and(|n| n >= disks.disc()) && number == Some(disks.disc() + disc_here(ctx).is_some() as usize);
+    ((word == stick.as_str() || last) && stick_here(ctx).is_some()).then_some(Which::Stick)
 }
 
 /// The drive `word` is the name, the number or the label of. `None` after saying that there is none, or that two have that label.
@@ -24488,8 +24503,9 @@ fn drive_meant(ctx: &ShellCtx, disks: &Disks, word: &str) -> Option<Which> {
     if let Some(w) = drive_named(ctx, disks, word) { return Some(w); }
     let same = |l: &str| !l.is_empty() && l != "-" && l.eq_ignore_ascii_case(word);
     let disc = disc_here(ctx).is_some_and(|d| same(d.label())).then_some(Which::Disc);
-    let mut found = disks.there().filter(|(_, d)| same(disk_label(d))).map(|(i, _)| Which::Disk(i)).chain(disc);
-    let called = |w| match w { Which::Disk(i) => disks.called(i), Which::Disc => { let mut n = FixedStr::new(); let _ = n.write_str("disc"); n } };
+    let stick = stick_here(ctx).is_some_and(|d| same(d.label.as_str())).then_some(Which::Stick);
+    let mut found = disks.there().filter(|(_, d)| same(disk_label(d))).map(|(i, _)| Which::Disk(i)).chain(disc).chain(stick);
+    let called = |w| match w { Which::Disk(i) => disks.called(i), Which::Disc => { let mut n = FixedStr::new(); let _ = n.write_str("disc"); n }, Which::Stick => disks.stick() };
     match (found.next(), found.next()) {
         (Some(one), None) => return Some(one),
         (Some(one), Some(two)) => term::println_fmt(ctx, format_args!("two drives are labelled '{}' - use `{}:` or `{}:`", word, called(one).as_str(), called(two).as_str())),
@@ -24504,6 +24520,7 @@ fn drive_root(ctx: &ShellCtx, word: &str) -> Option<&'static str> {
     let disks = disks_here(ctx)?;
     match drive_meant(ctx, &disks, word)? {
         Which::Disc => Some("disc"),
+        Which::Stick => Some(STICK),
         Which::Disk(i) if disks.in_use() == Some(i) => Some(IN_USE),
         Which::Disk(i) => {
             use gs::fs::DiskHolds::*;
@@ -24604,26 +24621,28 @@ fn resolve_or_err<'a>(ctx: &ShellCtx, cwd: &Cwd, input: &str, out: &'a mut [u8; 
         (Some(input), here)
     };
     match input.and_then(|i| resolve_path(here, i, out)) {
-        Some(n) if gs::fs::served_by(&out[..n]) != "fs" && !disc_can_be_read(ctx) => None,
+        Some(n) if gs::fs::served_by(&out[..n]) != "fs" && !other_can_be_read(ctx, &out[..n]) => None,
         Some(n) => Some(&out[..n]),
         None => { term::println(ctx, "path too long"); None }
     }
 }
 
-/// Is there a disc whose files can be read? Asked before a command is let near a path on it, so that each of them says the same of an empty drive.
+/// Is there a disc, or a stick, whose files can be read? Asked before a command is let near a path on it, so that each of them says the same of an empty
+/// drive.
 #[inline(never)]
-fn disc_can_be_read(ctx: &ShellCtx) -> bool {
+fn other_can_be_read(ctx: &ShellCtx, path: &[u8]) -> bool {
+    let (top, name, package) = if path.starts_with(gs::fs::STICK.as_bytes()) { (gs::fs::STICK, "usb", "usb-stick") } else { (gs::fs::DISC, "disc", "disc") };
     let notice = || say_quit(ctx);
     let keep = |b: u8| ctx.keep_key(b);
     let mut g = ctx.fs_waiting(&notice, &keep);
-    let r = g.stat(gs::fs::DISC);
+    let r = g.stat(top);
     ctx.fs_tag.set(g.tag());
     match r {
         Ok(_) => return true,
         Err(gs::Error::Cancelled) => term::println(ctx, "stopped"),
-        Err(gs::Error::Unreachable) => term::println(ctx, "disc: the package that reads discs is not running - `godspeed install godspeed/disc`, or `status` if it is installed"),
-        Err(_) if !g.reason().is_empty() => term::println_fmt(ctx, format_args!("disc: {}", g.reason())),
-        Err(e) => term::println_fmt(ctx, format_args!("disc: no answer: {}", e.as_str())),
+        Err(gs::Error::Unreachable) => term::println_fmt(ctx, format_args!("{}: the package that reads it is not running - `godspeed install godspeed/{}`, or `status` if it is installed", name, package)),
+        Err(_) if !g.reason().is_empty() => term::println_fmt(ctx, format_args!("{}: {}", name, g.reason())),
+        Err(e) => term::println_fmt(ctx, format_args!("{}: no answer: {}", name, e.as_str())),
     }
     false
 }
@@ -30244,6 +30263,7 @@ fn drive_to_change(ctx: &ShellCtx, sel: &str) -> Option<Chosen> {
     let disks = disks_here(ctx)?;
     match drive_named(ctx, &disks, sel) {
         Some(Which::Disk(i)) => return disks.all[i].map(|disk| Chosen { at: i, called: disks.called(i), disk }),
+        Some(Which::Stick) => term::println(ctx, "drives: that stick holds another system's files, which are only read; nothing was done"),
         Some(Which::Disc) => term::println(ctx, "drives: disc is the CD or DVD drive, which is only read; nothing was done"),
         None => match disks.there().find(|(_, d)| disk_label(d).eq_ignore_ascii_case(sel) && !sel.is_empty()) {
             Some((i, _)) => term::println_fmt(ctx, format_args!("drives: '{}' is a label, and a drive is named here by its name or number: {}, or {}", sel, disks.called(i).as_str(), i)),
@@ -30274,7 +30294,9 @@ fn drives_list(ctx: &ShellCtx) -> Result<(), ShellError> {
     // A few of the words for a disc are too long for a column.
     let short = |d: &DiscHere| d.status.len() <= 7;
     if let Some(d) = &disc { row(" ", disks.disc(), "disc", d.label(), if short(d) { d.status } else { "-" }, d.mib, None, d.drive()); }
-    if disks.there().next().is_none() && disc.is_none() { term::println(ctx, "  (no drive(s) attached)"); }
+    let stick = stick_here(ctx);
+    if let Some(d) = &stick { row(" ", disks.disc() + disc.is_some() as usize, disks.stick().as_str(), d.label.as_str(), if d.kind.len > 0 { d.kind.as_str() } else { "-" }, d.mib, None, d.model.as_str()); }
+    if disks.there().next().is_none() && disc.is_none() && stick.is_none() { term::println(ctx, "  (no drive(s) attached)"); }
     for (i, d) in disks.there() {
         let name = disks.called(i);
         let name = name.as_str();
@@ -30284,6 +30306,7 @@ fn drives_list(ctx: &ShellCtx) -> Result<(), ShellError> {
         }
     }
     if let Some(d) = &disc { term::println_fmt(ctx, format_args!("  disc: {}", if short(d) { "read only" } else { d.status })); }
+    if let Some(d) = &stick { term::println_fmt(ctx, format_args!("  {}: {}", disks.stick().as_str(), if d.kind.len > 0 { "read only" } else { d.why.as_str() })); }
     if disks.in_use().is_none() {
         use gs::fs::DiskHolds::*;
         let marked = disks.there().filter(|(_, d)| d.holds == Marked).count();
@@ -30381,6 +30404,29 @@ fn disc_here(ctx: &ShellCtx) -> Option<DiscHere> {
     Some(here)
 }
 
+/// A USB stick that a package reads, as `drives` shows it.
+struct StickHere { kind: FixedStr<8>, label: FixedStr<32>, mib: Option<u64>, model: FixedStr<32>, why: FixedStr<64> }
+
+/// `None` where no such package is running. It is one only while its stick is plugged in.
+#[inline(never)]
+fn stick_here(ctx: &ShellCtx) -> Option<StickHere> {
+    use core::fmt::Write;
+    let said = ask_watched(ctx, gs::fs::served_by(gs::fs::STICK.as_bytes()), &Message::from_bytes(b"files"), 5)?;
+    let mut here = StickHere { kind: FixedStr::new(), label: FixedStr::new(), mib: None, model: FixedStr::new(), why: FixedStr::new() };
+    // `ok`, the kind, the label, the MiB and the model, or `no`, why not and the model, with a tab between.
+    let mut words = str_of(said.payload_bytes()).trim_end().split('\t');
+    let mut next = || words.next().unwrap_or("");
+    if next() == "ok" {
+        let _ = here.kind.write_str(next());
+        let _ = here.label.write_str(next());
+        here.mib = next().parse().ok();
+    } else {
+        let _ = here.why.write_str(next());
+    }
+    let _ = here.model.write_str(next());
+    Some(here)
+}
+
 /// `fs` would not erase a disk it could not read.
 fn drives_unread(ctx: &ShellCtx) {
     term::println(ctx, "drives: REFUSED - the disk could not be read, so what it holds is not known.");
@@ -30393,6 +30439,7 @@ fn drives_unread(ctx: &ShellCtx) {
 fn drives_use(ctx: &ShellCtx, sel: &str) -> Result<(), ShellError> {
     let disks = disks_here(ctx).ok_or(ShellError::Unknown)?;
     let which = drive_meant(ctx, &disks, sel).ok_or(ShellError::Unknown)?;
+    if which == Which::Stick { term::println(ctx, "drives: that stick holds another system's files, which are only read - to look at it, `cd usb:`"); return Err(ShellError::Unknown); }
     let Which::Disk(i) = which else {
         term::println(ctx, "drives: a disc is only read, and the system writes to the drive it uses - to look at it, `cd disc:`");
         return Err(ShellError::Unknown);

@@ -258,13 +258,17 @@ pub const IO_CHUNK: usize = 7 * 508;
 
 /// The start of a path on the CD or DVD in the drive: `disc:readme.txt`. Every other path is on this machine's own disk and starts with `/`.
 pub const DISC: &str = "disc:";
+/// The same for a USB stick that another system formatted: `usb:readme.txt`.
+pub const STICK: &str = "usb:";
 
-/// Which service answers for `path`: `fs`, or for a path on a disc ([`DISC`]) the package that reads discs.
+/// Which service answers for `path`: `fs`, or for a path on a disc ([`DISC`]) or a stick ([`STICK`]) the package that reads it.
 ///
 /// [`Fs`] asks it by itself. A program that may read discs has that package in its contract's `ipc_send`; one that has not gets
 /// [`Error::Unreachable`] for such a path. Everything that would change a disc is refused ([`Error::Failed`], with a [`reason`](Fs::reason)).
 pub fn served_by(path: &[u8]) -> &'static str {
-    if path.starts_with(DISC.as_bytes()) { "godspeed/disc" } else { "fs" }
+    if path.starts_with(DISC.as_bytes()) { "godspeed/disc" }
+    else if path.starts_with(STICK.as_bytes()) { "godspeed/usb-stick" }
+    else { "fs" }
 }
 
 /// The most one [`Fs::read_at`] brings, when its buffer has room for it: 126 of the disk's blocks of 508. A program that reads much is several times faster with

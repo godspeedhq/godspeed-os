@@ -1,6 +1,6 @@
 # 288. A stick could call itself the next drive in use
 
-**Status: OPEN** - found 2027-01-01 by an automated review of `e4bb3dcb`, the first version with the mark. Fix written, not proven yet.
+**Status: CLOSED 2027-01-01** (`023ae29e`) - found the same day by an automated review of `e4bb3dcb`, the first version with the mark.
 
 `/system` is on the drive in use, and with it the record of whose packages this machine trusts. So which drive that is has to be the operator's choice.
 
@@ -16,6 +16,11 @@ Each volume has a number of its own, in the superblock after its sum, where ther
 - `drives use` has the drive in use name the one that is to follow it. At the start the mark counts only on the drive that is named. Any other is left as it is, and the log says so.
 - With no drive in use, as when the power went while one took over from another, a drive that was in use may still name it. Otherwise none is in use, and that is said.
 - After a restart of `block-driver` the drive must have the same number.
+
+## Shown
+
+- In QEMU (`osdev test drives`): a drive that calls itself next is not believed and it is said, the one in use stays, and not a byte of the other is changed.
+- On the X201: its drive, formatted by an older version, came up in use with everything on it, and again after `block-driver` was restarted under it.
 
 ## What it does not cover
 
