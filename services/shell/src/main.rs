@@ -30222,6 +30222,12 @@ fn disc_here(ctx: &ShellCtx) -> Option<DiscHere> {
     Some(here)
 }
 
+/// `fs` would not erase a disk it could not read.
+fn drives_unread(ctx: &ShellCtx) {
+    term::println(ctx, "drives: REFUSED - the disk could not be read, so what it holds is not known.");
+    term::println(ctx, "  Try again, or add the word `force` to erase it all the same.");
+}
+
 /// What `fs` says of a disk it has not mounted (`OP_DRIVES_INFO`): the word for its status, and what to say of it.
 fn not_mounted(p: &[u8]) -> (&str, &'static str) {
     let name = p.get(28..28 + p[27] as usize).and_then(|n| core::str::from_utf8(n).ok()).unwrap_or("?");
@@ -30328,6 +30334,7 @@ fn drives_flash(ctx: &ShellCtx, label: &str, force: bool, yes: bool) -> Result<(
             term::println(ctx, "  To format it anyway: drives flash [drive] <label> force");
             Err(ShellError::Unknown)
         }
+        Some(r) if r.payload_bytes().first() == Some(&FS_UNAVAIL) => { drives_unread(ctx); Err(ShellError::Unknown) }
         Some(_) => { term::println(ctx, "drives: flash FAILED (no disk, or disk too small)"); Err(ShellError::Unknown) }
         // One request formats the disk, so a quit leaves `fs` still formatting - it said "storage unavailable"
         // here, a wrong answer about a destructive operation (`backlog/fixed/89` Q6).
@@ -30357,6 +30364,7 @@ fn drives_reset(ctx: &ShellCtx, force: bool) -> Result<(), ShellError> {
             term::println(ctx, "  drives reset force");
             Err(ShellError::Unknown)
         }
+        Some(r) if r.payload_bytes().first() == Some(&FS_UNAVAIL) => { drives_unread(ctx); Err(ShellError::Unknown) }
         Some(_) => { term::println(ctx, "drives: reset FAILED (no disk?)"); Err(ShellError::Unknown) }
         None if said_stopped(ctx, "drives reset", "the reset goes on in fs; `drives` says when it is done") => Ok(()),
         None    => { term::println(ctx, "drives: storage unavailable (no fs?)"); Err(ShellError::Unknown) }

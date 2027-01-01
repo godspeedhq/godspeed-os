@@ -389,10 +389,22 @@ const FS_FOREIGN: u8 = 6;    // the disk carries someone else's partition table 
 /// table and leaving a board that cannot boot until the card is re-imaged from another machine. (On x86
 /// the OS boots from USB and formats a separate disk, so the question never arose.) A confirmation
 /// prompt is not enough protection. So refuse by default and make the override deliberate -
-/// loud failure over silent destruction (26.7).
+/// loud failure over silent destruction (26.7). A disk that did not answer is refused as well: what it holds is not known.
+///
+/// `None` when the disk may be erased, and otherwise the status that says why not.
 #[inline(never)]
-fn theirs(ctx: &ServiceContext) -> Option<holds::Name> {
-    match holds::holds(|at| block_read(ctx, at)) { Holds::Theirs(name) => Some(name), _ => None }
+fn theirs(ctx: &ServiceContext, blocks: u64, to: &str) -> Option<u8> {
+    match holds::holds(blocks, |at| block_read(ctx, at)) {
+        Holds::Theirs(name) => {
+            ctx.log_fmt(format_args!("fs: REFUSED to {} - the disk holds {}. On a board that boots from it, it would not boot again. Force to override.", to, name.as_str()));
+            Some(FS_FOREIGN)
+        }
+        Holds::Unread => {
+            ctx.log_fmt(format_args!("fs: REFUSED to {} - the disk could not be read, so what it holds is not known. Force to override.", to));
+            Some(FS_UNAVAIL)
+        }
+        Holds::Nothing | Holds::Ours | Holds::Unknown => None,
+    }
 }
 
 /// `OP_DRIVES_INFO`, where nothing is mounted: what the disk holds in the place of the flags, and its name in the place of the label.
@@ -1811,7 +1823,7 @@ fn serve_once(ctx: &ServiceContext, vol: &mut Option<Fs>, capacity: u64, unreada
                 send(&out[..28 + ll]);
             } else {
                 let mut name = None;
-                out[26] = match if capacity == 0 { Holds::Nothing } else { holds::holds(|at| block_read(ctx, at)) } {
+                out[26] = match if capacity == 0 { Holds::Nothing } else { holds::holds(capacity, |at| block_read(ctx, at)) } {
                     Holds::Nothing => DISK_BLANK,
                     Holds::Theirs(n) => { name = Some(n); DISK_THEIRS }
                     Holds::Unknown => DISK_UNKNOWN,
@@ -1843,12 +1855,8 @@ fn serve_once(ctx: &ServiceContext, vol: &mut Option<Fs>, capacity: u64, unreada
             // single-storage board (the Pi) this disk is also the boot medium - see `theirs`.
             // The force flag rides in the op byte's high bit so the wire format is unchanged.
             if !forced {
-                if let Some(what) = theirs(ctx) {
-                    ctx.log_fmt(format_args!(
-                        "fs: REFUSED to format - the disk holds {}. This disk is not blank; on a board \
-                         that boots from it, formatting would make it unbootable. Force to override.",
-                        what.as_str()));
-                    send(&[FS_FOREIGN]);
+                if let Some(status) = theirs(ctx, capacity, "format") {
+                    send(&[status]);
                     return;
                 }
             }
@@ -1909,11 +1917,8 @@ fn serve_once(ctx: &ServiceContext, vol: &mut Option<Fs>, capacity: u64, unreada
             else {
                 // Same protection as OP_FLASH: reset zeroes block 0, which on a foreign disk is the
                 // partition table / boot sector. Refuse unless explicitly forced.
-                if let Some(what) = if forced { None } else { theirs(ctx) } {
-                    ctx.log_fmt(format_args!(
-                        "fs: REFUSED to reset - the disk holds {} (not a GSFS disk). Force to override.",
-                        what.as_str()));
-                    send(&[FS_FOREIGN]);
+                if let Some(status) = if forced { None } else { theirs(ctx, capacity, "reset") } {
+                    send(&[status]);
                     return;
                 }
                 let z = [0u8; BLOCK];

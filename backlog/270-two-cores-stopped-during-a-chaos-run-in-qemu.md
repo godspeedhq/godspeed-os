@@ -16,3 +16,7 @@ threads looks like from inside.
 **What is not shown:** that it was so. The next run passed, 334 of 334 with no panic, but it drew another seed, and a seed replays what is killed and not when.
 
 **To settle it:** that seed several times on a quiet PC, then several times beside a compiler. A panic on the quiet PC makes this a kernel bug.
+
+**2027-01-01, the seed again, in QEMU with four cores:** 18 runs in three boots on a quiet PC (about 3 s each), then 36 in three boots while the shell was compiled over and over
+with three jobs at low priority (up to 10 s each). All 54 ended with the kernel alive: no panic, no abandoned kill, no stopped core. So it is not that seed by itself. It does not show the
+cause: the first time the compiler had more jobs and ordinary priority, and the whole suite had run before it in the same boot. Left open until it is seen again or that is repeated.

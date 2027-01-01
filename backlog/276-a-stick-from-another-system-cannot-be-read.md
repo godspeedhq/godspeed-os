@@ -15,7 +15,8 @@ force it, and would have erased one that is ext from its first block to its last
 ## The steps
 
 1. **`drives` says what it sees. BUILT 2027-01-01** (`services/fs/src/holds.rs`). The first block of a partition names FAT, exFAT and NTFS in plain bytes, and ext4's second kilobyte has its own number.
-   Anything recognised is shown by name and as not ours, and `drives flash` and `drives reset` refuse it. Anything else is "not recognised", never
+   Anything recognised is shown by name and as not ours, and `drives flash` and `drives reset` refuse it, as they refuse a disk
+   that could not be read. Anything else is "not recognised", never
    "not formatted": only a disk whose first block is all zeros, and that has none of the marks, is blank. Seen in QEMU; no such stick has been tried on a machine.
 2. **Read FAT32 and exFAT**, which are what sticks and camera cards have.
 3. **Read NTFS**, for Windows disks. Never written.

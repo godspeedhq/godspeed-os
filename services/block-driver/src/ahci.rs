@@ -386,6 +386,10 @@ impl<'a> Ahci<'a> {
     /// loudly (§3.12) and returns Err. All data read/write/zero commands go through here.
     fn issue_io(&self, ctx: &ServiceContext, op: &str, ata_cmd: u8, lba: u64,
                 count: u16, write: bool, data_bytes: u32) -> Result<(), &'static str> {
+        if !self.on_disk(lba, count) {
+            ctx.log_fmt(format_args!("block-driver: {} lba {} REFUSED - the disk has {} blocks", op, lba, self.sectors.get()));
+            return Err("past the end of the disk");
+        }
         let mut last = "unknown error";
         for attempt in 1..=MAX_IO_ATTEMPTS {
             let r = self.maybe_inject(ata_cmd)
@@ -411,6 +415,11 @@ impl<'a> Ahci<'a> {
             "block-driver: {} lba {} FAILED after {} attempts: {} (reporting error, §3.12)",
             op, lba, MAX_IO_ATTEMPTS, last));
         Err(last)
+    }
+
+    /// Is all of it on the disk? A command has 48 bits for a block's number, so a larger one would reach another block than was asked for.
+    fn on_disk(&self, lba: u64, count: u16) -> bool {
+        lba.checked_add(u64::from(count)).is_some_and(|end| end <= self.sectors.get())
     }
 
     /// IDENTIFY DEVICE → (model string bytes, total sectors).

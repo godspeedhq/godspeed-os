@@ -71,8 +71,11 @@ fn third_block(b: &[u8; BLOCK]) -> Option<&'static str> {
     None
 }
 
-/// What the disk holds. At most ten blocks are read, and no more once one does not answer.
-pub fn holds(mut read: impl FnMut(u64) -> Option<[u8; BLOCK]>) -> Holds {
+/// What a disk of so many blocks holds. At most eleven blocks are read, and none past its end, wherever a table on it points.
+///
+/// A table that could not be followed is still somebody's table: `Unread` is only for a disk that did not say whether it has one.
+pub fn holds(blocks: u64, mut read: impl FnMut(u64) -> Option<[u8; BLOCK]>) -> Holds {
+    let mut read = |at: u64| if at < blocks { read(at) } else { None };
     let Some(first) = read(0) else { return Holds::Unread };
     if &first[..4] == b"GSFS" { return Holds::Ours; }
     if let Some(name) = first_block(&first) { return Holds::Theirs(Name::of(name)); }
@@ -86,10 +89,9 @@ pub fn holds(mut read: impl FnMut(u64) -> Option<[u8; BLOCK]>) -> Holds {
         // The newer table is behind an old one that covers it (kind 0xEE).
         if first[450] == 0xEE {
             begins = [0; 4];
-            let Some(head) = read(1) else { return Holds::Unread };
-            if &head[..8] == b"EFI PART" && u32_at(&head, 84) == 128 {
-                let at = u64::from(u32_at(&head, 72)) | u64::from(u32_at(&head, 76)) << 32;
-                let Some(table) = read(at) else { return Holds::Unread };
+            let table = read(1).filter(|h| &h[..8] == b"EFI PART" && u32_at(h, 84) == 128)
+                .and_then(|h| read(u64::from(u32_at(&h, 72)) | u64::from(u32_at(&h, 76)) << 32));
+            if let Some(table) = table {
                 for (to, e) in begins.iter_mut().zip(table.chunks_exact(128)) {
                     if e[..16] != [0; 16] { *to = u64::from_le_bytes([e[32], e[33], e[34], e[35], e[36], e[37], e[38], e[39]]); }
                 }
@@ -121,7 +123,7 @@ mod tests {
     type Blocks = Vec<(u64, [u8; BLOCK])>;
     fn on(blocks: &Blocks) -> Holds {
         let mut reads = 0;
-        let h = holds(|at| { reads += 1; Some(blocks.iter().find(|b| b.0 == at).map_or([0; BLOCK], |b| b.1)) });
+        let h = holds(1 << 20, |at| { assert!(at < 1 << 20, "block {at} is past the end"); reads += 1; Some(blocks.iter().find(|b| b.0 == at).map_or([0; BLOCK], |b| b.1)) });
         assert!(reads <= 11, "{reads} blocks read");
         h
     }
@@ -167,7 +169,7 @@ mod tests {
         let table = with(&[(0, &[7; 16]), (32, &[0xFF; 8])]);
         assert_eq!(named(on(&vec![(0, cover), (1, head), (u64::MAX, table)])), "partitions");
         // Every byte the same, for each byte there is.
-        for b in 0..=255u8 { let _ = holds(|_| Some([b; BLOCK])); }
+        for b in 0..=255u8 { let _ = holds(1 << 20, |at| { assert!(at < 1 << 20); Some([b; BLOCK]) }); }
     }
 
     #[test]
@@ -175,10 +177,20 @@ mod tests {
         assert_eq!(on(&vec![(0, with(&[(0, b"GSFS0008")]))]), Holds::Ours);
         assert_eq!(on(&vec![]), Holds::Nothing);
         assert_eq!(on(&vec![(0, with(&[(100, b"x")]))]), Holds::Unknown);
-        assert_eq!(holds(|_| None), Holds::Unread);
+        assert_eq!(holds(9, |_| None), Holds::Unread);
+        // The first block alone is not enough to call a disk blank.
+        assert_eq!(holds(9, |at| (at == 0).then_some([0; BLOCK])), Holds::Unread);
         // ext's two bytes alone, as a free block map could have them.
         assert_eq!(on(&vec![(2, [0xEF; BLOCK]), (0, [0; BLOCK])]), Holds::Nothing);
         assert_eq!(on(&vec![(2, with(&[(24, &[0xFF]), (56, &[0x53, 0xEF])]))]), Holds::Nothing);
+    }
+
+    #[test]
+    fn a_table_that_cannot_be_read_is_still_somebodys() {
+        let cover = with(&[(450, &[0xEE]), SIGNED]);
+        let head = with(&[(0, b"EFI PART"), (72, &[2]), (84, &[128])]);
+        assert_eq!(named(holds(99, |at| (at == 0).then_some(cover))), "partitions");
+        assert_eq!(named(holds(99, |at| match at { 0 => Some(cover), 1 => Some(head), _ => None })), "partitions");
     }
 
     #[test]
