@@ -100,6 +100,14 @@ fn serve(sectors: u64, ctx: &ServiceContext, p: &[u8], reply: crate::Reply) {
         reply.send(ctx, &[status]);
         return;
     }
+    if p[0] == super::OP_DISK {
+        // There is one, and the host does not pass on what it calls itself.
+        return match super::xhciblk::sectors_now(ctx) {
+            super::xhciblk::Capacity::Sectors(n) if n > 0 && p.get(1) == Some(&0) => super::answer_disk(ctx, super::DISK_USB, 0, n, &[], reply),
+            super::xhciblk::Capacity::Sectors(_) => super::answer_disk(ctx, 0, 0, 0, &[], reply),
+            super::xhciblk::Capacity::Unreachable => err(ctx),
+        };
+    }
     if p[0] == OP_CAPACITY {
         // Ask the DEVICE. `sectors` (the startup count) is deliberately NOT used here.
         //

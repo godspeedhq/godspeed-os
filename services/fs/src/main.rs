@@ -255,6 +255,9 @@ const READ_RUN_MAX: usize = 7;
 const READ_BESIDE: usize = 64;
 const BLK_DISC: u8 = 8;
 const BLK_DISC_READ: u8 = 9;
+const BLK_DISK: u8 = 10;
+/// The most disks `block-driver` has (its own `DISKS_MAX`).
+const DISKS_MAX: u8 = 8;
 const BLK_BUSY: u8 = 4; // on a disc's read: ask again
 const BLK_OK: u8 = 0;
 const BLK_ERR: u8 = 1;        // the driver's STATUS_ERR - it answered, and said the operation failed
@@ -325,6 +328,10 @@ const OP_SETTLE: u8 = 33;
 const OP_DISC: u8 = 34;
 /// [op, 0, which:u32, block:u32] -> [FS_OK, 1, 2048 bytes], or [FS_OK, 0] to ask again
 const OP_DISC_READ: u8 = 35;
+/// One disk, whatever is on it, and nothing is written to it: what it is (`block-driver`'s `OP_DISK`), and what it holds. Disk 0 is the one in use.
+/// [op, 0, which:u8] -> [FS_OK, kind:u8 (0 none there, 1 SATA, 2 USB; and 0x80 when it was pulled out), turns:u16, sectors:u64, model: 40, holds:u8, free:u64 (sectors, all ones is not known),
+/// name length:u8, name], the name being the label of a GSFS disk, and what another system's holds.
+const OP_DISK: u8 = 36;
 /// How long a quiesce refuses writes. The power-off follows within about three seconds (`power` starts its tidy-up
 /// three out); ten is the margin, and a cancelled shutdown ends it at once (`[op, 0, 1]`).
 const QUIESCE_SECS: i64 = 10;
@@ -385,7 +392,12 @@ const FS_FOREIGN: u8 = 6;    // the disk carries someone else's partition table 
 /// This service, and the part of the drive that holds its files (`parts`, `backlog/282`). Every block it names is counted from that part's first,
 /// so nothing above the requests to `block-driver` knows there is anything else on the drive. A drive made before there were parts, or too small
 /// for them, is files from block 0.
-pub struct Disk { ctx: ServiceContext, part: core::cell::Cell<parts::Part> }
+pub struct Disk {
+    ctx: ServiceContext,
+    part: core::cell::Cell<parts::Part>,
+    /// Which disk of `block-driver`'s: 0, the one in use, but while another is being looked at (`beside`).
+    drive: core::cell::Cell<u8>,
+}
 
 /// The whole drive, whatever its size is: `blocks` is only asked of a part.
 const WHOLE: parts::Part = parts::Part { first: 0, blocks: 0 };
@@ -396,8 +408,17 @@ impl core::ops::Deref for Disk {
 }
 
 impl Disk {
-    /// The block of the drive that a block of the files is.
-    fn on_drive(&self, lba: u64) -> u64 { self.part.get().first + lba }
+    /// The block of the drive that a block of the files is, with the drive's number in its last byte, as `block-driver` takes it.
+    fn on_drive(&self, lba: u64) -> u64 { self.part.get().first + lba | u64::from(self.drive.get()) << 56 }
+
+    /// `f`, with every request for drive `n`, and its blocks counted from its own first. `f` only reads.
+    fn beside<T>(&self, n: u8, f: impl FnOnce() -> T) -> T {
+        let was = (self.drive.replace(n), self.part.replace(WHOLE));
+        let got = f();
+        self.drive.set(was.0);
+        self.part.set(was.1);
+        got
+    }
 
     /// `f`, with blocks counted from the drive's own first.
     fn whole<T>(&self, f: impl FnOnce() -> T) -> T {
@@ -504,6 +525,8 @@ const DISK_THEIRS: u8 = 1;
 const DISK_UNKNOWN: u8 = 2;
 const DISK_OURS: u8 = 3;
 const DISK_UNREAD: u8 = 4;
+/// Only in `OP_DISK`: it is the one in use.
+const DISK_MOUNTED: u8 = 5;
 const _: () = assert!(holds::TEXT <= LABEL_MAX);
 
 // File-cap operations - the FIRST payload byte of a badged `ResourceInvoke` (§7.10). The kernel
@@ -827,7 +850,7 @@ const MOUNT_RETRY_MS: u64 = 20;
 #[allow(unsafe_code)] // the exported entry symbol - see the crate attribute
 #[no_mangle]
 pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
-    let ctx = Disk { ctx, part: core::cell::Cell::new(WHOLE) };
+    let ctx = Disk { ctx, part: core::cell::Cell::new(WHOLE), drive: core::cell::Cell::new(0) };
     // Name this service in the trace ring. It cannot ask what it is called (identity is not ambient),
     // so a traced service says - see `sdk::trace` for why that costs nothing in trust.
     gs::trace::as_name(&ctx, "fs");
@@ -1501,7 +1524,7 @@ fn data_journal_test(ctx: &Disk, fs: &mut Fs) {
 /// still reports the failure and the caller decides - which is the honest split (§26.7).
 fn op_is_read_only(op: u8) -> bool {
     matches!(op & 0x7F,
-        OP_READ_FILE | OP_STAT_FILE | OP_LIST_DIR | OP_READ_AT | OP_DRIVES_INFO | OP_SCRUB)
+        OP_READ_FILE | OP_STAT_FILE | OP_LIST_DIR | OP_READ_AT | OP_DRIVES_INFO | OP_DISK | OP_SCRUB)
 }
 
 /// Serve one request, retrying ONCE through a fresh mount if the attempt hit a device I/O error.
@@ -1852,6 +1875,10 @@ fn serve_once(ctx: &Disk, vol: &mut Option<Fs>, capacity: u64, unreadable: bool,
         }
         OP_DISC | OP_DISC_READ => {
             disc_request(ctx, p, &mut send);
+            return;
+        }
+        OP_DISK => {
+            disk_request(ctx, vol.as_ref(), p.get(2).copied().unwrap_or(0), &mut send);
             return;
         }
         OP_DRIVES_INFO => {
@@ -2417,7 +2444,7 @@ impl Fs {
             // unreadable root). Block 0 is the truth about what the disk currently IS; honour it.
             if let Some(what) = holds::by_first_block(b) {
                 ctx.log_fmt(format_args!(
-                    "fs: block 0 holds {} - a foreign disk, not GodspeedOS; NOT recovering from any stale backup (run 'drives flash drive force' to format)", what));
+                    "fs: block 0 holds {} - a foreign disk, not GodspeedOS; NOT recovering from any stale backup (`drives flash <drive> force` formats it)", what));
                 return Err("disk holds a foreign partition table, not a GodspeedOS filesystem");
             }
         }
@@ -2443,7 +2470,7 @@ impl Fs {
                 Err("superblock checksum mismatch (both copies) - refusing to mount corrupt filesystem"),
             // Read OK, wrong magic: a never-formatted / blank disk. Legitimately raw - tell the
             // user to flash it. (A blank disk reads back as zeros: Some(_), not None.)
-            Some(_) => Err("bad superblock magic - disk not formatted (run drives flash drive)"),
+            Some(_) => Err("bad superblock magic - disk not formatted (`drives flash <drive>` formats it)"),
             // Read FAILED (block_read -> None): the device itself is unreadable (e.g. a controller
             // left wedged BSY by a chaos soak - the block-driver COMRESET clears it). RETRYABLE,
             // and NEVER invite a reformat (the data is intact, run-time recovery not data loss).
@@ -2683,7 +2710,7 @@ impl Fs {
                     ctx.log_fmt(format_args!(
                         "fs: ROOT directory block (lba {}) failed its CRC - the file tree is unreadable. \
                          No redundancy exists for it, so this is not repairable: reformat with \
-                         `drives flash drive force`, and let the format finish before resetting.", lba));
+                         `drives flash <drive> force`, and let the format finish before resetting.", lba));
                 } else {
                     ctx.log_fmt(format_args!(
                         "fs: directory block CRC mismatch at lba {} - refusing (that directory's entries \
@@ -5679,6 +5706,49 @@ fn disc_request(ctx: &Disk, p: &[u8], send: &mut dyn FnMut(&[u8])) {
     }
 }
 
+/// Answer `OP_DISK`.
+#[inline(never)]
+fn disk_request(ctx: &Disk, vol: Option<&Fs>, n: u8, send: &mut dyn FnMut(&[u8])) {
+    let mut out = [0u8; 62 + LABEL_MAX];
+    out[0] = FS_OK;
+    if n >= DISKS_MAX { send(&out[..62]); return; }
+    match block_rpc(ctx, &[BLK_DISK, n]) {
+        // [BLK_OK, kind, turns, sectors, model] is the same as what goes before what the disk holds.
+        Some(r) if r.body().len() == 52 && r.body()[0] == BLK_OK => out[1..52].copy_from_slice(&r.body()[1..]),
+        // A driver with no disk at all says so with an error.
+        Some(_) => {}
+        None => { send(&[FS_UNAVAIL]); return; }
+    }
+    if out[1] == 0 || out[1] & 0x80 != 0 { send(&out[..62]); return; }
+    let mut free = u64::MAX;
+    let mut name = [0u8; LABEL_MAX];
+    let mut len = 0;
+    let mut named = |b: &[u8]| { len = b.len().min(LABEL_MAX); for (to, c) in name.iter_mut().zip(&b[..len]) { *to = if (0x20..0x7F).contains(c) { *c } else { b'?' }; } };
+    out[52] = match vol.filter(|_| n == 0) {
+        Some(f) => { named(&f.label[..f.label_len as usize]); free = f.free_blocks; DISK_MOUNTED }
+        None => ctx.beside(n, || match ctx.holds() {
+            Holds::Nothing => DISK_BLANK,
+            Holds::Theirs(what) => { named(what.as_str().as_bytes()); DISK_THEIRS }
+            Holds::Unknown => DISK_UNKNOWN,
+            Holds::Unread => DISK_UNREAD,
+            Holds::Ours => {
+                // Its first block only, and nothing is mended: the copy at the end is for a mount.
+                if ctx.look().is_ok() {
+                    if let Some(sb) = block_read(ctx, 0).filter(Fs::sb_valid) {
+                        named(&sb[77..77 + (sb[76] as usize).min(LABEL_MAX)]);
+                        free = u64_at(&sb, 64);
+                    }
+                }
+                DISK_OURS
+            }
+        }),
+    };
+    out[53..61].copy_from_slice(&free.to_le_bytes());
+    out[61] = len as u8;
+    out[62..62 + len].copy_from_slice(&name[..len]);
+    send(&out[..62 + len]);
+}
+
 /// `block_rpc`'s exchange, into a buffer the CALLER owns: the reply's length, tag included at `rbuf[0]`,
 /// or `None`. `block_rpc` copies into a `BlockReply` of `BLK_REPLY_MAX` so a 4 KiB buffer is not carried
 /// back through every caller; a read RUN (`block_read_run`, up to 3,586 bytes) is the one reply larger than
@@ -5881,7 +5951,7 @@ const MAX_SANE_SECTORS: u64 = 1 << 48;
 /// (returns None -> the caller retries), never accepted. The value is sanity-bounded for the same
 /// reason: an absurd count is a mis-read, not a disk.
 fn drive_blocks(ctx: &Disk) -> Option<u64> {
-    let reply = block_rpc(ctx, &[OP_CAPACITY])?;
+    let reply = block_rpc(ctx, &[OP_CAPACITY, ctx.drive.get()])?;
     let p = reply.body();
     if p.first() != Some(&BLK_OK) || p.len() != 9 { return None; }
     let sectors = u64_at(p, 1);

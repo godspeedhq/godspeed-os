@@ -2068,7 +2068,7 @@ pub fn run(image_path: &Path, smp: u32) {
     }
     send(&mut write_half, b"drives flash help\r");
     match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(5)) {
-        Some(r) => check!(r.contains("drives flash") && r.contains("drives flash drive as data"), "subcommand help: drives flash help + example"),
+        Some(r) => check!(r.contains("drives flash") && r.contains("drives flash ssd as data"), "subcommand help: drives flash help + example"),
         None    => { println!("shell-test: FAIL - timed out after `drives flash help`"); fail += 1; }
     }
     // backlog/fixed/80 H8: seven commands answered a command and not `help` / `version`. `fmt help` read
@@ -2602,7 +2602,7 @@ pub fn run_drives(image_path: &Path, persist_path: &str, smp: u32) {
         Some(r) => {
             check!(r.contains("raw") && r.contains("not formatted"), "drives: raw disk listed");
             let row = r.lines().find(|l| l.trim_start().starts_with("1 ")).unwrap_or("").to_string();
-            let right = row.contains("Holiday 2026") && row.contains("3 MiB") && row.contains("read only");
+            let right = row.contains("Holiday 2026") && row.contains("3 MiB") && row.contains("QEMU") && r.contains("disc: read only");
             if !right { println!("drives-test: it said: {r}"); }
             check!(right, "drives: the disc beside it is drive 1, with its name, its size and read only");
         }
@@ -2764,8 +2764,8 @@ pub fn run_drives(image_path: &Path, persist_path: &str, smp: u32) {
         child.kill().ok();
         child.wait().ok();
         let before = fail;
-        check!(said.lines().any(|l| l.trim_start().starts_with("0 ") && l.contains(name) && l.contains("another system's")), format!("{name}: `drives` names it"));
-        check!(said.contains(&format!("\"status\": \"{name}\"")) || said.contains(&format!("\"status\":\"{name}\"")), format!("{name}: the record names it"));
+        check!(said.lines().any(|l| l.trim_start().starts_with("0 ") && l.contains(name)) && said.contains("another system's"), format!("{name}: `drives` names it"));
+        check!(said.contains(&format!("\"format\": \"{name}\"")) || said.contains(&format!("\"format\":\"{name}\"")), format!("{name}: the record names it"));
         check!(said.matches("REFUSED - the disk holds").count() == 2, format!("{name}: flash and reset are refused"));
         check!(std::fs::read(theirs).is_ok_and(|now| now == disk), format!("{name}: not a byte of it changed"));
         if fail > before { println!("drives-test: it said: {said}"); }
@@ -2813,6 +2813,56 @@ pub fn run_drives(image_path: &Path, persist_path: &str, smp: u32) {
     if fail > before { println!("drives-test: it said: {said}"); }
     std::fs::remove_file(big).ok();
 
+    // Several disks, each called what it says it is, and only the first of them written to (backlog/282).
+    let [first, theirs, second] = ["first", "theirs", "second"].map(|n| format!("build/tests/drives_{n}.img"));
+    for p in [&first, &second] { std::fs::write(p, vec![0u8; 64 << 20]).expect("write the disk"); }
+    let mut ext = vec![0u8; 16 << 20];
+    for (at, p) in blocks[0].1 { ext[*at..*at + p.len()].copy_from_slice(p); }
+    std::fs::write(&theirs, &ext).expect("write the disk");
+    let drive = |id: &str, path: &str| format!("id={id},format=raw,file={}", std::fs::canonicalize(path).expect("the disk").to_string_lossy().replace('\\', "/").trim_start_matches("//?/"));
+    let beside = ["-drive".into(), drive("theirs", &theirs) + ",if=none", "-device".into(), "ide-hd,drive=theirs,bus=ahci.1,rotation_rate=7200,model=TURNING".into(),
+                  "-drive".into(), drive("disc", disc) + ",if=none,media=cdrom,readonly=on", "-device".into(), "ide-cd,drive=disc,bus=ahci.2".into(),
+                  "-drive".into(), drive("second", &second) + ",if=none", "-device".into(), "ide-hd,drive=second,bus=ahci.3,rotation_rate=1,model=SECOND-SSD".into()];
+    let mut said = String::new();
+    let mut kept = Vec::new();
+    for (disk, props, more, lines) in [
+        (&second, "", &[][..], &["drives flash 0 as second yes"][..]),
+        (&first, ",rotation_rate=1,model=FIRST-SSD", &beside[..],
+         &["drives", "drives flash 2 yes", "drives flash hdd force yes", "drives set label x for ssd2", "drives use second", "dir second:", "dir 3:", "drives flash ssd as first yes",
+           "write /a.txt on-the-first", "drives", "drives | where name=ssd2 | select label model", "hardware status"]),
+    ] {
+        kept = std::fs::read(&second).expect("read the disk");
+        let (mut child, buf, mut write_half) = boot_shell_with(image_path, disk, smp, "drives", props, more);
+        let mut cursor = 0;
+        if collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(40)).is_none() { said += "(no prompt)"; }
+        for line in lines {
+            send(&mut write_half, format!("{line}\r").as_bytes());
+            said += "=== ";
+            match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(40)) { Some(r) => said += &r, None => said += "(no answer)" }
+        }
+        child.kill().ok();
+        child.wait().ok();
+    }
+    let before = fail;
+    let part: Vec<&str> = said.split("=== ").skip(2).collect();
+    let has = |n: usize, words: &[&str]| part.get(n).is_some_and(|p| words.iter().all(|w| p.contains(w)));
+    let row = |n: usize, words: &[&str]| part.get(n).is_some_and(|p| p.lines().any(|l| words.iter().all(|w| l.contains(w))));
+    check!(row(0, &["  0  ssd ", "raw", "64 MiB", "FIRST-SSD"]), "several: the first disk, by what it says it is, with its model");
+    check!(row(0, &["  1  hdd ", "ext", "16 MiB", "TURNING"]), "several: one that turns, with another system's files");
+    check!(row(0, &["  2  ssd2 ", "second", "GSFS", "64 MiB", "SECOND-SSD"]), "several: a second of a kind, with its label");
+    check!(row(0, &["  3  disc ", "Holiday 2026"]), "several: the disc comes after them");
+    check!(has(1, &["ssd2 is not drive 0"]) && has(2, &["hdd is not drive 0"]) && has(3, &["ssd2 is not drive 0"]), "several: no other than the first is changed");
+    check!(has(4, &["ssd2 is not in use"]), "several: `drives use` of another says so");
+    check!(has(5, &["ssd2: it is not the drive in use"]), "several: a path on another says so");
+    check!(!has(6, &["no drive is called"]), "several: the disc by its number");
+    check!(has(7, &["ssd, FIRST-SSD, 64 MiB, raw -> GSFS", "ERASES", "formatted as GSFS"]), "several: the question names the disk, its model and what it becomes");
+    check!(row(9, &["* 0  ssd ", "first", "GSFS"]) && row(9, &["  2  ssd2 ", "second"]), "several: the one in use is marked, and the other is not");
+    check!(has(10, &["second", "SECOND-SSD"]), "several: the records have the model");
+    check!(row(11, &["ssd ", " of "]) && row(11, &["ssd2 ", "not in use"]), "several: `hardware status` has a line for each");
+    check!(std::fs::read(&theirs).is_ok_and(|now| now == ext) && std::fs::read(&second).is_ok_and(|now| now == kept), "several: not a byte of the others changed");
+    if fail > before { println!("drives-test: it said: {said}"); }
+    for p in [&first, &theirs, &second] { std::fs::remove_file(p).ok(); }
+
     println!("\ndrives-test: {pass} passed, {fail} failed");
     if fail > 0 {
         std::process::exit(1);
@@ -2843,6 +2893,18 @@ fn boot_shell(
     smp: u32,
     who: &str,
 ) -> (std::process::Child, Arc<Mutex<Vec<u8>>>, std::net::TcpStream) {
+    boot_shell_with(image_path, persist_path, smp, who, "", &[])
+}
+
+/// [`boot_shell`], with `props` for the data disk's own device, and `more` words for QEMU.
+fn boot_shell_with(
+    image_path: &Path,
+    persist_path: &str,
+    smp: u32,
+    who: &str,
+    props: &str,
+    more: &[String],
+) -> (std::process::Child, Arc<Mutex<Vec<u8>>>, std::net::TcpStream) {
     let qemu = crate::qemu::qemu_binary();
     let image_str = image_path.to_string_lossy().replace('\\', "/");
     let persist = std::fs::canonicalize(persist_path)
@@ -2855,13 +2917,14 @@ fn boot_shell(
         "-drive", &format!("format=raw,file={image_str},if=ide"),
         "-device", "ich9-ahci,id=ahci",
         "-drive", &format!("id=data,format=raw,file={persist_str},if=none"),
-        "-device", "ide-hd,drive=data,bus=ahci.0",
+        "-device", &format!("ide-hd,drive=data,bus=ahci.0{props}"),
         "-smp", &smp.to_string(),
         "-m", "512M",
         "-serial", &format!("tcp::{shell_port},server"),
         "-serial", "null",
         "-display", "none", "-no-reboot", "-no-shutdown",
     ])
+    .args(more)
     .stdin(Stdio::null())
     .stdout(Stdio::null())
     .stderr(Stdio::null());
@@ -4197,7 +4260,7 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
     // ── drives as a record producer: the attached disk as a row (index/label/status/size) ──
     // The test disk is GSFS-formatted (we've been writing files to it).
     match run!(b"drives | to json\r", 12) {
-        Some(r) => check!(r.contains("\"status\": \"GSFS\"") && r.contains("\"size_mib\":"),
+        Some(r) => check!(r.contains("\"format\": \"GSFS\"") && r.contains("\"size_mib\":"),
                           "drives record: to json renders the GSFS drive row"),
         None    => { println!("files-test: FAIL - drives|to json timeout"); fail += 1; }
     }
@@ -9025,10 +9088,10 @@ pub fn run_godspeed(image_path: &Path, persist_path: &str, smp: u32) {
     // ---- NO FILESYSTEM YET: the disk is blank (`run_godspeed_test`), and every package command says what to do
     //      first, not the error's name (backlog/fixed/115). The image's registry is there all along; its file is not.
     let nofs = run!(b"godspeed search hello\r", 60);
-    check!(nofs.contains("no filesystem - run `drives flash drive` first") && !nofs.contains("NoFilesystem"),
+    check!(nofs.contains("no filesystem - `drives` lists the drives, and `drives flash <drive>` formats one") && !nofs.contains("NoFilesystem"),
            "with no filesystem, a godspeed command says to run `drives flash drive` first");
     let nofs_list = run!(b"godspeed list installed\r", 60);
-    check!(nofs_list.contains("no filesystem - run `drives flash drive` first"), "and so does one that reads no settings");
+    check!(nofs_list.contains("no filesystem - `drives` lists the drives, and `drives flash <drive>` formats one"), "and so does one that reads no settings");
 
     // ---- `drives flash ... yes` answers the confirmation in advance (`utilities/15_drives.md`), and the
     //      fresh volume is the one every check below runs on.

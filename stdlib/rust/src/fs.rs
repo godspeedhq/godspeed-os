@@ -116,6 +116,56 @@ pub struct Drive {
     label_len: u8,
 }
 
+/// One disk of the machine, whatever is on it ([`Fs::disk`]).
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub struct Disk {
+    /// It is plugged in by USB.
+    pub usb: bool,
+    /// How fast it turns, by its own word (ATA's word 217): 1 is not at all, as an SSD, and 0 that it does not say.
+    pub turns: u16,
+    /// Its size in 512-byte sectors. Zero when it did not answer.
+    pub sectors: u64,
+    /// It has been pulled out. It keeps its number, so that the others keep theirs.
+    pub gone: bool,
+    pub holds: DiskHolds,
+    /// Sectors free for files, where that is known.
+    pub free_sectors: Option<u64>,
+    model: [u8; 40],
+    name: [u8; 31],
+    name_len: u8,
+}
+
+impl Disk {
+    /// What it calls itself, which may have its maker in it. Empty when it does not say.
+    pub fn model(&self) -> &str {
+        core::str::from_utf8(&self.model).unwrap_or("").trim()
+    }
+
+    /// The label of a GSFS disk, or what another system's holds: `NTFS`, `FAT32`.
+    pub fn name(&self) -> &str {
+        core::str::from_utf8(&self.name[..self.name_len as usize]).unwrap_or("")
+    }
+}
+
+/// What a [`Disk`] holds.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum DiskHolds {
+    /// GSFS, and it is the one in use: every path from `/` is on it.
+    InUse,
+    /// GSFS, and it is not in use.
+    Ours,
+    /// Another system's files or partitions.
+    Theirs,
+    /// Nothing: it is not formatted.
+    Nothing,
+    /// Something that is not recognised.
+    Unknown,
+    /// It could not be read.
+    Unread,
+}
+
 /// What a CD or DVD drive says of the disc in it ([`Fs::disc`]).
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 #[non_exhaustive]
@@ -230,6 +280,7 @@ const OP_QUIESCE: u8 = 32;
 const OP_SETTLE: u8 = 33;
 const OP_DISC: u8 = 34;
 const OP_DISC_READ: u8 = 35;
+const OP_DISK: u8 = 36;
 /// How often [`Fs::settle`] asks again, and how often [`Fs::write`] writes a lost file again.
 const SETTLE_TRIES: u32 = 3;
 const OP_SCRUB: u8 = 29;
@@ -887,6 +938,46 @@ impl<'a> Fs<'a> {
             d.label_len = ll as u8;
         }
         Ok(d)
+    }
+
+    /// Disk `which`, counted from 0, and `None` after the last. Disk 0 is the one in use, or that would be. **Changes nothing** on any of them.
+    ///
+    /// # Errors
+    /// [`Error::Malformed`] on a reply too short to be one; the no-answer errors of every request.
+    pub fn disk(&mut self, which: u8) -> Result<Option<Disk>, Error> {
+        let secs = self.secs();
+        let r = self.call(OP_DISK, &[], &[which], secs)?;
+        // [kind, turns u16, sectors u64, model: 40, holds, free u64, name_len, name..]
+        let b = r.body();
+        if b.len() < 61 || b.len() < 61 + b[60] as usize || b[60] > 31 {
+            return Err(Error::Malformed);
+        }
+        if b[0] == 0 {
+            return Ok(None);
+        }
+        let u = |i: usize| u64::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3], b[i + 4], b[i + 5], b[i + 6], b[i + 7]]);
+        let mut d = Disk {
+            usb: b[0] & 0x7F == 2,
+            turns: u16::from_le_bytes([b[1], b[2]]),
+            sectors: u(3),
+            gone: b[0] & 0x80 != 0,
+            holds: match b[51] {
+                0 => DiskHolds::Nothing,
+                1 => DiskHolds::Theirs,
+                3 => DiskHolds::Ours,
+                4 => DiskHolds::Unread,
+                5 => DiskHolds::InUse,
+                _ => DiskHolds::Unknown,
+            },
+            free_sectors: Some(u(52)).filter(|&n| n != u64::MAX),
+            model: [b' '; 40],
+            name: [0; 31],
+            name_len: b[60],
+        };
+        d.model.copy_from_slice(&b[11..51]);
+        let n = b[60] as usize;
+        d.name[..n].copy_from_slice(&b[61..61 + n]);
+        Ok(Some(d))
     }
 
     /// The CD or DVD drive and the disc in it. **Changes nothing**, and is answered at once: [`DiscState::Busy`] means ask again, after a pause.

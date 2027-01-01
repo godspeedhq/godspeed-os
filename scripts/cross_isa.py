@@ -183,7 +183,7 @@ def main():
 
     # ---- LEG 1: x86-64 formats it and writes -------------------------------------------------
     print("\n=== leg 1: x86-64 (AHCI) formats and writes ===")
-    out = x86(["drives flash drive as data", "y",
+    out = x86(["drives flash 0 as data", "y",
                "write /from-x86.txt written-on-x86",
                "mkdir /shared",
                "write /shared/note.txt shared-note-from-x86",

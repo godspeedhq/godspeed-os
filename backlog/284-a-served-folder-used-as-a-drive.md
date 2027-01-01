@@ -72,7 +72,7 @@ TIME      FROM          FILE         STATE      SIZE       TOTAL
 - A full share goes on and refuses files. It does not end.
 - **The limit and what is left are shown only on the machine that shares.** The others are told that there is no room for their file, with no number in the message or in the answer. Somebody who tries many
   sizes can work it out roughly, which is accepted.
-- **`writeonly` never replaces a file.** A name that is taken is refused or given another, which is not decided; a refusal tells the sender that the name is there.
+- **`writeonly` never replaces a file.** When the name is taken both are kept, and the new one is saved as `beach-2.jpg`. The sender is not told: a refusal would say that the name is there.
 - **`readwrite` needs a password and `secure`.** The code will not do: `download` works it out from the certificate, which everybody who connects is sent. So a second secret is made when it starts and shown
   there, to be passed on by hand.
 

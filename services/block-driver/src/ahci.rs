@@ -61,6 +61,13 @@ const CMD_TBL_LEN: usize = PRDT_AT + 16;
 /// The most sectors one command moves, and so the data part's size: 64 sectors, 32 KiB.
 const MAX_PER: u64 = 64;
 const DATA_LEN: usize = MAX_PER as usize * 512;
+/// The most disks served. Each has memory of its own (36 KiB of the arena), so that a command left running on a failing one cannot write into
+/// what another's command brought. The cache model of a test build is 32 KiB of stack for each, and models one disk.
+const DISKS: usize = if cfg!(feature = "volatile-cache-test") { 1 } else { crate::DISKS_MAX };
+/// `PxSERR.DIAG.X`: what is plugged into the port has changed since this was last cleared.
+const SERR_EXCHANGED: u32 = 1 << 26;
+const COMMAND_TIMEOUT: &str = "command timeout (CI stuck)";
+const PORT_BUSY: &str = "port busy before issue";
 
 const ATA_IDENTIFY: u8 = 0xEC;
 const ATA_READ_DMA_EXT: u8 = 0x25;
@@ -158,6 +165,10 @@ impl WriteCache {
     }
 }
 
+/// What a disk says of itself in IDENTIFY DEVICE: its model, and word 217, how fast it turns (ACS-3): 1 is not at all, 0 that it does not say.
+#[derive(Clone, Copy)]
+struct Said { model: [u8; 40], turns: u16 }
+
 struct Ahci<'a> {
     hba: &'a Registers,
     cmd_list: Part,
@@ -167,6 +178,11 @@ struct Ahci<'a> {
     port: u32,
     /// Total addressable 512-byte sectors, from IDENTIFY. Served on OP_CAPACITY.
     sectors: Cell<u64>,
+    said: Cell<Said>,
+    /// A disk beside the first that let a command run out of time is left alone until the list is asked for again (`OP_DISK`), so that one which
+    /// fails costs the others one wait and not one for every block.
+    gave_up: Cell<bool>,
+    first: bool,
     /// Owned here, like `forced_fails` - never a static (Commandment VI). Absent entirely on a
     /// shipping build, so a released driver cannot defer a write.
     #[cfg(feature = "volatile-cache-test")]
@@ -184,6 +200,46 @@ struct Ahci<'a> {
 }
 
 impl<'a> Ahci<'a> {
+    /// `first` is the disk the machine's files are on, whose start a test build makes fail.
+    fn new(hba: &'a Registers, port: u32, [cmd_list, rx_fis, cmd_tbl, data]: [Part; 4], first: bool) -> Ahci<'a> {
+        let forced = if first && cfg!(feature = "io-error-test") { 2 } else { 0 };
+        Ahci { hba, cmd_list, rx_fis, cmd_tbl, data, port, first, sectors: Cell::new(0), said: Cell::new(Said { model: [b' '; 40], turns: 0 }),
+               gave_up: Cell::new(false), forced_fails: Cell::new(forced),
+               #[cfg(feature = "volatile-cache-test")] cache: WriteCache::new(),
+               #[cfg(feature = "lying-flush-test")] lied: Cell::new(false),
+               tap_seq: Cell::new(0) }
+    }
+
+    /// Bring the port up and ask the disk what it is.
+    fn introduce(&self, ctx: &ServiceContext) {
+        self.init_port(ctx);
+        match self.identify(ctx) {
+            Ok((said, sectors)) => {
+                self.sectors.set(sectors); // served on OP_CAPACITY so `fs` sizes a flash to the disk
+                self.said.set(said);
+                ctx.log_fmt(format_args!(
+                    "block-driver: AHCI port {} IDENTIFY OK - model='{}' sectors={} ({} MiB)",
+                    self.port, core::str::from_utf8(&said.model).unwrap_or("?").trim_end(), sectors, sectors / 2048
+                ));
+            }
+            Err(e) => ctx.log_fmt(format_args!("block-driver: AHCI port {} IDENTIFY FAILED: {}", self.port, e)),
+        }
+    }
+
+    /// Is a disk plugged in there?
+    fn plugged(&self) -> bool { self.pread(PX_SSTS) & 0xF == 3 }
+
+    /// Has it stayed the same one since it was asked what it is?
+    fn same(&self) -> bool { self.plugged() && self.pread(PX_SERR) & SERR_EXCHANGED == 0 }
+
+    /// The list is asked for: one that was changed, or given up on, is asked again what it is.
+    fn look_again(&self, ctx: &ServiceContext) {
+        if self.first || !self.plugged() || self.same() && !self.gave_up.get() { return; }
+        self.gave_up.set(false);
+        self.sectors.set(0);
+        self.introduce(ctx);
+    }
+
     fn preg(&self, off: usize) -> usize {
         PORT_BASE + (self.port as usize) * PORT_STRIDE + off
     }
@@ -274,7 +330,7 @@ impl<'a> Ahci<'a> {
     ) -> Result<(), &'static str> {
         // Wait until the port is idle (BSY + DRQ clear).
         if wait::until(ctx, CMD_IDLE_WAIT, || self.pread(PX_TFD) & (TFD_BSY | TFD_DRQ) == 0).is_err() {
-            return Err("port busy before issue");
+            return Err(PORT_BUSY);
         }
 
         // THE DEVICE IS TOLD HOW MANY BYTES TO MOVE (the PRDT below), and nothing on the CPU side can stop
@@ -330,7 +386,7 @@ impl<'a> Ahci<'a> {
         // Issue command slot 0 and wait for it to clear.
         self.pwrite(PX_CI, 1);
         if wait::until(ctx, CMD_DONE_WAIT, || self.pread(PX_CI) & 1 == 0).is_err() {
-            return Err("command timeout (CI stuck)");
+            return Err(COMMAND_TIMEOUT);
         }
         // Check the task-file error bit.
         if self.pread(PX_TFD) & 1 != 0 {
@@ -390,6 +446,7 @@ impl<'a> Ahci<'a> {
             ctx.log_fmt(format_args!("block-driver: {} lba {} REFUSED - the disk has {} blocks", op, lba, self.sectors.get()));
             return Err("past the end of the disk");
         }
+        if self.gave_up.get() { return Err("given up on until it is asked about again"); }
         let mut last = "unknown error";
         for attempt in 1..=MAX_IO_ATTEMPTS {
             let r = self.maybe_inject(ata_cmd)
@@ -408,6 +465,11 @@ impl<'a> Ahci<'a> {
                         "block-driver: {} lba {} failed (attempt {}/{}): {} - recovering, will retry",
                         op, lba, attempt, MAX_IO_ATTEMPTS, e));
                     self.recover_port(ctx);
+                    if !self.first && (e == COMMAND_TIMEOUT || e == PORT_BUSY) {
+                        ctx.log_fmt(format_args!("block-driver: AHCI port {}: this disk does not answer, and is left alone until `drives` asks again", self.port));
+                        self.gave_up.set(true);
+                        return Err(e);
+                    }
                 }
             }
         }
@@ -422,8 +484,8 @@ impl<'a> Ahci<'a> {
         lba.checked_add(u64::from(count)).is_some_and(|end| end <= self.sectors.get())
     }
 
-    /// IDENTIFY DEVICE → (model string bytes, total sectors).
-    fn identify(&self, ctx: &ServiceContext) -> Result<([u8; 40], u64), &'static str> {
+    /// IDENTIFY DEVICE → (what it says of itself, total sectors).
+    fn identify(&self, ctx: &ServiceContext) -> Result<(Said, u64), &'static str> {
         self.issue(ctx, ATA_IDENTIFY, 0, 0, false, 512)?;
         // Model: words 27..47, each word's two bytes ATA-swapped.
         let mut model = [b' '; 40];
@@ -443,7 +505,7 @@ impl<'a> Ahci<'a> {
             (self.data.read16(60 * 2) as u64)
                 | ((self.data.read16(61 * 2) as u64) << 16)
         };
-        Ok((model, sectors))
+        Ok((Said { model, turns: self.data.read16(217 * 2) }, sectors))
     }
 
     /// Read one 512-byte sector at `lba` into `out` (READ DMA EXT), with bounded retry.
@@ -712,7 +774,7 @@ impl<'a> Ahci<'a> {
             err(ctx);
             return;
         }
-        let lba = u64::from_le_bytes([p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8]]);
+        let lba = u64::from_le_bytes([p[1], p[2], p[3], p[4], p[5], p[6], p[7], 0]); // the last byte is which disk (`disk_of`)
         match p[0] {
             OP_READ_BLOCK => {
                 let mut out = [0u8; 1 + 512];
@@ -877,6 +939,34 @@ fn wait_port_ready(ctx: &ServiceContext, hba: &Registers, base: usize) -> bool {
     false
 }
 
+/// Which disk a request is for: the last byte of its block number, or the byte after an operation that names no block. 0 when it does not say.
+fn disk_of(body: &[u8]) -> usize {
+    let at = if matches!(body.first(), Some(&(crate::OP_CAPACITY | crate::OP_FLUSH | crate::OP_DISK))) { 1 } else { 8 };
+    body.get(at).copied().unwrap_or(0) as usize
+}
+
+/// Take up every disk that a port reports and that is not served yet. A port is looked at and not waited for: being sure that one is empty takes
+/// 0.6 s. So it costs nothing to do again whenever the list is asked for, and a disk that was slow, or was plugged in since, is found then.
+fn find_others<'a>(ctx: &ServiceContext, hba: &'a Registers, ports: u32, disks: &mut [Option<Ahci<'a>>; DISKS], room: &mut godspeed::driver::arena::Layout) {
+    for port in (0..32u32).filter(|p| ports >> p & 1 == 1) {
+        let base = PORT_BASE + port as usize * PORT_STRIDE;
+        if hba.read32(base + PX_SSTS) & 0xF != 3 || hba.read32(base + PX_SIG) != SIG_SATA { continue; }
+        if disks.iter().flatten().any(|d| d.port == port) { continue; }
+        let Some(free) = disks.iter_mut().find(|d| d.is_none()) else { return };
+        let parts = match take_parts(room) {
+            Ok(parts) => parts,
+            Err(e) => { ctx.log_fmt(format_args!("block-driver: AHCI port {}: a disk, and {}; not used", port, e)); return; }
+        };
+        free.insert(Ahci::new(hba, port, parts, false)).introduce(ctx);
+    }
+}
+
+/// The memory of one disk. The alignments are AHCI's, of the physical address.
+fn take_parts(room: &mut godspeed::driver::arena::Layout) -> Result<[Part; 4], godspeed::driver::arena::NoRoom> {
+    Ok([room.take("command list", CMD_LIST_LEN, 1024)?, room.take("received FIS", RX_FIS_LEN, 256)?,
+        room.take("command table", CMD_TBL_LEN, 128)?, room.take("data", DATA_LEN, 4096)?])
+}
+
 /// No disk (or no DMA arena): serve block IPC with a bounded, LOUD answer instead of idling silently.
 ///
 /// The old no-disk path was `loop { ctx.yield_cpu(); }` - it never called `recv`, so a client's
@@ -957,7 +1047,8 @@ pub fn run(ctx: &ServiceContext, hba: &Registers) -> ! {
         ));
         if sig == SIG_SATA && disk_port.is_none() {
             disk_port = Some(p);
-            // block-driver uses exactly ONE disk, so stop at the first SATA port. Probing further is
+            // The machine's files are on the first, so stop there and let `fs` mount; the others are found when
+            // somebody asks for them (`find_others`). Probing further is
             // pure waste - and on an empty port `wait_port_ready` spends its full slow-establish budget
             // (LINK_WAIT -> COMRESET -> LINK_WAIT) before returning false. That budget exists to catch a
             // *disk* whose PHY is slow to come up (warm reboot / chaos soak); an empty port has no
@@ -988,13 +1079,7 @@ pub fn run(ctx: &ServiceContext, hba: &Registers) -> ! {
     // The parts, in order (the alignments are AHCI's, of the physical address). One that does not fit
     // is said with its name, and the driver serves the no-disk answers rather than a half-laid arena.
     let mut parts = arena.layout();
-    let laid = (|| Ok::<_, godspeed::driver::arena::NoRoom>((
-        parts.take("command list", CMD_LIST_LEN, 1024)?,
-        parts.take("received FIS", RX_FIS_LEN, 256)?,
-        parts.take("command table", CMD_TBL_LEN, 128)?,
-        parts.take("data", DATA_LEN, 4096)?,
-    )))();
-    let (cmd_list, rx_fis, cmd_tbl, data) = match laid {
+    let laid @ [cmd_list, rx_fis, cmd_tbl, data] = match take_parts(&mut parts) {
         Ok(p) => p,
         Err(e) => {
             ctx.log_fmt(format_args!("block-driver: AHCI - {}; serving I/O errors so fs degrades loudly (not a hang)", e));
@@ -1004,14 +1089,8 @@ pub fn run(ctx: &ServiceContext, hba: &Registers) -> ! {
     ctx.log_fmt(format_args!(
         "block-driver: AHCI arena laid out - command list at {:#x}, received FIS at {:#x}, command table at {:#x}, data at {:#x} ({} of {} bytes)",
         cmd_list.offset(), rx_fis.offset(), cmd_tbl.offset(), data.offset(), parts.used(), parts.len()));
-    // `io-error-test` build: arm a few forced read/write failures so the boot self-test +
-    // mount exercise the retry/recovery path. Always 0 (no injection) in production.
-    let forced = if cfg!(feature = "io-error-test") { 2 } else { 0 };
-    let ahci = Ahci { hba, cmd_list, rx_fis, cmd_tbl, data, port, sectors: Cell::new(0), forced_fails: Cell::new(forced),
-                      #[cfg(feature = "volatile-cache-test")] cache: WriteCache::new(),
-                      #[cfg(feature = "lying-flush-test")] lied: Cell::new(false),
-                      tap_seq: Cell::new(0) };
-    ahci.init_port(ctx);
+    let first = Ahci::new(hba, port, laid, true);
+    first.introduce(ctx);
     // A CD or DVD drive on another port, with memory of its own (`optical.rs`). Not having one is the usual case and not said.
     let optical = crate::optical::find(hba, pi).and_then(|p| {
         let parts = (|| Ok::<_, godspeed::driver::arena::NoRoom>([
@@ -1029,24 +1108,11 @@ pub fn run(ctx: &ServiceContext, hba: &Registers) -> ! {
         }
     });
 
-    match ahci.identify(ctx) {
-        Ok((model, sectors)) => {
-            ahci.sectors.set(sectors); // served on OP_CAPACITY so `fs` sizes a flash to the disk
-            let model_str = core::str::from_utf8(&model).unwrap_or("?");
-            let mib = sectors / 2048; // 512-byte sectors → MiB
-            ctx.log_fmt(format_args!(
-                "block-driver: AHCI port {} IDENTIFY OK - model='{}' sectors={} ({} MiB)",
-                port, model_str.trim_end(), sectors, mib
-            ));
-        }
-        Err(e) => ctx.log_fmt(format_args!("block-driver: AHCI IDENTIFY FAILED: {}", e)),
-    }
-
     // Boot self-test: read sector 0 (proves the AHCI read/DMA path on this disk -
     // the key thing to confirm on real hardware). Non-destructive; write is proven
     // by the fs file round-trip (and by `drives flash` later on hardware).
     let mut s0 = [0u8; 512];
-    match ahci.read_block(ctx, 0, &mut s0) {
+    match first.read_block(ctx, 0, &mut s0) {
         Ok(()) => ctx.log_fmt(format_args!(
             "block-driver: AHCI read self-test OK - sector 0 [{:02x} {:02x} {:02x} {:02x} ...]",
             s0[0], s0[1], s0[2], s0[3]
@@ -1085,6 +1151,8 @@ pub fn run(ctx: &ServiceContext, hba: &Registers) -> ! {
     // in `main.rs` and fired zero times, which the gate caught by asserting the faults HAPPENED
     // before asserting anything about them.
     let mut chaos = crate::Chaos::new();
+    let mut disks = [const { None }; DISKS];
+    disks[0] = Some(first);
     loop {
         let msg = gs::ipc::recv(ctx);
         let reply = match gs::ipc::take_sent_cap(ctx) {
@@ -1102,7 +1170,18 @@ pub fn run(ctx: &ServiceContext, hba: &Registers) -> ! {
         let to = crate::Reply { cap: reply, tag, fault: chaos.fault(ctx) };
         match op {
             crate::OP_DISC | crate::OP_DISC_READ => crate::optical::serve(ctx, optical.as_ref(), body, to),
-            _ => ahci.serve(ctx, body, to),
+            crate::OP_DISK => {
+                let n = disk_of(body);
+                if n == 0 { find_others(ctx, hba, pi, &mut disks, &mut parts); }
+                let d = disks.get(n).and_then(Option::as_ref);
+                if let Some(d) = d { d.look_again(ctx); }
+                let (kind, said, sectors) = d.map_or((0, None, 0), |d| (crate::DISK_SATA | if d.plugged() { 0 } else { crate::DISK_GONE }, Some(d.said.get()), d.sectors.get()));
+                crate::answer_disk(ctx, kind, said.map_or(0, |s| s.turns), sectors, said.as_ref().map_or(&[], |s| &s.model[..]), to);
+            }
+            _ => match disks.get(disk_of(body)).and_then(Option::as_ref) {
+                Some(d) if d.first || d.same() => d.serve(ctx, body, to),
+                _ => to.send(ctx, &[crate::STATUS_ERR]),
+            },
         }
         let spent = t_serve.elapsed_ticks(ctx);
         if slow_threshold > 0 && spent >= slow_threshold {

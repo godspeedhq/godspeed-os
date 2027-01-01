@@ -29,9 +29,9 @@ log_write = true
 # puts its registers (`ABAR`) - an index, never an address.
 hw_pci_class = "010601"
 hw_pci_bar = 5
-# The command list, the received-FIS area, the PRDTs and the data buffers: 64 KiB, the size the kernel's `Ahci`
-# class implied before the class had a name in it.
-hw_dma = "64KiB"
+# 36 KiB for each of up to 8 disks (`DISKS_MAX`): the command list, the received-FIS area, the command table and a 32 KiB data
+# buffer, its own so that a command left running on one disk cannot write over another's. The rest is the disc drive's.
+hw_dma = "320KiB"
 # NOT CONFINED, and the reason is recorded beside the grant (the supervisor's `UNCONFINED`): the AHCI controller keeps
 # a stale DMA pointer from the firmware, and confinement faults it - measured on the T630 (CLAUDE.md 6.4). SYSTEM-ONLY:
 # a package that says this is refused.

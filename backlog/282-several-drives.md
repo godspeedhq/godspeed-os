@@ -1,9 +1,7 @@
 # 282. Several drives: names from the hardware, one in use, and what each holds
 
-**Status: OPEN.** 2027-01-01. Decided, and only the words are built: `docs/drives.md` 5.
-
-`block-driver` stops at the first SATA port that has a disk, and that disk is the machine's storage. Another disk is not shown by `drives` at all, and one put in an earlier
-socket takes the first one's place without a word. `drives use` is there, and with one disk found it can only say whether that one is in use.
+**Status: OPEN.** 2027-01-01. Steps 1 and 2 of [what to build](#what-to-build) are written. The first SATA port that has a disk is still the machine's storage, so one put in an earlier
+socket takes the first one's place without a word, and `drives use` can only say which one that is.
 
 ## The list
 
@@ -82,7 +80,13 @@ somebody wants it there (`backlog/150`), so a drive that only holds files loses 
 
 1. **Built 2027-01-01.** `drives flash` writes the table, with GSFS in a part of its own (`services/fs/src/parts.rs`, `docs/persistence.md` 6.19), on a drive of 1 GiB or more. In QEMU on a 120,000 MiB
    drive: formatted twice, read after a restart with its first table damaged, reset. The X201's disk, flashed the old way, was read and checked with it: 966 files, none bad. Not yet done to a real disk.
-2. `block-driver` finds every disk, with its name and model, and serves each by its number. **Each has a time limit of its own**: a failing disk can take many seconds, and the others must not wait for it.
+2. **Written 2027-01-01.** `block-driver` finds every SATA disk, up to 8, and serves each by its number, with memory of its own. `drives` and its records list them by name and model, with what each
+   holds. Nothing but drive 0 can be changed, checked or opened by a path, and that is said.
+   - The first disk is found at the start, as before. The others are looked for when somebody asks for the list, so a start is no slower, and a disk plugged in later is found too.
+   - **One that lets a command run out of time is left alone** until the list is asked for again. While that one command runs, the others do wait: the driver does one thing at a time.
+   - One pulled out is not listed, and is still counted, so the others keep their names and numbers. One put in its place is asked what it is before anything is read from it.
+   - A disc drive's number comes after the disks', so it goes up by one when a disk is added.
+   - Left: a USB stick beside a SATA disk (`backlog/276`), a second disc drive, and the SD card.
 3. The mark that says "in use", which `drives use` writes and formatting does not. `fs` uses the marked one, and none where there is not exactly one. No disk has the mark today, so each machine
    needs `drives use` once.
 4. The list and the questions as above, and paths to the others.

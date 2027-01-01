@@ -93,7 +93,7 @@ fn file<'c>(ctx: &'c ServiceContext, written: &mut bool) -> Result<SpeedText<'c>
     match fs.exists(PATH) {
         Ok(true) => return Ok(SpeedText { fs }),
         Ok(false) => {}
-        Err(gs::Error::NoFilesystem) => return Err(cell(format_args!("no filesystem - run `drives flash drive` first: the targets are kept on the disk"))),
+        Err(gs::Error::NoFilesystem) => return Err(cell(format_args!("no filesystem - `drives` lists the drives, and `drives flash <drive>` formats one: the targets are kept on the disk"))),
         Err(e) => return Err(cell(format_args!("could not read {}: {:?}", PATH, e))),
     }
     if let Err(e) = fs.create_dir_all(DIR) {

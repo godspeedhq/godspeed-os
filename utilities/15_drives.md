@@ -44,32 +44,38 @@ are **two distinct "defaults"** (§5), one per layer - never one ambiguous `defa
 
 ## 3. Naming a drive
 
-Every drive has a name and a number, shown by `drives`, and either is taken wherever a drive is named. A disk is `drive`, and 0. `docs/drives.md` has the
-whole model and its reasons.
+Every drive has a name and a number, shown by `drives`, and either is taken wherever a drive is named. The name is what the drive says it
+is: `ssd` does not turn, `hdd` does, `drive` is a SATA disk that does not say, `usb` is a stick, and `disc` a CD or DVD drive. The second of a kind is `ssd2`. `docs/drives.md` has the whole
+model and its reasons.
 
 ```
-gsh> drives set label archive for drive
-drive: data -> archive
+gsh> drives set label archive for ssd
+ssd: data -> archive
 gsh> drives set label data for 0
-drive: archive -> data
+ssd: archive -> data
 ```
 
 **A command that changes a drive takes no label**, since two drives can have the same one, and erases nothing until the drive is said:
 
 ```
 gsh> drives reset data
-drives: 'data' is a label, and a drive is named here by its name or number: drive, or 0
+drives: 'data' is a label, and a drive is named here by its name or number: ssd, or 0
 ```
 
-**A CD or DVD drive is drive 1** (2027-01-01, `backlog/fixed/272`), with the kind of disc in it by the drive's own word:
+**A CD or DVD drive comes after the disks** (2027-01-01, `backlog/fixed/272`), with the kind of disc in it by the drive's own word. MODEL is the drive's own text, `-` where it gives none:
 
 ```
 gsh> drives
-  #  NAME    LABEL        STATUS   SIZE
-* 0  drive   data         GSFS     457862 MiB (457650 MiB free)
-  * in use: `/` is this drive
-  1  disc    WebrootInc   CD-ROM   11 MiB   read only
+  #  NAME    LABEL        FORMAT   SIZE         FREE         MODEL
+* 0  ssd     data         GSFS     457862 MiB   457650 MiB   KINGSTON SA400S37480G
+  1  ssd2    -            NTFS     228936 MiB   -            Samsung SSD 860 EVO 250GB
+  2  disc    WebrootInc   CD-ROM   11 MiB       -            HL-DT-ST DVDRAM GT33N
+  * in use: `/` is ssd
+  ssd2: another system's, not read
+  disc: read only
 ```
+
+(The models are examples.) **Every SATA disk is listed** (2027-01-01, `backlog/282`), and only drive 0 can be changed, checked, or opened by a path so far. Nothing is written to another.
 
 `empty` is a drive with no disc, and `getting a disc ready` can last half a minute after a new one is put in. Godspeed writes no disc, so a `CD-RW` is read only here too.
 The label is the disc's own, and `-` where it has none. Every subcommand that changes a drive refuses it.
@@ -86,7 +92,7 @@ gsh> dir WebrootInc:
 
 - The name is the drive's and not the disc's, so it is the same whatever is in it. A label goes with the disc.
 - In a label, large and small letters are the same. Quote one with a space in it: `"HOLIDAY 2026:"`. Two drives with one label are refused, and both are named.
-- A name or a number comes before a label, so a disc labelled `drive` cannot pass for the disk.
+- A name or a number comes before a label, so a disc labelled `ssd` cannot pass for the disk.
 - A path that names no drive is on the drive in use, as always; after `cd disc:` a relative one is on the disc.
 - Nothing on a disc can be changed: `delete disc:x` says so.
 - How files are laid out on a disc is known to a package, `godspeed/disc`, and not to `fs`. Without it, such a path says which package to install.
@@ -130,10 +136,10 @@ Two things could be meant by "the current drive", and each has its own word:
 
 `flash` *formats*; `label` *names*. They are deliberately separate verbs:
 
-- `drives flash drive` → working GSFS storage immediately. No label forced.
-- `drives set label archive for drive` → give it one later; the same command relabels.
-- `drives clear label for drive` → take it away.
-- `drives flash drive as archive` → the one-shot convenience (format **and** label).
+- `drives flash ssd` → working GSFS storage immediately. No label forced.
+- `drives set label archive for ssd` → give it one later; the same command relabels.
+- `drives clear label for ssd` → take it away.
+- `drives flash ssd as archive` → the one-shot convenience (format **and** label).
 
 An unlabelled drive is not broken - it genuinely *has no identity yet*, so addressing it by
 name or number is honest, not a fallback. Forcing a name at flash time would be imposing
@@ -159,8 +165,8 @@ from the boot default - you might boot off drive 0 yet work on drive 1.)
 
 | Command | Effect | Persists? | Step |
 |---------|--------|-----------|------|
-| `drives` | list every drive: number, name, label, status, size, and free space when formatted. The status is `GSFS`, `raw`, or the name of another system's file system (`FAT32`, `exFAT`, `NTFS`, `ext`, `FAT32+NTFS` for two partitions, `partitions` for a table whose contents are not known), which is not read yet | - | **3** |
-| `drives use <drive>` | the drive the system lives on: its settings and packages, and every path from `/`. By name, number or label, since it erases nothing. One disk is found today, and it is the one in use whenever it can be (`backlog/282`), so this says whether it is | - | **3** |
+| `drives` | list every drive: number, name, label, format, size, free space and model. The format is `GSFS`, `raw`, or the name of another system's file system (`FAT32`, `exFAT`, `NTFS`, `ext`, `FAT32+NTFS` for two partitions, `partitions` for a table whose contents are not known), which is not read yet | - | **3** |
+| `drives use <drive>` | the drive the system lives on: its settings and packages, and every path from `/`. By name, number or label, since it erases nothing. Drive 0 is the one in use whenever it can be (`backlog/282`), so this says whether it is | - | **3** |
 | `drives flash <drive> [as <label>] [force] [yes]` | format the drive as a GSFS data drive (asks `[y/N]` - it ERASES); optional label; usable at once. `fs` REFUSES a disk that holds another system's files or partitions, and one it could not read; the word `force` formats it anyway. The word `yes` answers the `[y/N]` in advance (the warning still prints), as for `seal`; like `force` it is recognised anywhere, so neither can be a label | data: yes | **3** |
 | `drives set label <label> for <drive>`, `drives clear label for <drive>` | label a drive, label it anew, or take its label away; prints the old and the new. At most 31 plain characters, without `/` or `:`. Two drives may have the same one (§3) | data: yes | **3** |
 | `drives reset <drive> [force]` | un-format a drive back to raw (asks `[y/N]` - it ERASES the GSFS marker); the inverse of `flash`. NOT a secure wipe (data blocks remain) - a quick clean slate, mainly for re-testing the raw→flash path | data: yes | **3** |
@@ -181,12 +187,12 @@ Drive *contents* (`dir` / `read` / `write` / `cd` / `mkdir`) are **their own uti
 
 Bare `drives` prints the table above; **piped**, the *list* view is a record producer
 (`docs/records.md`, `utilities/31_records.md`) emitting columns
-**`index` / `name` / `label` / `status` / `size_mib` / `free_mib`** (`free_mib` is empty for a raw,
+**`index` / `name` / `label` / `format` / `size_mib` / `free_mib` / `model`** (`free_mib` is empty for a raw,
 unformatted drive). So the inventory is queryable as data - useful once multi-drive (step 4)
 lands:
 
 ```
-drives | where status=GSFS          only formatted drives
+drives | where format=GSFS          only formatted drives
 drives | where free_mib>0           drives with space left
 drives | select label free_mib      a compact free-space view
 drives | to json                    the inventory as JSON
@@ -249,7 +255,7 @@ drives 0.4.0 - manage attached disks (records when piped)
 
 usage:
   drives                        list attached drive(s)
-  drives | <verb>               piped: records index/name/label/status/size_mib/free_mib
+  drives | <verb>               piped: records index/name/label/format/size_mib/free_mib/model
   drives use <drive>                    the drive the system lives on: its settings and packages, and `/`
   drives flash <drive> [as <label>]     format a drive as GSFS (ERASES)
   drives set label <label> for <drive>  label a drive, or label it anew

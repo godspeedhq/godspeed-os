@@ -14,15 +14,17 @@ came from.
 
 ## 2. Naming one
 
-Every drive has a **name** and a **number**, and either is taken wherever a drive is named. It keeps both while it is plugged in, whatever else comes or goes.
+Every drive has a **name** and a **number**, and either is taken wherever a drive is named. It keeps both while it is plugged in, whatever else is pulled out.
 
 | Drive | Name | Built |
 |-------|------|-------|
-| A disk | `drive`, then `drive2` | the first, as 0 (`backlog/282`) |
-| A CD or DVD drive | `disc`, then `disc2` | the first, as 1 |
-| A USB stick | `usb`, then `usb2` | no (`backlog/276`) |
+| A SATA disk that says it does not turn | `ssd`, then `ssd2` | listed; files on drive 0 only (`backlog/282`) |
+| A SATA disk that says how fast it turns | `hdd`, then `hdd2` | the same |
+| A SATA disk that says neither | `drive`, then `drive2` | the same |
+| A CD or DVD drive | `disc`, then `disc2` | the first, numbered after the disks |
+| A USB stick | `usb`, then `usb2` | where it is the machine's only disk (`backlog/276`) |
 
-The first of a kind has no `1` in its name, as the second EHCI controller is `ehci2`.
+The name is what the drive says it is, and nothing is guessed. The first of a kind has no `1` in its name, as the second EHCI controller is `ehci2`.
 
 It may also have a **label**, which is written on the drive itself and goes with it from machine to machine.
 
@@ -32,14 +34,14 @@ It may also have a **label**, which is written on the drive itself and goes with
 
 ```
 dir disc:
-read 1:notes.txt
+read disc:notes.txt
 copy "HOLIDAY 2026:beach.jpg" /users/default/beach.jpg
-cd drive:
+cd ssd:
 ```
 
 - In a label, large and small letters are the same.
 - **Two drives with one label are refused, and both are named.** Nothing is guessed.
-- **A name or a number comes before a label**, so a stick labelled `drive` cannot pass for the disk.
+- **A name or a number comes before a label**, so a stick labelled `ssd` cannot pass for the disk.
 - **One colon and no slashes** (decided 2027-01-01). In a web address, what follows `//` is the name of a machine, and `disc://photos` would say that `photos` is one. The prompt spells a drive
   the same way, `gsh:disc>`. `disc:/photos` is answered with `disc:photos` and not taken.
 - **A name cannot have `:` in it**, which `fs` refuses for a new file or folder, as Windows does. One that has it from before, or from another system, is opened as `./notes:old.txt`.
@@ -48,7 +50,7 @@ cd drive:
 ## 4. Changing a drive
 
 `drives flash`, `reset`, `set` and `clear` change the drive itself. They take its name or number and **never its label**, since two drives can have the same one, and **the drive is
-always said**, since with two plugged in a default would sooner or later erase the wrong one. `flash` and `reset` show which drive it is, with its label and its size, in their question.
+always said**, since with two plugged in a default would sooner or later erase the wrong one. `flash` and `reset` show which drive it is in their question: its name, label, model, size, and what it holds now.
 
 `drives check` and `drives scrub` destroy nothing, and mean the one in use when no drive is said. `drives use` erases nothing either, and takes a label.
 
@@ -57,7 +59,7 @@ unless `force` is given. The whole drive is for files, but for 1 MiB at the fron
 
 A disc's label was written when it was burned and cannot be changed. Nothing keeps a name of this machine's own for such a drive: one drive would be called two things on two machines.
 
-## 5. Several disks (decided 2027-01-01, `backlog/282`, not built)
+## 5. Which one is in use (decided 2027-01-01, `backlog/282`, not built: it is drive 0)
 
 Which drive is in use is written on the drive itself, so that it is the same one in whichever socket it is.
 

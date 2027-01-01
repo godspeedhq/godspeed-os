@@ -176,3 +176,25 @@
 - util sub drives label
 + util sub drives clear
 + util sub drives set
+
+## 2027-01-01: the drives record's status column is now format, as the list calls it, and there is a model column (backlog/282)
+- record services/shell/src/main.rs:build_drives_table status
++ gs fs enum DiskHolds derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
++ gs fs field Disk.free_sectors:Option<u64>
++ gs fs field Disk.gone:bool
++ gs fs field Disk.holds:DiskHolds
++ gs fs field Disk.sectors:u64
++ gs fs field Disk.turns:u16
++ gs fs field Disk.usb:bool
++ gs fs method Disk::fn model(&self)->&str
++ gs fs method Disk::fn name(&self)->&str
++ gs fs method Fs::fn disk(&mut self,_:u8)->Result<Option<Disk>,Error>
++ gs fs struct Disk derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
++ gs fs variant DiskHolds::InUse
++ gs fs variant DiskHolds::Nothing
++ gs fs variant DiskHolds::Ours
++ gs fs variant DiskHolds::Theirs
++ gs fs variant DiskHolds::Unknown
++ gs fs variant DiskHolds::Unread
++ record services/shell/src/main.rs:build_drives_table format
++ record services/shell/src/main.rs:build_drives_table model

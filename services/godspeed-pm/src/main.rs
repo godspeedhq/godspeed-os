@@ -81,9 +81,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // to do until it has one. Said first, as what to do, not as the error's name.
     if let Err(gs::Error::NoFilesystem) = gs::fs::Fs::new(&ctx).exists(config::PATH) {
         r.fail("filesystem", "none", if text.starts_with("speed") {
-            "no filesystem - run `drives flash drive` first: the speed targets and the trusted roots are kept on the disk"
+            "no filesystem - `drives` lists the drives, and `drives flash <drive>` formats one: the speed targets and the trusted roots are kept on the disk"
         } else {
-            "no filesystem - run `drives flash drive` first: packages and their trust are kept on the disk"
+            "no filesystem - `drives` lists the drives, and `drives flash <drive>` formats one: packages and their trust are kept on the disk"
         });
         r.send(&ctx);
         gs::ipc::park(&ctx);
@@ -488,7 +488,7 @@ fn settings<'c>(ctx: &'c ServiceContext, r: &mut Rows) -> Result<FileText<'c>, C
     match fs.exists(config::PATH) {
         Ok(true) => return Ok(FileText { fs }),
         Ok(false) => {}
-        Err(gs::Error::NoFilesystem) => return Err(cell(format_args!("no filesystem - run `drives flash drive` first"))),
+        Err(gs::Error::NoFilesystem) => return Err(cell(format_args!("no filesystem - `drives` lists the drives, and `drives flash <drive>` formats one"))),
         Err(e) => return Err(cell(format_args!("could not read {}: {:?}", config::PATH, e))),
     }
     if let Err(e) = fs.create_dir_all(config::DIR) {

@@ -211,7 +211,6 @@ const OP_MOVE: u8 = 17;
 const OP_MKDIR_P: u8 = 18;
 const OP_DELETE_TREE: u8 = 19; // delete a file or a whole subtree (recursive)
 // drives ops:
-const OP_DRIVES_INFO: u8 = 20;
 const OP_FLASH: u8 = 21;
 const OP_LABEL: u8 = 22;
 const OP_RESET: u8 = 23;
@@ -1610,7 +1609,7 @@ const PRODUCER_COLS: &[(&str, &[&str])] = &[
     ("find",    &["name", "type", "path", "size"]),
     ("status",  &["slot", "name", "core", "state", "mem", "queue", "restarts"]),
     ("caps",    &["resource", "rights"]),
-    ("drives",  &["index", "name", "label", "status", "size_mib", "free_mib"]),
+    ("drives",  &["index", "name", "label", "format", "size_mib", "free_mib", "model"]),
     // `roster` and `uptime` offered columns they do not have (`backlog/fixed/80` H9). These are the
     // columns `examples/roster` and `build_uptime_table` build.
     ("roster",  &["name", "role", "seat"]),
@@ -6827,12 +6826,12 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
         ], true),
         "drives" => help_block(ctx, "drives", "manage attached disks (records when piped)", &[
             ("drives", "list attached drive(s)", "drives"),
-            ("drives | <verb>", "piped: records index/name/label/status/size_mib/free_mib", "drives | where free_mib>0"),
+            ("drives | <verb>", "piped: records index/name/label/format/size_mib/free_mib/model", "drives | where free_mib>0"),
             ("drives use <drive>", "the drive the system lives on: its settings and packages, and `/`", "drives use data"),
-            ("drives flash <drive> [as <label>]", "format a drive as GSFS (ERASES)", "drives flash drive as data"),
-            ("drives set label <label> for <drive>", "label a drive, or label it anew", "drives set label archive for drive"),
-            ("drives clear label for <drive>", "take a drive's label away", "drives clear label for drive"),
-            ("drives reset <drive>", "un-format a drive back to raw", "drives reset drive"),
+            ("drives flash <drive> [as <label>]", "format a drive as GSFS (ERASES)", "drives flash ssd as data"),
+            ("drives set label <label> for <drive>", "label a drive, or label it anew", "drives set label archive for ssd"),
+            ("drives clear label for <drive>", "take a drive's label away", "drives clear label for ssd"),
+            ("drives reset <drive>", "un-format a drive back to raw", "drives reset ssd"),
             ("drives check [drive]", "verify (fsck): rebuild bitmap/free, report CRC failures and duplicate names", "drives check"),
             ("drives scrub [drive]", "read-only integrity sweep: verify every block's CRC, report (changes nothing)", "drives scrub"),
         ], true),
@@ -7515,26 +7514,26 @@ fn sub_help(ctx: &ShellCtx, util: &str, sub: &str) -> bool {
             ("drives use <drive>", "by its name, number or label; to look at another drive, `cd` to it", "drives use data"),
         ], false),
         ("drives", "flash") => help_block(ctx, "drives flash", "format a drive as GSFS (ERASES it; asks y/N)", &[
-            ("drives flash <drive>", "format the drive of that name or number, no label", "drives flash drive"),
-            ("drives flash <drive> as <label>", "format and label it", "drives flash drive as data"),
-            ("drives flash ... yes", "answer the y/N in advance; the warning still prints", "drives flash drive as data yes"),
+            ("drives flash <drive>", "format the drive of that name or number, no label", "drives flash ssd"),
+            ("drives flash <drive> as <label>", "format and label it", "drives flash ssd as data"),
+            ("drives flash ... yes", "answer the y/N in advance; the warning still prints", "drives flash ssd as data yes"),
         ], false),
         ("drives", "set") => help_block(ctx, "drives set", "a label for a drive, which a path can begin with", &[
-            ("drives set label <label> for <drive>", "label it, or label it anew", "drives set label archive for drive"),
+            ("drives set label <label> for <drive>", "label it, or label it anew", "drives set label archive for ssd"),
         ], false),
         ("drives", "clear") => help_block(ctx, "drives clear", "take a drive's label away", &[
-            ("drives clear label for <drive>", "take the label away", "drives clear label for drive"),
+            ("drives clear label for <drive>", "take the label away", "drives clear label for ssd"),
         ], false),
         ("drives", "reset") => help_block(ctx, "drives reset", "un-format a drive back to raw (ERASES; asks y/N)", &[
-            ("drives reset <drive>", "un-format the drive of that name or number", "drives reset drive"),
+            ("drives reset <drive>", "un-format the drive of that name or number", "drives reset ssd"),
         ], false),
         ("drives", "check") => help_block(ctx, "drives check", "fsck: verify integrity + rebuild the bitmap/free count (does NOT erase)", &[
             ("drives check", "check the only drive", "drives check"),
-            ("drives check <drive>", "check drive <drive>", "drives check drive"),
+            ("drives check <drive>", "check drive <drive>", "drives check ssd"),
         ], false),
         ("drives", "scrub") => help_block(ctx, "drives scrub", "read-only integrity sweep: verify every block's CRC, report (changes nothing; run periodically)", &[
             ("drives scrub", "scrub the only drive", "drives scrub"),
-            ("drives scrub <drive>", "scrub drive <drive>", "drives scrub drive"),
+            ("drives scrub <drive>", "scrub drive <drive>", "drives scrub ssd"),
         ], false),
         _ => return false,
     }
@@ -8949,21 +8948,21 @@ fn in_use_rows(ctx: &ShellCtx, t: &mut Table, part: Value, failed: &mut bool) {
         _ => { silent("the kernel"); row("memory", "", format_args!("N/A")) }
     }
 
-    drain_stale_fs_replies(ctx);
-    let reply = fs_raw(ctx, &[OP_DRIVES_INFO], FS_ANSWER_SECS);
-    match reply.as_ref().map(|r| r.payload_bytes()) {
-        // Sectors of 512 bytes. A disk of none is no disk (`build_drives_table`).
-        Some(p) if p.first() == Some(&FS_OK) && p.len() >= 28 => {
-            if u64_le(&p[2..10]) == 0 { row("disk", "fs", format_args!("none")) }
-            else if p[1] == 0 {
-                let (status, note) = not_mounted(p);
-                let size = Mib(u64_le(&p[2..10]) / 2048);
-                if status == "raw" { row("disk", "fs", format_args!("{}, {}", size, note)) }
-                else { row("disk", "fs", format_args!("{}, {}, {}", size, status, note)) }
+    match disks_here(ctx) {
+        Some(disks) => {
+            if disks.there().next().is_none() { row("disk", "fs", format_args!("none")) }
+            for (i, d) in disks.there() {
+                let (name, size) = (disks.called(i), Mib(d.sectors / 2048));
+                let name = name.as_str();
+                match (d.holds, d.free_sectors) {
+                    (gs::fs::DiskHolds::InUse, Some(free)) => row(name, "fs", format_args!("{} of {}", Mib(d.sectors.saturating_sub(free) / 2048), size)),
+                    _ if d.sectors == 0 => row(name, "fs", format_args!("{}", disk_note(i, d))),
+                    _ if disk_format(d) == "raw" => row(name, "fs", format_args!("{}, {}", size, disk_note(i, d))),
+                    _ => row(name, "fs", format_args!("{}, {}, {}", size, disk_format(d), disk_note(i, d))),
+                }
             }
-            else { row("disk", "fs", format_args!("{} of {}", Mib(u64_le(&p[18..26]) / 2048), Mib(u64_le(&p[10..18]) / 2048))) }
         }
-        _ => { silent("fs"); row("disk", "", format_args!("N/A")) }
+        None => { silent("fs"); row("disk", "", format_args!("N/A")) }
     }
 
     if let Some(d) = disc_here(ctx) {
@@ -17062,7 +17061,7 @@ fn build_dir_table(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Option<Table> {
             None
         }
         Err(gs::Error::NoFilesystem) => {
-            term::println(ctx, "no filesystem - run 'drives flash drive' first");
+            term::println(ctx, "no filesystem - `drives` lists the drives, and `drives flash <drive>` formats one");
             None
         }
         Err(_) => { term::println(ctx, "dir: storage unavailable"); None }
@@ -17136,73 +17135,24 @@ fn cap_rights_str(r: u8, buf: &mut [u8]) -> usize {
     p
 }
 
-/// `drives` as a record producer: one row per attached drive - `index`, `label`, `status`
-/// (`GSFS`/`raw`), `size_mib`, and `free_mib` (`Empty` for a raw, unformatted drive). Single
-/// drive in step 3; mirrors `drives_list`. Sizes are in MiB (so the column name carries the
-/// unit - a bare number cell can't).
+/// `drives` as a record producer: one row per drive, as `drives_list` has them. Sizes are in MiB, and the column's name says so, which a bare number
+/// cannot. No drive is no row.
 #[inline(never)]
 fn build_drives_table(ctx: &ShellCtx) -> Option<Table> {
-    drain_stale_fs_replies(ctx);   // start from a clean channel (see the fn; `fs_raw` drains again, harmlessly)
-    let reply = match fs_raw(ctx, &[OP_DRIVES_INFO], FS_ANSWER_SECS) {
-        Some(r) => r,
-        None => { term::println(ctx, "drives: storage unavailable (no fs?)"); return None; }
-    };
-    let p = reply.payload_bytes();
-    if p.first() != Some(&FS_OK) || p.len() < 28 {
-        // Name what actually came back. "no disk found" was a GUESS at the cause dressed as a fact: the
-        // reply may be a status code (FS_NOFS / FS_UNAVAIL / FS_ERR) that means something quite different
-        // from an absent disk, and a short reply means the protocol went wrong, not that storage is gone.
-        // Reporting the raw shape is the difference between diagnosing this in one boot and guessing at it
-        // for several (§26.7 - say what failed, not what you suppose it means).
-        term::println_fmt(ctx, format_args!(
-            "drives: unexpected reply from fs - status {} len {} (want status {}, len >= 28)",
-            p.first().copied().unwrap_or(255), p.len(), FS_OK));
-        return None;
+    let disks = disks_here(ctx)?;
+    let mut t = Table::new(&["index", "name", "label", "format", "size_mib", "free_mib", "model"]);
+    for (i, d) in disks.there() {
+        let row = [Value::Int(i as u64), t.intern(disks.called(i).as_str().as_bytes()), t.intern(or_dash(disk_label(d)).as_bytes()), t.intern(disk_format(d).as_bytes()),
+                   if d.sectors == 0 { Value::Empty } else { Value::Int(d.sectors / 2048) }, d.free_sectors.map_or(Value::Empty, |n| Value::Int(n / 2048)),
+                   t.intern(or_dash(d.model()).as_bytes())];
+        t.add_row(&row);
     }
-    let mounted = p[1] != 0;
-    // A capacity of ZERO is not a drive of size zero - it is NO DRIVE.
-    //
-    // `fs` was already reporting "capacity 0 sectors, mounted false" correctly and the shell printed
-    // a row for it anyway - "0  -  raw  0 MiB  - not formatted -" - which reads as a blank disk that
-    // is present rather than one that is absent. The service told the truth and the display
-    // contradicted it.
-    //
-    // Checked here as well as in the device-first path, because this answer is ALWAYS available: it
-    // needs no extra peer and no second query, so it holds even when the direct block-driver query
-    // cannot be reached (which is exactly what happened on the Pi 4).
-    // A zero capacity means NO DRIVE, so the table has NO ROW: `drives | count` answers 0 rather
-    // than counting a `raw 0 MiB` drive that is not there (`backlog/fixed/80` H5). A table needs no
-    // one-line message to say "none" - an empty one is the answer.
-    let mut t = Table::new(&["index", "name", "label", "status", "size_mib", "free_mib"]);
-    if u64_le(&p[2..10]) == 0 {
-        drives_disc_row(ctx, &mut t);
-        return Some(t);
+    if let Some(d) = disc_here(ctx) {
+        let row = [Value::Int(disks.disc() as u64), t.intern(b"disc"), t.intern(d.label().as_bytes()), t.intern(d.status.as_bytes()),
+                   d.mib.map_or(Value::Empty, Value::Int), Value::Empty, t.intern(or_dash(d.drive()).as_bytes())];
+        t.add_row(&row);
     }
-    let mib = u64_le(&p[2..10]) / 2048;
-    let name = t.intern(b"drive");
-    if mounted {
-        let total = u64_le(&p[10..18]);
-        let next = u64_le(&p[18..26]);
-        let free_mib = total.saturating_sub(next) / 2048;
-        let ll = (p[27] as usize).min(LABEL_MAX);
-        let lab = &p[28..28 + ll];
-        let label = if lab.is_empty() { t.intern(b"-") } else { t.intern(lab) };
-        let status = t.intern(b"GSFS");
-        t.add_row(&[Value::Int(0), name, label, status, Value::Int(mib), Value::Int(free_mib)]);
-    } else {
-        let label = t.intern(b"-");
-        let status = t.intern(not_mounted(p).0.as_bytes());
-        t.add_row(&[Value::Int(0), name, label, status, Value::Int(mib), Value::Empty]);
-    }
-    drives_disc_row(ctx, &mut t);
     Some(t)
-}
-
-/// The CD or DVD drive's row of `drives`, where there is one.
-fn drives_disc_row(ctx: &ShellCtx, t: &mut Table) {
-    let Some(d) = disc_here(ctx) else { return };
-    let row = [Value::Int(1), t.intern(b"disc"), t.intern(d.label().as_bytes()), t.intern(d.status.as_bytes()), d.mib.map_or(Value::Empty, Value::Int), Value::Empty];
-    t.add_row(&row);
 }
 
 /// `find` as a record producer: one row per match - `name`, `type` (`file`/`dir`), and the
@@ -18578,7 +18528,7 @@ fn net_speed_config_edit(ctx: &ShellCtx, cwd: &Cwd) -> Result<(), ShellError> {
         Err(gs::Error::NotFound) => godspeed_show(ctx, "speed config")?,
         Err(gs::Error::Cancelled) => return Ok(()),
         Err(gs::Error::NoFilesystem) => {
-            term::println(ctx, "no filesystem - run 'drives flash drive' first");
+            term::println(ctx, "no filesystem - `drives` lists the drives, and `drives flash <drive>` formats one");
             return Err(ShellError::Unknown);
         }
         Err(_) => { term::println(ctx, "net speed: storage unavailable"); return Err(ShellError::Unknown); }
@@ -18608,7 +18558,7 @@ fn godspeed_config_edit(ctx: &ShellCtx, cwd: &Cwd) -> Result<(), ShellError> {
         Err(gs::Error::NotFound) => godspeed_show(ctx, "config")?,
         Err(gs::Error::Cancelled) => return Ok(()),
         Err(gs::Error::NoFilesystem) => {
-            term::println(ctx, "no filesystem - run 'drives flash drive' first");
+            term::println(ctx, "no filesystem - `drives` lists the drives, and `drives flash <drive>` formats one");
             return Err(ShellError::Unknown);
         }
         Err(_) => { term::println(ctx, "godspeed: storage unavailable"); return Err(ShellError::Unknown); }
@@ -20044,7 +19994,7 @@ fn trace_op_name(peer: &[u8], op: u8) -> Option<&'static str> {
             OP_LIST_DIR    => "list",      OP_RENAME      => "rename",
             OP_DELETE      => "delete",    OP_MOVE        => "move",
             OP_MKDIR_P     => "mkdir-p",   OP_DELETE_TREE => "delete-tree",
-            OP_DRIVES_INFO => "drives",    OP_FLASH       => "flash",
+            OP_FLASH       => "flash",
             OP_LABEL       => "label",     OP_RESET       => "reset",
             OP_WRITE_NEW   => "write-new", OP_WRITE_AT    => "write-at",
             OP_READ_AT     => "read-at",   OP_CHECK       => "check",
@@ -22870,7 +22820,7 @@ fn stream_overwrite(ctx: &ShellCtx, p: &[u8], data: &[u8]) {
             // to re-run a pipe that already ran.
             Err(gs::Error::OutcomeUnknown | gs::Error::PeerDied) =>
                 term::println(ctx, "pipe: OUTCOME UNKNOWN - no answer came back (a lost reply, or fs died holding it); the write MAY HAVE LANDED. Check with `read`"),
-            Err(gs::Error::NoFilesystem) => term::println(ctx, "no filesystem - run 'drives flash drive' first"),
+            Err(gs::Error::NoFilesystem) => term::println(ctx, "no filesystem - `drives` lists the drives, and `drives flash <drive>` formats one"),
             Err(gs::Error::Unavailable) =>
                 term::println(ctx, "storage unavailable - do NOT run 'drives flash' (data may be intact; awaiting storage recovery)"),
             Err(_) if said_stopped(ctx, "pipe", "the file may be incomplete") => {}
@@ -24417,15 +24367,15 @@ impl Cwd {
 /// in `out`. Handles absolute (`/a`), relative (`a/b`), `.` and `..`. Returns the length,
 /// or None if it would overflow `out`.
 fn resolve_path(cwd: &str, input: &str, out: &mut [u8; PATH_MAX]) -> Option<usize> {
-    // A path can begin with a drive, by its name or by its number in `drives` (`disc:a`, `1:a`, `drive:a`), and is then absolute. With no drive
-    // named, a path from `/` is on this machine's own disk, and any other goes on from where you are, which may be on a disc. A label is known to
-    // the drives alone (`resolve_or_err`), so here it is no path.
+    // A path can begin with a drive (`disc:a`, `0:a`), and is then absolute. With no drive
+    // named, a path from `/` is on this machine's own disk, and any other goes on from where you are, which may be on a disc. Any other name, and a
+    // label, is known to the drives alone (`resolve_or_err`), so here it is no path.
     let (drive, input, cwd) = match drive_of(input) {
         Some((d, rest)) => (Some(d), rest, ""),
         None if input.starts_with('/') => (None, input, ""),
         None => match drive_of(cwd) { Some((d, at)) => (Some(d), input, at), None => (None, input, cwd) },
     };
-    let root: &[u8] = match drive { None | Some("drive" | "0") => b"/", Some("disc" | "1") => gs::fs::DISC.as_bytes(), Some(_) => return None };
+    let root: &[u8] = match drive { None | Some("0") => b"/", Some("disc") => gs::fs::DISC.as_bytes(), Some(_) => return None };
     out[..root.len()].copy_from_slice(root);
     let mut len = root.len();
     // Seed with the current directory unless the input is absolute.
@@ -24448,22 +24398,103 @@ fn drive_of(path: &str) -> Option<(&str, &str)> {
     path.split_once(':').filter(|(d, _)| !d.is_empty() && !d.contains('/'))
 }
 
-/// Is `d` a drive's name or number? These come before any label, so that no label can pass for one of them.
-fn is_drive_name(d: &str) -> bool { matches!(d, "drive" | "0" | "disc" | "1") }
+/// Is `d` a word that `resolve_path` takes as it is, or a number? Then it is no label, and where you are need not keep it.
+fn is_drive_name(d: &str) -> bool { d == "disc" || !d.is_empty() && d.bytes().all(|c| c.is_ascii_digit()) }
 
-/// Which drive has the label `label`: `drive` or `disc`. `None` after saying that none has, or that two have.
+/// The most disks there can be (`block-driver`'s `DISKS_MAX`).
+const DISKS_MAX: usize = 8;
+
+/// The disks of this machine, by number.
+struct Disks { all: [Option<gs::fs::Disk>; DISKS_MAX], n: usize }
+
+impl Disks {
+    /// What a disk is called: what it says it is, and a number from the second of a kind. One that was pulled out is still counted, so the others keep
+    /// their names.
+    fn called(&self, i: usize) -> FixedStr<8> {
+        use core::fmt::Write;
+        let kind = |d: &gs::fs::Disk| match d { d if d.usb => "usb", d if d.turns == 1 => "ssd", d if d.turns > 1 => "hdd", _ => "drive" };
+        let mut name = FixedStr::new();
+        let Some(Some(d)) = self.all.get(i) else { return name };
+        let nth = self.all[..=i].iter().flatten().filter(|o| kind(o) == kind(d)).count();
+        let _ = if nth == 1 { write!(name, "{}", kind(d)) } else { write!(name, "{}{}", kind(d), nth) };
+        name
+    }
+
+    /// Those that are plugged in, with their numbers.
+    fn there(&self) -> impl Iterator<Item = (usize, &gs::fs::Disk)> { self.all.iter().enumerate().filter_map(|(i, d)| Some((i, d.as_ref().filter(|d| !d.gone)?))) }
+
+    /// The number of the CD or DVD drive, which comes after the disks. 0 is the disk's, whether it is there or not.
+    fn disc(&self) -> usize { self.n.max(1) }
+}
+
+/// `None` after saying that `fs` did not answer, or that it was stopped.
 #[inline(never)]
-fn drive_labelled(ctx: &ShellCtx, label: &str) -> Option<&'static str> {
-    let mut b = [0u8; LABEL_MAX];
-    let disk = matches!(drive0_label(ctx, &mut b), Some(Some(n)) if n > 0 && b[..n].eq_ignore_ascii_case(label.as_bytes()));
-    let disc = disc_here(ctx).is_some_and(|d| d.label() != "-" && d.label().eq_ignore_ascii_case(label));
-    match (disk, disc) {
-        (true, false) => return Some("drive"),
-        (false, true) => return Some("disc"),
-        (true, true) => term::println_fmt(ctx, format_args!("two drives are labelled '{}' - use `drive:` or `disc:`", label)),
-        (false, false) => term::println_fmt(ctx, format_args!("no drive is called or labelled '{}' - `drives` lists them", label)),
+fn disks_here(ctx: &ShellCtx) -> Option<Disks> {
+    drain_stale_fs_replies(ctx);
+    let mut disks = Disks { all: [None; DISKS_MAX], n: 0 };
+    let mut fs = ctx.fs();
+    while disks.n < DISKS_MAX {
+        let answer = fs.disk(disks.n as u8);
+        ctx.fs_tag.set(fs.tag());
+        match answer {
+            Ok(Some(d)) => { disks.all[disks.n] = Some(d); disks.n += 1; }
+            Ok(None) => break,
+            Err(gs::Error::Cancelled) => { term::println(ctx, "stopped"); return None; }
+            Err(_) => { term::println(ctx, "drives: storage unavailable (no fs?)"); return None; }
+        }
+    }
+    Some(disks)
+}
+
+fn disk_label(d: &gs::fs::Disk) -> &str { if matches!(d.holds, gs::fs::DiskHolds::InUse | gs::fs::DiskHolds::Ours) { d.name() } else { "" } }
+
+fn disk_format(d: &gs::fs::Disk) -> &str {
+    use gs::fs::DiskHolds::*;
+    match d.holds { InUse | Ours => "GSFS", Theirs => d.name(), _ => "raw" }
+}
+
+fn or_dash(s: &str) -> &str { if s.is_empty() { "-" } else { s } }
+
+/// A drive that somebody named.
+#[derive(Clone, Copy, PartialEq)]
+enum Which { Disk(usize), Disc }
+
+/// The drive whose name or number `word` is. These come before any label, so that no label can pass for one of them.
+fn drive_named(ctx: &ShellCtx, disks: &Disks, word: &str) -> Option<Which> {
+    let number = word.parse::<usize>().ok().filter(|_| is_drive_name(word));
+    if let Some((i, _)) = disks.there().find(|(i, _)| number == Some(*i) || disks.called(*i).as_str() == word) { return Some(Which::Disk(i)); }
+    ((word == "disc" || number == Some(disks.disc())) && disc_here(ctx).is_some()).then_some(Which::Disc)
+}
+
+/// The drive `word` is the name, the number or the label of. `None` after saying that there is none, or that two have that label.
+#[inline(never)]
+fn drive_meant(ctx: &ShellCtx, disks: &Disks, word: &str) -> Option<Which> {
+    use core::fmt::Write;
+    if let Some(w) = drive_named(ctx, disks, word) { return Some(w); }
+    let same = |l: &str| !l.is_empty() && l != "-" && l.eq_ignore_ascii_case(word);
+    let disc = disc_here(ctx).is_some_and(|d| same(d.label())).then_some(Which::Disc);
+    let mut found = disks.there().filter(|(_, d)| same(disk_label(d))).map(|(i, _)| Which::Disk(i)).chain(disc);
+    let called = |w| match w { Which::Disk(i) => disks.called(i), Which::Disc => { let mut n = FixedStr::new(); let _ = n.write_str("disc"); n } };
+    match (found.next(), found.next()) {
+        (Some(one), None) => return Some(one),
+        (Some(one), Some(two)) => term::println_fmt(ctx, format_args!("two drives are labelled '{}' - use `{}:` or `{}:`", word, called(one).as_str(), called(two).as_str())),
+        _ => term::println_fmt(ctx, format_args!("no drive is called or labelled '{}' - `drives` lists them", word)),
     }
     None
+}
+
+/// The word `resolve_path` has for a drive that a path begins with. `None` after saying why there is no such path.
+#[inline(never)]
+fn drive_root(ctx: &ShellCtx, word: &str) -> Option<&'static str> {
+    let disks = disks_here(ctx)?;
+    match drive_meant(ctx, &disks, word)? {
+        Which::Disc => Some("disc"),
+        Which::Disk(0) => Some("0"),
+        Which::Disk(i) => {
+            term::println_fmt(ctx, format_args!("{}: it is not the drive in use, and its files cannot be reached yet", disks.called(i).as_str()));
+            None
+        }
+    }
 }
 
 /// Append a path component, with a '/' before it unless it is the first after the root, which is the first `root` bytes.
@@ -24503,18 +24534,18 @@ fn resolve_or_err<'a>(ctx: &ShellCtx, cwd: &Cwd, input: &str, out: &'a mut [u8; 
     // A drive is written one way, and what follows it is always from its top. Another way is answered with that one and not taken, as a word from
     // another system is.
     if let Some((drive, rest)) = drive_of(input).filter(|(_, rest)| rest.starts_with('/')) {
-        if !is_drive_name(drive) { drive_labelled(ctx, drive)?; }
+        drive_meant(ctx, &disks_here(ctx)?, drive)?;
         term::println_fmt(ctx, format_args!("a path on a drive has no `/` after the `:` - try `{}:{}`", drive, rest.trim_start_matches('/')));
         return None;
     }
     // A label is looked up each time, so that one typed for a disc is never another's (`backlog/276`).
     let mut put = [0u8; PATH_MAX];
     let here = cwd.as_str();
-    let by_label = |p| drive_of(p).filter(|(d, _)| !is_drive_name(d));
+    let by_label = |p| drive_of(p).filter(|(d, _)| !matches!(*d, "0" | "disc"));
     let (input, here) = if let Some((l, rest)) = by_label(input) {
-        (on_drive(drive_labelled(ctx, l)?, rest, &mut put), here)
+        (on_drive(drive_root(ctx, l)?, rest, &mut put), here)
     } else if let Some((l, rest)) = by_label(here).filter(|_| !input.starts_with('/') && drive_of(input).is_none()) {
-        (Some(input), on_drive(drive_labelled(ctx, l)?, rest, &mut put).unwrap_or("/"))
+        (Some(input), on_drive(drive_root(ctx, l)?, rest, &mut put).unwrap_or("/"))
     } else {
         (Some(input), here)
     };
@@ -25446,7 +25477,7 @@ fn fs_write_at(ctx: &ShellCtx, path: &[u8], offset: u64, chunk: &[u8]) -> bool {
 fn no_fs(ctx: &ShellCtx, p: &[u8]) -> bool {
     match p.first() {
         Some(&FS_NOFS) => {
-            term::println(ctx, "no filesystem - run 'drives flash drive' first");
+            term::println(ctx, "no filesystem - `drives` lists the drives, and `drives flash <drive>` formats one");
             true
         }
         Some(&FS_UNAVAIL) => {
@@ -25654,7 +25685,7 @@ fn cmd_dir(ctx: &ShellCtx, cwd: &Cwd, args: &[&str], out: &mut Out) -> Result<()
             return Err(ShellError::FileNotFound);
         }
         Err(gs::Error::NoFilesystem) => {
-            term::println(ctx, "no filesystem - run 'drives flash drive' first");
+            term::println(ctx, "no filesystem - `drives` lists the drives, and `drives flash <drive>` formats one");
             return Err(ShellError::Unknown);
         }
         Err(gs::Error::Unavailable) => {
@@ -27248,7 +27279,7 @@ fn cmd_edit(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> {
         Err(gs::Error::NotFound) => 0,
         Err(gs::Error::Cancelled) => return Ok(()),
         Err(gs::Error::NoFilesystem) => {
-            term::println(ctx, "no filesystem - run 'drives flash drive' first");
+            term::println(ctx, "no filesystem - `drives` lists the drives, and `drives flash <drive>` formats one");
             return Err(ShellError::Unknown);
         }
         Err(_) => { term::println(ctx, "edit: storage unavailable"); return Err(ShellError::Unknown); }
@@ -27312,7 +27343,7 @@ fn cmd_read(ctx: &ShellCtx, cwd: &Cwd, arg: &str, out: &mut Out) -> Result<(), S
         }
         Err(gs::Error::Cancelled) => return Ok(()),
         Err(gs::Error::NoFilesystem) => {
-            term::println(ctx, "no filesystem - run 'drives flash drive' first");
+            term::println(ctx, "no filesystem - `drives` lists the drives, and `drives flash <drive>` formats one");
             return Err(ShellError::Unknown);
         }
         Err(_) => { term::println(ctx, "read: storage unavailable"); return Err(ShellError::Unknown); }
@@ -27393,7 +27424,7 @@ fn cmd_write(ctx: &ShellCtx, cwd: &Cwd, rest: &str) -> Result<(), ShellError> {
             Err(ShellError::Unknown)
         }
         Err(gs::Error::NoFilesystem) => {
-            term::println(ctx, "no filesystem - run 'drives flash drive' first");
+            term::println(ctx, "no filesystem - `drives` lists the drives, and `drives flash <drive>` formats one");
             Err(ShellError::Unknown)
         }
         // Present-but-unreadable storage: the data may be intact, so flashing would DESTROY it.
@@ -27579,7 +27610,7 @@ fn mkdir_one(ctx: &ShellCtx, cwd: &Cwd, arg: &str, parents: bool) -> Result<(), 
             Err(ShellError::Unknown)
         }
         Err(gs::Error::NoFilesystem) => {
-            term::println(ctx, "no filesystem - run 'drives flash drive' first");
+            term::println(ctx, "no filesystem - `drives` lists the drives, and `drives flash <drive>` formats one");
             Err(ShellError::Unknown)
         }
         Err(gs::Error::Unavailable) => { fs_no_answer(ctx, "mkdir"); Err(ShellError::Unknown) }
@@ -27641,7 +27672,7 @@ fn cmd_cd(ctx: &ShellCtx, cwd: &mut Cwd, arg: &str) -> Result<(), ShellError> {
         // directory is left where it was.
         Err(gs::Error::Cancelled) => Ok(()),
         Err(gs::Error::NoFilesystem) => {
-            term::println(ctx, "no filesystem - run 'drives flash drive' first");
+            term::println(ctx, "no filesystem - `drives` lists the drives, and `drives flash <drive>` formats one");
             Err(ShellError::Unknown)
         }
         Err(_) => {
@@ -27666,7 +27697,7 @@ fn cmd_copy(ctx: &ShellCtx, cwd: &Cwd, src: &str, dst: &str) -> Result<(), Shell
         Err(gs::Error::NotFound) => None,
         Err(gs::Error::Cancelled) => return Ok(()),
         Err(gs::Error::NoFilesystem) => {
-            term::println(ctx, "no filesystem - run 'drives flash drive' first");
+            term::println(ctx, "no filesystem - `drives` lists the drives, and `drives flash <drive>` formats one");
             return Err(ShellError::Unknown);
         }
         Err(_) => { fs_no_answer(ctx, "copy"); return Err(ShellError::Unknown); }
@@ -28515,8 +28546,7 @@ fn delete_typed(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> 
 
 /// `drives check` / `drives scrub` typed.
 fn drives_typed(ctx: &ShellCtx, args: &[&str], argc: usize) -> Result<(), ShellError> {
-    let sel = if argc >= 3 { args[2] } else { "drive" };
-    if !drive_is_disk(ctx, sel) { return Err(ShellError::Unknown); }
+    if argc >= 3 && drive_to_change(ctx, args[2]).is_none() { return Err(ShellError::Unknown); }
     let kind = if args[1] == "scrub" { KIND_SCRUB } else { KIND_CHECK };
     match run_typed_as_job(ctx, kind, b"", b"") {
         Some(r) => r,
@@ -29138,7 +29168,7 @@ fn cmd_rename(ctx: &ShellCtx, cwd: &Cwd, path: &str, newname: &str) -> Result<()
             Err(ShellError::Unknown)
         }
         Err(gs::Error::NoFilesystem) => {
-            term::println(ctx, "no filesystem - run 'drives flash drive' first");
+            term::println(ctx, "no filesystem - `drives` lists the drives, and `drives flash <drive>` formats one");
             Err(ShellError::Unknown)
         }
         Err(gs::Error::Unavailable) => {
@@ -29211,7 +29241,7 @@ fn delete_one(ctx: &ShellCtx, cwd: &Cwd, arg: &str, recursive: bool) -> Result<(
             Err(ShellError::Unknown)
         }
         Err(gs::Error::NoFilesystem) => {
-            term::println(ctx, "no filesystem - run 'drives flash drive' first");
+            term::println(ctx, "no filesystem - `drives` lists the drives, and `drives flash <drive>` formats one");
             Err(ShellError::Unknown)
         }
         Err(gs::Error::Unavailable) => { fs_no_answer(ctx, "delete"); Err(ShellError::Unknown) }
@@ -29273,7 +29303,7 @@ fn cmd_move(ctx: &ShellCtx, cwd: &Cwd, src: &str, dst: &str) -> Result<(), Shell
             Err(ShellError::Unknown)
         }
         Err(gs::Error::NoFilesystem) => {
-            term::println(ctx, "no filesystem - run 'drives flash drive' first");
+            term::println(ctx, "no filesystem - `drives` lists the drives, and `drives flash <drive>` formats one");
             Err(ShellError::Unknown)
         }
         Err(gs::Error::Unavailable) => {
@@ -29689,7 +29719,7 @@ fn filter_read(ctx: &ShellCtx, verb: &str, path: &[u8], buf: &mut [u8]) -> Resul
             Err(())
         }
         Err(gs::Error::NoFilesystem) => {
-            term::println(ctx, "no filesystem - run 'drives flash drive' first");
+            term::println(ctx, "no filesystem - `drives` lists the drives, and `drives flash <drive>` formats one");
             Err(())
         }
         Err(gs::Error::Unavailable) => {
@@ -30115,32 +30145,30 @@ fn cmd_drives(ctx: &ShellCtx, args: &[&str], argc: usize) -> Result<(), ShellErr
                 [d, "as", l] if !l.is_empty() => (d, l),
                 _ => { term::println(ctx, "usage: drives flash <drive> [as <label>] [force] [yes]    `drives` lists the drives"); return Err(ShellError::Unknown); }
             };
-            if drive_is_disk(ctx, sel) { drives_flash(ctx, label, force, yes) } else { Err(ShellError::Unknown) }
+            match drive_to_change(ctx, sel) { Some(d) => drives_flash(ctx, &d, label, force, yes), None => Err(ShellError::Unknown) }
         }
         "use"     => match args[2..argc] {
             [d] => drives_use(ctx, d),
             _ => { term::println(ctx, "usage: drives use <drive>    `drives` lists the drives, by number, name and label"); Err(ShellError::Unknown) }
         },
         "set"     => match args[2..argc] {
-            ["label", name, "for", d] if !name.is_empty() => if drive_is_disk(ctx, d) { drives_label(ctx, name) } else { Err(ShellError::Unknown) },
+            ["label", name, "for", d] if !name.is_empty() => match drive_to_change(ctx, d) { Some(d) => drives_label(ctx, &d, name), None => Err(ShellError::Unknown) },
             _ => { term::println(ctx, "usage: drives set label <label> for <drive>    `drives` lists the drives"); Err(ShellError::Unknown) }
         },
         "clear"   => match args[2..argc] {
-            ["label", "for", d] => if drive_is_disk(ctx, d) { drives_label(ctx, "") } else { Err(ShellError::Unknown) },
+            ["label", "for", d] => match drive_to_change(ctx, d) { Some(d) => drives_label(ctx, &d, ""), None => Err(ShellError::Unknown) },
             _ => { term::println(ctx, "usage: drives clear label for <drive>    `drives` lists the drives"); Err(ShellError::Unknown) }
         },
         "reset"   => match args[2..argc] {
-            [d] | [d, "force"] if d != "force" => if drive_is_disk(ctx, d) { drives_reset(ctx, argc == 4) } else { Err(ShellError::Unknown) },
+            [d] | [d, "force"] if d != "force" => match drive_to_change(ctx, d) { Some(d) => drives_reset(ctx, &d, argc == 4), None => Err(ShellError::Unknown) },
             _ => { term::println(ctx, "usage: drives reset <drive> [force]    `drives` lists the drives"); Err(ShellError::Unknown) }
         },
         // Neither destroys anything, so with no drive said it is the machine's own.
         "check"   => {
-            let sel = if argc >= 3 { args[2] } else { "drive" };
-            if drive_is_disk(ctx, sel) { drives_check(ctx) } else { Err(ShellError::Unknown) }
+            if argc < 3 || drive_to_change(ctx, args[2]).is_some() { drives_check(ctx) } else { Err(ShellError::Unknown) }
         }
         "scrub"   => {
-            let sel = if argc >= 3 { args[2] } else { "drive" };
-            if drive_is_disk(ctx, sel) { drives_scrub(ctx) } else { Err(ShellError::Unknown) }
+            if argc < 3 || drive_to_change(ctx, args[2]).is_some() { drives_scrub(ctx) } else { Err(ShellError::Unknown) }
         }
         // `drives help` / `drives version` and `drives <sub> help` are handled by the
         // generic per-utility intercept in `execute` (0_conventions.md).
@@ -30152,54 +30180,73 @@ fn cmd_drives(ctx: &ShellCtx, args: &[&str], argc: usize) -> Result<(), ShellErr
     }
 }
 
-/// Does `sel` name the disk, by its name or its number? Anything else is refused, and said. A command that changes a drive takes no
+/// A disk that a command is about, and its name.
+struct Chosen { called: FixedStr<8>, disk: gs::fs::Disk }
+
+/// The disk `sel` names, by its name or its number. Anything else is refused, and said. A command that changes a drive takes no
 /// label: two drives can have the same one (`backlog/276`).
-fn drive_is_disk(ctx: &ShellCtx, sel: &str) -> bool {
-    match sel {
-        "drive" | "0" => return true,
-        "disc" | "1" if disc_here(ctx).is_some() => term::println(ctx, "drives: disc is the CD or DVD drive, which is only read; nothing was done"),
-        _ => {
-            let mut b = [0u8; LABEL_MAX];
-            if matches!(drive0_label(ctx, &mut b), Some(Some(n)) if n > 0 && &b[..n] == sel.as_bytes()) {
-                term::println_fmt(ctx, format_args!("drives: '{}' is a label, and a drive is named here by its name or number: drive, or 0", sel));
-            } else {
-                term::println_fmt(ctx, format_args!("drives: no drive '{}' - `drives` lists them by name and number", sel));
-            }
-        }
+#[inline(never)]
+fn drive_to_change(ctx: &ShellCtx, sel: &str) -> Option<Chosen> {
+    let disks = disks_here(ctx)?;
+    match drive_named(ctx, &disks, sel) {
+        Some(Which::Disk(0)) => return disks.all[0].map(|disk| Chosen { called: disks.called(0), disk }),
+        Some(Which::Disk(i)) => term::println_fmt(ctx, format_args!("drives: {} is not drive 0, and only drive 0 can be changed or checked yet; nothing was done", disks.called(i).as_str())),
+        Some(Which::Disc) => term::println(ctx, "drives: disc is the CD or DVD drive, which is only read; nothing was done"),
+        None => match disks.there().find(|(_, d)| disk_label(d).eq_ignore_ascii_case(sel) && !sel.is_empty()) {
+            Some((i, _)) => term::println_fmt(ctx, format_args!("drives: '{}' is a label, and a drive is named here by its name or number: {}, or {}", sel, disks.called(i).as_str(), i)),
+            None => term::println_fmt(ctx, format_args!("drives: no drive '{}' - `drives` lists them by name and number", sel)),
+        },
     }
-    false
+    None
 }
 
-/// Drive 0's label as `fs` reports it (`OP_DRIVES_INFO`): `Some(Some(len))` with the label in `out`
-/// when the drive is formatted, `Some(None)` when it is not (or absent), `None` when `fs` gave no
-/// usable answer.
-fn drive0_label(ctx: &ShellCtx, out: &mut [u8; LABEL_MAX]) -> Option<Option<usize>> {
-    drain_stale_fs_replies(ctx);
-    let reply = fs_raw(ctx, &[OP_DRIVES_INFO], FS_ANSWER_SECS)?;
-    let p = reply.payload_bytes();
-    if p.first() != Some(&FS_OK) || p.len() < 28 {
-        return None;
-    }
-    if p[1] == 0 || u64_le(&p[2..10]) == 0 {
-        return Some(None);
-    }
-    let ll = (p[27] as usize).min(LABEL_MAX).min(p.len() - 28);
-    out[..ll].copy_from_slice(&p[28..28 + ll]);
-    Some(Some(ll))
-}
-
-
-/// `drives` - list the attached drive (single-drive in step 3; index 0).
+/// `drives`: every drive, and under the list what needs more than a word.
+#[inline(never)]
 fn drives_list(ctx: &ShellCtx) -> Result<(), ShellError> {
-    let r = drives_list_disk(ctx);
-    if let Some(d) = disc_here(ctx) {
-        match d.mib {
-            Some(0) => term::println_fmt(ctx, format_args!("  1  disc    {:<11}  {:<7}  under 1 MiB   read only", d.label(), d.status)),
-            Some(mib) => term::println_fmt(ctx, format_args!("  1  disc    {:<11}  {:<7}  {} MiB   read only", d.label(), d.status, mib)),
-            None => term::println_fmt(ctx, format_args!("  1  disc    {:<11}  {}", "-", d.status)),
+    use core::fmt::Write;
+    let disks = disks_here(ctx).ok_or(ShellError::Unknown)?;
+    let disc = disc_here(ctx);
+    let clip = match ctx.console_dims() { (_, 0) => usize::MAX, (_, c) => (c as usize).saturating_sub(1) };
+    let row = |mark: &str, number: usize, name: &str, label: &str, format: &str, size: Option<u64>, free: Option<u64>, model: &str| {
+        let mib = |n: Option<u64>, least: &str| { let mut s = FixedStr::<16>::new(); let _ = match n { Some(0) => s.write_str(least), Some(n) => write!(s, "{} MiB", n), None => s.write_str("-") }; s };
+        let mut line = FixedStr::<160>::new();
+        let _ = write!(line, "{} {}  {:<6}  {:<11}  {:<7}  {:<11}  {:<11}  {}", mark, number, name, or_dash(label), format, mib(size, "under 1 MiB").as_str(), mib(free, "0 MiB").as_str(), or_dash(model));
+        term::println(ctx, fit::cut(line.as_str(), clip));
+    };
+    term::println(ctx, fit::cut("  #  NAME    LABEL        FORMAT   SIZE         FREE         MODEL", clip));
+    for (i, d) in disks.there() {
+        let mark = if d.holds == gs::fs::DiskHolds::InUse { "*" } else { " " };
+        row(mark, i, disks.called(i).as_str(), disk_label(d), disk_format(d), (d.sectors > 0).then_some(d.sectors / 2048), d.free_sectors.map(|n| n / 2048), d.model());
+    }
+    // A few of the words for a disc are too long for a column.
+    let short = |d: &DiscHere| d.status.len() <= 7;
+    if let Some(d) = &disc { row(" ", disks.disc(), "disc", d.label(), if short(d) { d.status } else { "-" }, d.mib, None, d.drive()); }
+    if disks.there().next().is_none() && disc.is_none() { term::println(ctx, "  (no drive(s) attached)"); }
+    for (i, d) in disks.there() {
+        let name = disks.called(i);
+        let name = name.as_str();
+        match disk_note(i, d) {
+            "" => term::println_fmt(ctx, format_args!("  * in use: `/` is {}", name)),
+            note => term::println_fmt(ctx, format_args!("  {}: {}", name, note)),
         }
     }
-    r
+    if let Some(d) = &disc { term::println_fmt(ctx, format_args!("  disc: {}", if short(d) { "read only" } else { d.status })); }
+    Ok(())
+}
+
+/// What to say of disk `i`, when it is not in use.
+fn disk_note(i: usize, d: &gs::fs::Disk) -> &'static str {
+    use gs::fs::DiskHolds::*;
+    match d.holds {
+        InUse => "",
+        _ if d.sectors == 0 => "it does not answer",
+        Ours if i == 0 => "cannot be mounted, `events log` says why",
+        Ours => "not in use",
+        Theirs => "another system's, not read",
+        Nothing => "not formatted",
+        Unread => "could not be read",
+        _ => "what it holds is not recognised",
+    }
 }
 
 /// The CD or DVD drive beside the disk, as `drives` and `hardware status` show it.
@@ -30208,8 +30255,11 @@ struct DiscHere {
     status: &'static str,
     mib: Option<u64>,
     label: [u8; 32],
+    drive: [u8; 24],
 }
 impl DiscHere {
+    /// The drive's own maker and model.
+    fn drive(&self) -> &str { core::str::from_utf8(&self.drive).map_or("", str::trim) }
     fn label(&self) -> &str {
         match core::str::from_utf8(&self.label).map(str::trim) { Ok(l) if !l.is_empty() => l, _ => "-" }
     }
@@ -30226,7 +30276,8 @@ fn disc_here(ctx: &ShellCtx) -> Option<DiscHere> {
         gs::task::sleep_ms(ctx, 100);
         d = fs.disc().ok()?;
     }
-    let mut here = DiscHere { status: "", mib: None, label: [b' '; 32] };
+    let mut here = DiscHere { status: "", mib: None, label: [b' '; 32], drive: [b' '; 24] };
+    for (to, c) in here.drive.iter_mut().zip(d.drive().bytes()) { *to = if (0x20..0x7F).contains(&c) { c } else { b'?' }; }
     here.status = match d.state {
         DiscState::NoDrive => return None,
         DiscState::Empty => "empty",
@@ -30270,83 +30321,24 @@ fn drives_unread(ctx: &ShellCtx) {
     term::println(ctx, "  Try again, or add the word `force` to erase it all the same.");
 }
 
-/// What `fs` says of a disk it has not mounted (`OP_DRIVES_INFO`): the word for its status, and what to say of it.
-fn not_mounted(p: &[u8]) -> (&str, &'static str) {
-    let name = p.get(28..28 + p[27] as usize).and_then(|n| core::str::from_utf8(n).ok()).unwrap_or("?");
-    match p[26] {
-        0 => ("raw", "not formatted"),
-        1 => (name, "another system's, not read"),
-        3 => ("GSFS", "cannot be mounted, `events log` says why"),
-        4 => ("raw", "could not be read"),
-        _ => ("raw", "what it holds is not recognised"),
-    }
-}
-
-fn drives_list_disk(ctx: &ShellCtx) -> Result<(), ShellError> {
-    drain_stale_fs_replies(ctx);   // start from a clean channel (see the fn; `fs_raw` drains again, harmlessly)
-    let reply = match fs_raw(ctx, &[OP_DRIVES_INFO], FS_ANSWER_SECS) {
-        Some(r) => r,
-        None if said_stopped(ctx, "drives", "") => return Ok(()),
-        None => { term::println(ctx, "drives: storage unavailable (no fs?)"); return Err(ShellError::Unknown); }
-    };
-    let p = reply.payload_bytes();
-    if p.first() != Some(&FS_OK) || p.len() < 28 {
-        // See build_drives_table: report the reply's actual shape rather than asserting a cause.
-        term::println_fmt(ctx, format_args!(
-            "drives: unexpected reply from fs - status {} len {} (want status {}, len >= 28)",
-            p.first().copied().unwrap_or(255), p.len(), FS_OK));
-        return Err(ShellError::Unknown);
-    }
-    let mounted = p[1] != 0;
-    // A capacity of ZERO is not a drive of size zero - it is NO DRIVE.
-    //
-    // `fs` was already reporting "capacity 0 sectors, mounted false" correctly and the shell printed
-    // a row for it anyway - "0  -  raw  0 MiB  - not formatted -" - which reads as a blank disk that
-    // is present rather than one that is absent. The service told the truth and the display
-    // contradicted it.
-    //
-    // Checked here as well as in the device-first path, because this answer is ALWAYS available: it
-    // needs no extra peer and no second query, so it holds even when the direct block-driver query
-    // cannot be reached (which is exactly what happened on the Pi 4).
-    if u64_le(&p[2..10]) == 0 {
-        term::println(ctx, "  #  NAME    LABEL        STATUS   SIZE");
-        term::println(ctx, "  (no drive(s) attached)");
-        return Ok(());
-    }
-    let mib = u64_le(&p[2..10]) / 2048;
-    term::println(ctx, "  #  NAME    LABEL        STATUS   SIZE");
-    if mounted {
-        let total = u64_le(&p[10..18]);
-        let next = u64_le(&p[18..26]);
-        let free_mib = total.saturating_sub(next) / 2048;
-        let ll = (p[27] as usize).min(LABEL_MAX);
-        let label = core::str::from_utf8(&p[28..28 + ll]).unwrap_or("?");
-        let label = if label.is_empty() { "-" } else { label };
-        term::println_fmt(ctx, format_args!(
-            "* 0  drive   {:<11}  GSFS     {} MiB ({} MiB free)", label, mib, free_mib));
-        term::println(ctx, "  * in use: `/` is this drive");
-    } else {
-        let (status, note) = not_mounted(p);
-        term::println_fmt(ctx, format_args!("  0  drive   {:<11}  {:<7}  {} MiB  - {} -", "-", status, mib, note));
-    }
-    Ok(())
-}
-
-/// `drives use <drive>`: the drive the system lives on. It erases nothing, so a label will do. One disk is found today, and it is the one in use
-/// whenever it can be (`backlog/282`), so this says whether it is, and what is missing when it is not.
+/// `drives use <drive>`: the drive the system lives on. It erases nothing, so a label will do. The first disk is the one in use whenever it can be
+/// (`backlog/282`), so this says whether it is, and what is missing when it is not.
 #[inline(never)]
 fn drives_use(ctx: &ShellCtx, sel: &str) -> Result<(), ShellError> {
-    let drive = if is_drive_name(sel) { sel } else { match drive_labelled(ctx, sel) { Some(d) => d, None => return Err(ShellError::Unknown) } };
-    if matches!(drive, "disc" | "1") {
+    let disks = disks_here(ctx).ok_or(ShellError::Unknown)?;
+    let which = drive_meant(ctx, &disks, sel).ok_or(ShellError::Unknown)?;
+    let Which::Disk(i) = which else {
         term::println(ctx, "drives: a disc is only read, and the system writes to the drive it uses - to look at it, `cd disc:`");
         return Err(ShellError::Unknown);
-    }
-    let mut b = [0u8; LABEL_MAX];
-    match drive0_label(ctx, &mut b) {
-        Some(Some(0)) => term::println(ctx, "drive is in use"),
-        Some(Some(n)) => term::println_fmt(ctx, format_args!("drive, labelled '{}', is in use", core::str::from_utf8(&b[..n]).unwrap_or("?"))),
-        Some(None) => { term::println(ctx, "drives: this drive is not formatted as GSFS, or is not there - `drives` says which"); return Err(ShellError::Unknown); }
-        None => { term::println(ctx, "drives: storage unavailable (no fs?)"); return Err(ShellError::Unknown); }
+    };
+    let Some(d) = &disks.all[i] else { return Err(ShellError::Unknown) };
+    let name = disks.called(i);
+    let name = name.as_str();
+    match d.holds {
+        gs::fs::DiskHolds::InUse if d.name().is_empty() => term::println_fmt(ctx, format_args!("{} is in use", name)),
+        gs::fs::DiskHolds::InUse => term::println_fmt(ctx, format_args!("{}, labelled '{}', is in use", name, d.name())),
+        gs::fs::DiskHolds::Ours => { term::println_fmt(ctx, format_args!("drives: {} is not in use, and which one is cannot be chosen yet", name)); return Err(ShellError::Unknown); }
+        _ => { term::println_fmt(ctx, format_args!("drives: {}: {} - only a GSFS drive can be used", name, disk_note(i, d))); return Err(ShellError::Unknown); }
     }
     Ok(())
 }
@@ -30358,19 +30350,16 @@ fn label_ok(ctx: &ShellCtx, label: &str) -> bool {
     ok
 }
 
-/// One line saying which drive a question is about: its name, its label and its size.
+/// One line saying which drive a question is about: its name, what it calls itself, its size and what it holds, and what it `becomes`.
 #[inline(never)]
-fn drives_what(ctx: &ShellCtx) {
-    drain_stale_fs_replies(ctx);
-    let Some(reply) = fs_raw(ctx, &[OP_DRIVES_INFO], FS_ANSWER_SECS) else { return };
-    let p = reply.payload_bytes();
-    if p.first() != Some(&FS_OK) || p.len() < 28 { return; }
-    let mib = u64_le(&p[2..10]) / 2048;
-    if p[1] == 0 { return term::println_fmt(ctx, format_args!("drive, {} MiB, {}", mib, not_mounted(p).1)); }
-    match p.get(28..28 + p[27] as usize).and_then(|l| core::str::from_utf8(l).ok()).filter(|l| !l.is_empty()) {
-        Some(l) => term::println_fmt(ctx, format_args!("drive, labelled '{}', {} MiB", l, mib)),
-        None => term::println_fmt(ctx, format_args!("drive, with no label, {} MiB", mib)),
-    }
+fn drives_what(ctx: &ShellCtx, c: &Chosen, becomes: &str) {
+    use core::fmt::Write;
+    let mut line = FixedStr::<160>::new();
+    let _ = write!(line, "{}", c.called.as_str());
+    if !disk_label(&c.disk).is_empty() { let _ = write!(line, ", labelled '{}'", disk_label(&c.disk)); }
+    if !c.disk.model().is_empty() { let _ = write!(line, ", {}", c.disk.model()); }
+    let _ = write!(line, ", {} MiB, {} -> {}", c.disk.sectors / 2048, disk_format(&c.disk), becomes);
+    term::println(ctx, line.as_str());
 }
 
 /// `drives flash <drive> [as <label>] [force]` - format the drive as GSFS after a `[y/N]` confirm. Destructive.
@@ -30381,16 +30370,12 @@ fn drives_what(ctx: &ShellCtx) {
 /// be the GSFS target), and a confirmation prompt cannot convey that - `drives` shows it as an
 /// unformatted raw disk either way. So the danger is named explicitly and the override is a word the
 /// operator has to type.
-fn drives_flash(ctx: &ShellCtx, label: &str, force: bool, yes: bool) -> Result<(), ShellError> {
+fn drives_flash(ctx: &ShellCtx, chosen: &Chosen, label: &str, force: bool, yes: bool) -> Result<(), ShellError> {
     if !label_ok(ctx, label) { return Err(ShellError::Unknown); }
-    drives_what(ctx);
-    if yes {
-        term::println(ctx, "This ERASES the drive. Continue? [y/N] yes (given on the command line)");
-    } else {
-        if !confirm(ctx, false, format_args!("This ERASES the drive. Continue? [y/N] ")) {
-            term::println(ctx, "drives: aborted");
-            return Err(ShellError::Unknown); // the requested format did not happen
-        }
+    drives_what(ctx, chosen, "GSFS");
+    if !confirm(ctx, yes, format_args!("This ERASES everything on it. Continue? [y/N] ")) {
+        term::println(ctx, "drives: aborted");
+        return Err(ShellError::Unknown); // the requested format did not happen
     }
     let lb = label.as_bytes();
     let ll = lb.len().min(LABEL_MAX);
@@ -30413,7 +30398,7 @@ fn drives_flash(ctx: &ShellCtx, label: &str, force: bool, yes: bool) -> Result<(
             term::println(ctx, "drives: REFUSED - the disk holds another system's files or partitions, so this");
             term::println(ctx, "  disk is not blank. Formatting replaces whatever is on it, and if a machine");
             term::println(ctx, "  boots from this disk it will stop booting until it is re-imaged.");
-            term::println(ctx, "  To format it anyway: drives flash drive force");
+            term::println_fmt(ctx, format_args!("  To format it anyway: drives flash {} force", chosen.called.as_str()));
             Err(ShellError::Unknown)
         }
         Some(r) if r.payload_bytes().first() == Some(&FS_UNAVAIL) => { drives_unread(ctx); Err(ShellError::Unknown) }
@@ -30427,9 +30412,9 @@ fn drives_flash(ctx: &ShellCtx, label: &str, force: bool, yes: bool) -> Result<(
 
 /// `drives reset` - un-format the drive back to raw (zero the superblock). Destructive;
 /// a quick clean slate for re-testing the raw→flash path. NOT a secure wipe.
-fn drives_reset(ctx: &ShellCtx, force: bool) -> Result<(), ShellError> {
-    drives_what(ctx);
-    if !confirm(ctx, false, format_args!("This un-formats the drive back to raw (ERASES). Continue? [y/N] ")) {
+fn drives_reset(ctx: &ShellCtx, chosen: &Chosen, force: bool) -> Result<(), ShellError> {
+    drives_what(ctx, chosen, "raw");
+    if !confirm(ctx, false, format_args!("This ERASES everything on it. Continue? [y/N] ")) {
         term::println(ctx, "drives: aborted");
         return Err(ShellError::Unknown);
     }
@@ -30438,13 +30423,13 @@ fn drives_reset(ctx: &ShellCtx, force: bool) -> Result<(), ShellError> {
     drain_stale_fs_replies(ctx);   // start from a clean channel (see the fn; `fs_raw` drains again, harmlessly)
     match fs_raw(ctx, &[op], FS_FORMAT_SECS) {
         Some(r) if r.payload_bytes().first() == Some(&FS_OK) => {
-            term::println(ctx, "drives: reset to raw - 'drives flash drive' to use again");
+            term::println_fmt(ctx, format_args!("drives: reset to raw - 'drives flash {}' to use again", chosen.called.as_str()));
             Ok(())
         }
         Some(r) if r.payload_bytes().first() == Some(&FS_FOREIGN) => {
             term::println(ctx, "drives: REFUSED - the disk holds another system's files or partitions.");
             term::println(ctx, "  Zeroing it would destroy that disk's boot record. If you are certain:");
-            term::println(ctx, "  drives reset drive force");
+            term::println_fmt(ctx, format_args!("  drives reset {} force", chosen.called.as_str()));
             Err(ShellError::Unknown)
         }
         Some(r) if r.payload_bytes().first() == Some(&FS_UNAVAIL) => { drives_unread(ctx); Err(ShellError::Unknown) }
@@ -30570,11 +30555,9 @@ fn drives_scrub(ctx: &ShellCtx) -> Result<(), ShellError> {
 }
 
 /// `drives set label` and `drives clear label` - label the drive (rewrites the superblock).
-fn drives_label(ctx: &ShellCtx, name: &str) -> Result<(), ShellError> {
+fn drives_label(ctx: &ShellCtx, chosen: &Chosen, name: &str) -> Result<(), ShellError> {
     let nb = name.as_bytes();
     if !label_ok(ctx, name) { return Err(ShellError::Unknown); }
-    let mut old = [0u8; LABEL_MAX];
-    let was = drive0_label(ctx, &mut old).flatten().unwrap_or(0);
     let ll = nb.len();
     let mut req = [0u8; 2 + LABEL_MAX];
     req[0] = OP_LABEL;
@@ -30584,10 +30567,10 @@ fn drives_label(ctx: &ShellCtx, name: &str) -> Result<(), ShellError> {
     match fs_raw(ctx, &req[..2 + ll], FS_ANSWER_SECS) {
         Some(r) if r.payload_bytes().first() == Some(&FS_OK) => {
             let or = |l| if l == "" { "(no label)" } else { l };
-            term::println_fmt(ctx, format_args!("drive: {} -> {}", or(core::str::from_utf8(&old[..was]).unwrap_or("?")), or(name)));
+            term::println_fmt(ctx, format_args!("{}: {} -> {}", chosen.called.as_str(), or(disk_label(&chosen.disk)), or(name)));
             Ok(())
         }
-        Some(_) => { term::println(ctx, "drives: label FAILED (no filesystem? run 'drives flash drive' first)"); Err(ShellError::Unknown) }
+        Some(_) => { term::println(ctx, "drives: label FAILED - only a GSFS drive that is in use has one to change"); Err(ShellError::Unknown) }
         None    => { term::println(ctx, "drives: storage unavailable (no fs?)"); Err(ShellError::Unknown) }
     }
 }
@@ -30651,12 +30634,6 @@ fn read_confirm(ctx: &ShellCtx) -> bool {
     }
     ctx.restart_clock();
     len > 0 && (buf[0] == b'y' || buf[0] == b'Y')
-}
-
-fn u64_le(b: &[u8]) -> u64 {
-    let mut a = [0u8; 8];
-    a.copy_from_slice(&b[..8]);
-    u64::from_le_bytes(a)
 }
 
 // ---------------------------------------------------------------------------

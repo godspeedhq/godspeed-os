@@ -500,6 +500,7 @@ gs fs const READ_MAX: usize
 gs fs const REASON_MAX: usize
 gs fs const SWEEP_SECS: i64
 gs fs enum DiscState derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
+gs fs enum DiskHolds derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
 gs fs field Check.bad:u32
 gs fs field Check.dirs:u32
 gs fs field Check.duplicates:u32
@@ -514,6 +515,12 @@ gs fs field DirEntry.sealed:bool
 gs fs field DirEntry.size:u64
 gs fs field Disc.state:DiscState
 gs fs field Disc.which:u32
+gs fs field Disk.free_sectors:Option<u64>
+gs fs field Disk.gone:bool
+gs fs field Disk.holds:DiskHolds
+gs fs field Disk.sectors:u64
+gs fs field Disk.turns:u16
+gs fs field Disk.usb:bool
 gs fs field Drive.capacity_sectors:u64
 gs fs field Drive.mounted:bool
 gs fs field Drive.total_blocks:u64
@@ -531,6 +538,8 @@ gs fs method Check::fn duplicate(&self)->&[u8]
 gs fs method DirEntry::fn name_str(&self)->Option<&'n str>
 gs fs method Disc::fn drive(&self)->&str
 gs fs method Disc::fn kind(&self)->&'static str
+gs fs method Disk::fn model(&self)->&str
+gs fs method Disk::fn name(&self)->&str
 gs fs method Drive::fn label(&self)->&[u8]
 gs fs method Fs::fn check(&mut self)->Result<Check,Error>
 gs fs method Fs::fn create_dir(&mut self,_:impl AsRef<[u8]>)->Result<(),Error>
@@ -539,6 +548,7 @@ gs fs method Fs::fn create_sized(&mut self,_:impl AsRef<[u8]>,_:u64)->Result<(),
 gs fs method Fs::fn delete(&mut self,_:impl AsRef<[u8]>)->Result<(),Error>
 gs fs method Fs::fn delete_all(&mut self,_:impl AsRef<[u8]>)->Result<(),Error>
 gs fs method Fs::fn disc(&mut self)->Result<Disc,Error>
+gs fs method Fs::fn disk(&mut self,_:u8)->Result<Option<Disk>,Error>
 gs fs method Fs::fn drive(&mut self)->Result<Drive,Error>
 gs fs method Fs::fn exists(&mut self,_:impl AsRef<[u8]>)->Result<bool,Error>
 gs fs method Fs::fn from_tag(_:&'a ServiceContext,_:u8)->Fs<'a>
@@ -569,6 +579,7 @@ gs fs method Fs::fn write_at(&mut self,_:impl AsRef<[u8]>,_:u64,_:&[u8])->Result
 gs fs struct Check derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
 gs fs struct DirEntry<'n> derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
 gs fs struct Disc derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
+gs fs struct Disk derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
 gs fs struct Drive derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
 gs fs struct Fs<'a>
 gs fs struct Listing derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
@@ -580,6 +591,12 @@ gs fs variant DiscState::Empty
 gs fs variant DiscState::Failed{key:u8,code:u8,qualifier:u8}
 gs fs variant DiscState::NoDrive
 gs fs variant DiscState::Ready{blocks:u32,block_size:u32}
+gs fs variant DiskHolds::InUse
+gs fs variant DiskHolds::Nothing
+gs fs variant DiskHolds::Ours
+gs fs variant DiskHolds::Theirs
+gs fs variant DiskHolds::Unknown
+gs fs variant DiskHolds::Unread
 gs handover const EARLY_MAX: usize
 gs handover const KEYED: u32
 gs handover const KEY_MASK: u32
@@ -1112,12 +1129,13 @@ record services/shell/src/main.rs:build_dir_table name
 record services/shell/src/main.rs:build_dir_table sealed
 record services/shell/src/main.rs:build_dir_table size
 record services/shell/src/main.rs:build_dir_table type
+record services/shell/src/main.rs:build_drives_table format
 record services/shell/src/main.rs:build_drives_table free_mib
 record services/shell/src/main.rs:build_drives_table index
 record services/shell/src/main.rs:build_drives_table label
+record services/shell/src/main.rs:build_drives_table model
 record services/shell/src/main.rs:build_drives_table name
 record services/shell/src/main.rs:build_drives_table size_mib
-record services/shell/src/main.rs:build_drives_table status
 record services/shell/src/main.rs:build_endpoints_table endpoint
 record services/shell/src/main.rs:build_endpoints_table name
 record services/shell/src/main.rs:build_endpoints_table queue

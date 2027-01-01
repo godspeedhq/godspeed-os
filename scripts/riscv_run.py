@@ -143,7 +143,7 @@ def main():
             os.makedirs(os.path.dirname(img), exist_ok=True)
             with open(img, "wb") as fh:
                 fh.truncate(a.drive_mb * 1024 * 1024)
-            print("riscv-run: created %s (%d MiB, zeroed - `drives flash drive as data` formats it)"
+            print("riscv-run: created %s (%d MiB, zeroed - `drives flash 0 as data` formats it)"
                   % (img, a.drive_mb))
         cmd += ["-device", "qemu-xhci,id=xhci0",
                 "-drive", "if=none,id=d0,format=raw,file=%s" % img.replace("\\", "/"),

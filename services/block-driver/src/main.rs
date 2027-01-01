@@ -221,6 +221,17 @@ fn read_beside(ctx: &ServiceContext, lba: u64, count: usize, most: usize, reply:
     reply.send(ctx, &[if ok { STATUS_OK } else { STATUS_ERR }]);
 }
 
+/// The answer to `OP_DISK`.
+fn answer_disk(ctx: &ServiceContext, kind: u8, turns: u16, sectors: u64, model: &[u8], reply: Reply) {
+    let mut out = [b' '; 52];
+    (out[0], out[1]) = (STATUS_OK, kind);
+    out[2..4].copy_from_slice(&turns.to_le_bytes());
+    out[4..12].copy_from_slice(&sectors.to_le_bytes());
+    let n = model.len().min(40);
+    for (to, c) in out[12..12 + n].iter_mut().zip(model) { *to = if (0x20..0x7F).contains(c) { *c } else { b'?' }; }
+    reply.send(ctx, &out);
+}
+
 /// Counter ticks in `ms` milliseconds, exactly as the SDK's `duration_cycles` computes them: never 0,
 /// and 1 on a machine whose counter the kernel could not calibrate. For measurements kept in counter
 /// ticks (the slow-op report); a WAIT is written on `gs::driver::wait`, never on this.
@@ -289,6 +300,18 @@ const READ_PIECE: usize = 64;
 // [OP_DISC_READ, which:u32, block:u32] -> [STATUS_OK, 2048 bytes], or [STATUS_BUSY] to ask again.
 const OP_DISC: u8 = 8;
 const OP_DISC_READ: u8 = 9;
+/// [OP_DISK, which:u8] -> [STATUS_OK, kind:u8 (0 none there, 1 SATA, 2 USB), turns:u16 (ATA's word 217: 1 does not turn, 0 does not say), sectors:u64,
+/// model: 40, in spaces where it gives none]. Disk 0 is the one the machine's files are on. The others are found when disk 0 is asked about, and each
+/// keeps its number while this runs, whatever else comes or goes.
+///
+/// WHICH DISK A REQUEST IS FOR: the last byte of its block number, or for OP_CAPACITY and OP_FLUSH a byte after the operation. 0, or no byte, is disk 0.
+const OP_DISK: u8 = 10;
+/// The most disks there can be.
+const DISKS_MAX: usize = 8;
+const DISK_SATA: u8 = 1;
+const DISK_USB: u8 = 2;
+/// Beside the kind: it has been pulled out. It is still counted, so that the names of the others stay as they were.
+const DISK_GONE: u8 = 0x80;
 const STATUS_OK: u8 = 0;
 const STATUS_ERR: u8 = 1;
 // A flush that reached NO device: the USB host service did not answer, or had no disk bound. `fs`
