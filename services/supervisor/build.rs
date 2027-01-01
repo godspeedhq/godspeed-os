@@ -205,9 +205,8 @@ fn main() {
         }
         // EMBEDDED TRIMMED: the loader reads the ELF header, the program headers and the bytes they load
         // (`kernel/src/loader.rs`), and nothing else, so a service's symbol table and section headers are a fifth
-        // of its file carried for nobody. On the Pi 2 the whole kernel, this supervisor and every image in it
-        // must end below the service context page at 0x3ff000 (`kernel/kernel-arm.ld`), and on 2026-10-19 it
-        // stopped fitting. The copy in `target/` is left whole: `scripts/stack_fit_check.py` reads its symbols.
+        // of its file carried for nobody. On the Pi 2 this supervisor and every image in it has to fit in the 7.5 MiB below the
+        // place it is copied to (`kernel/kernel-arm.ld`); until 2027-01-01 it was under 4 MiB, kernel and all. The copy in `target/` is left whole: `scripts/stack_fit_check.py` reads its symbols.
         let bytes = std::fs::read(&elf).unwrap_or_else(|e| panic!("supervisor/build.rs: '{}' unreadable: {e}", elf.display()));
         let slim = trim_elf(&bytes).unwrap_or_else(|why| panic!("supervisor/build.rs: '{}' is not an ELF this can trim: {why}", name));
         let out_elf = std::path::Path::new(&out).join(format!("{name}.elf"));

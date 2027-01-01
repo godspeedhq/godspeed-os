@@ -220,8 +220,8 @@ VisionFive. Logging in from OpenSSH: every check passed.
 file must end below 0x3ff000 (`kernel/kernel-arm.ld`), the ordinary development image had about 140 KiB left, and `remote` is
 260 KiB. It did not link. The supervisor now carries each service's segments packed, without the page gaps a linker leaves in a
 file (`osdev/src/trim_elf.rs`), and the image with `remote` is 3,906,880 bytes, about 245 KiB under the limit. `osdev test
-identity` passed 25 of 25 and `osdev test remote-shell` 62 of 62 on images packed this way. What is added to the Pi 2 next should
-be weighed against that figure.
+identity` passed 25 of 25 and `osdev test remote-shell` 62 of 62 on images packed this way. Since
+2027-01-01 the limit is about 7.5 MB and the kernel itself is not counted in it (backlog/fixed/279).
 
 Also found: no Pi image had built since `chaos-work` was added, which neither Pi's build list named.
 

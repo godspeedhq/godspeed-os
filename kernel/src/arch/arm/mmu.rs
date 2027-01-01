@@ -189,6 +189,13 @@ fn build_tables() {
         }
     }
 
+    // The supervisor's image, which has whole megabytes to itself (`kernel-arm.ld`): read-only, as `.rodata` is.
+    let mut pa = core::ptr::addr_of!(__supervisor_start) as u32;
+    while pa < core::ptr::addr_of!(__bss_start) as u32 {
+        l1.0[(pa / SECTION_SIZE) as usize] = section(pa, false, false) | 1 << 15; // APX: with AP=0b01, PL1 read-only
+        pa += SECTION_SIZE;
+    }
+
     // Peripherals + core-local: Device, never executable.
     let mut pa = PERIPH_BASE;
     while pa < PERIPH_END {
@@ -202,7 +209,7 @@ fn build_tables() {
     }
 }
 
-/// Page tables for the image's sections, for W^X (`build_tables`). The image ends below the service
+/// Page tables for the image's sections, for W^X (`build_tables`). The image but for the supervisor's ends below the service
 /// context page at 0x3ff000 (`kernel-arm.ld` asserts it), so four 1 MiB sections from 0x8000 cover it.
 const WX_L2_TABLES: usize = 4;
 #[repr(C, align(1024))]
@@ -216,6 +223,8 @@ unsafe extern "C" {
     static __text_start: u8;
     static __rodata_start: u8;
     static __data_start: u8;
+    static __supervisor_start: u8;
+    static __bss_start: u8;
 }
 
 /// Ask the hardware to translate a VA, using the ATS1CPR address-translation operation.

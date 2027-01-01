@@ -419,26 +419,26 @@ pub unsafe fn release_active_l2(virt: u32) -> bool {
 
 unsafe extern "C" {
     static __kernel_data_end: u8;
-    static __bss_start: u8;
+    static __supervisor_start: u8;
     static __fiq_stack_top: u8;
 }
 
-/// The kernel's memory as `(text..data end, bss start, end of the boot and exception stacks)`, from the
-/// linker script. Text, rodata and data start at the load address 0x8000.
+/// The kernel's memory as `(text..data end, start of the supervisor's image, end of the boot and exception
+/// stacks)`, from the linker script. BSS is between the last two. Text, rodata and data start at the load address 0x8000.
 fn kernel_ranges() -> (u32, u32, u32) {
     // SAFETY: taking the ADDRESS of linker-defined symbols; nothing is read through them.
     unsafe {
         (core::ptr::addr_of!(__kernel_data_end) as u32,
-         core::ptr::addr_of!(__bss_start) as u32,
+         core::ptr::addr_of!(__supervisor_start) as u32,
          core::ptr::addr_of!(__fiq_stack_top) as u32)
     }
 }
 
 /// True if the 4 KiB page at `va` overlaps the kernel's own memory (see `kernel-arm.ld`).
 fn overlaps_kernel(va: u32) -> bool {
-    let (data_end, bss_start, end) = kernel_ranges();
+    let (data_end, high_start, end) = kernel_ranges();
     let (lo, hi) = (va, va.saturating_add(0x1000));
-    (lo < data_end && hi > 0x8000) || (lo < end && hi > bss_start)
+    (lo < data_end && hi > 0x8000) || (lo < end && hi > high_start)
 }
 
 pub struct PageTable {
@@ -483,9 +483,9 @@ impl PageTable {
         // the task's page in place of its own data - which is how kernel stack slot 15 rewrote `ask`'s
         // code (`kernel-arm.ld` has the layout). Refused, and said, rather than mapped.
         if flags.contains(PageFlags::USER) && overlaps_kernel(va) {
-            let (data_end, bss_start, end) = kernel_ranges();
-            crate::kprintln!("arm32: REFUSED a user page at {:#010x} - it lies on kernel memory (text..data end {:#010x}, bss {:#010x}..{:#010x}); the image is too big for the user window below the kernel's bss",
-                va, data_end, bss_start, end);
+            let (data_end, high_start, end) = kernel_ranges();
+            crate::kprintln!("arm32: REFUSED a user page at {:#010x} - it lies on kernel memory (text..data end {:#010x}, and {:#010x}..{:#010x}); the image is too big for the window the kernel leaves it",
+                va, data_end, high_start, end);
             return Err(MapError::VirtOutOfRange);
         }
         let l1_index = (va >> 20) as usize;

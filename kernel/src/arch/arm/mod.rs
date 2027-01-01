@@ -358,7 +358,7 @@ fn pl011_init() {
 /// 3. **Enable VFP/NEON.** Both are trapped at reset via CPACR cp10/cp11 and FPEXC.EN. The target is
 ///    soft-float so this *should* be unnecessary, but LLVM may still emit NEON for bulk copies - the
 ///    exact bug that cost a debugging session on AArch64. Enabling it costs four instructions.
-/// 4. **Stack, then zeroed BSS**, before calling into Rust.
+/// 4. **Stack, the supervisor's image copied to where it is linked, then zeroed BSS**, before calling into Rust.
 #[unsafe(naked)]
 #[no_mangle]
 #[link_section = ".text.boot"]
@@ -402,8 +402,20 @@ pub unsafe extern "C" fn _start() -> ! {
         "mov  r0, #0x40000000",          // FPEXC.EN
         "vmsr fpexc, r0",
 
-        // ---- 4. Stack, then zero [__bss_start, __bss_end). ----
+        // ---- 4. Stack; copy the supervisor's image up from behind .data, where the file has it
+        // (`kernel-arm.ld`), 32 bytes at a time; then zero [__bss_start, __bss_end). The last 32 may run past
+        // the image's end, and BSS begins at the next megabyte. r10 holds the DTB pointer and is left alone.
         "ldr  sp, =__stack_top",
+        "ldr  r1, =__supervisor_load",
+        "ldr  r2, =__supervisor_start",
+        "ldr  r3, =__supervisor_end",
+        "6:",
+        "cmp  r2, r3",
+        "bhs  7f",
+        "ldmia r1!, {{r4-r9, r11, r12}}",
+        "stmia r2!, {{r4-r9, r11, r12}}",
+        "b    6b",
+        "7:",
         "ldr  r1, =__bss_start",
         "ldr  r2, =__bss_end",
         "mov  r3, #0",

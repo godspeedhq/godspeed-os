@@ -376,7 +376,11 @@ impl From<crate::loader::LoadError> for SpawnError {
 #[cfg(feature = "test-bad-supervisor")]
 const SUPERVISOR_ELF: &[u8] = b"\xDE\xAD"; // invalid ELF, triggers LoadFailed
 #[cfg(not(feature = "test-bad-supervisor"))]
-const SUPERVISOR_ELF: &[u8] = include_bytes!(env!("SVC_SUPERVISOR_ELF"));
+static SUPERVISOR_ELF: &[u8] = &SUPERVISOR_IMAGE;
+/// In a section of its own, since a port may have to place it apart from the kernel (`kernel-arm.ld`). To the others it is `.rodata`.
+#[cfg(not(feature = "test-bad-supervisor"))]
+#[link_section = ".rodata.0supervisor"]
+static SUPERVISOR_IMAGE: [u8; include_bytes!(env!("SVC_SUPERVISOR_ELF")).len()] = *include_bytes!(env!("SVC_SUPERVISOR_ELF"));
 
 struct ServiceConfig {
     elf:               &'static [u8],

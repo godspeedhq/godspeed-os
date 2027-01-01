@@ -25,7 +25,8 @@ SECTIONS {
 
     /* Page-aligned starts, so the kernel map can make `.text` read-only+executable and `.rodata`
        read-only at 4 KiB, and everything else never-executable (W^X, backlog/90 D21). */
-    .rodata : ALIGN(0x1000) { __rodata_start = .; *(.rodata .rodata.*) }
+    /* `[!0]`: all but `.rodata.0supervisor`, which is placed below. No symbol begins with a digit. */
+    .rodata : ALIGN(0x1000) { __rodata_start = .; *(.rodata .rodata.[!0]*) }
     .data   : ALIGN(0x1000) { __data_start = .; *(.data .data.*) }
     __kernel_data_end = .;
 
@@ -41,9 +42,17 @@ SECTIONS {
      * before the context page. `PageTable::map` (`arch/arm/page_tables.rs`) refuses a user page that would land on kernel memory,
      * so an image that grows past the window fails its spawn loudly rather than corrupting this. */
     ASSERT(__kernel_data_end <= 0x003FF000, "arm32: kernel text+rodata+data reach the service context page at 0x3ff000")
-    . = MAX(ALIGN(8), 0x00800000);
+    /* THE SUPERVISOR'S IMAGE, which holds every other service's, lives above the window too (backlog/fixed/279). In
+     * the file it follows .data, so the file has no hole in it; `_start` copies it up before anything else
+     * runs. It was in .rodata, and on 2027-01-01 the whole no longer ended below 0x3ff000. It has its megabytes
+     * to itself, so they can be read-only (`arch/arm/mmu.rs`). */
+    .supervisor 0x00800000 : AT(ALIGN(__kernel_data_end, 32)) { __supervisor_start = .; *(.rodata.0supervisor) }
+    __supervisor_end = .;
+    __supervisor_load = LOADADDR(.supervisor);
+    ASSERT(__supervisor_load + SIZEOF(.supervisor) + 32 <= 0x00800000, "arm32: the supervisor's image in the file reaches the place it is copied to")
+    . = ALIGN(0x100000);
     __bss_start = .;
-    .bss : { *(.bss .bss.*) *(COMMON) }
+    .bss : AT(ADDR(.bss)) { *(.bss .bss.*) *(COMMON) }
     . = ALIGN(8);
     __bss_end = .;
 
