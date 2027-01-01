@@ -1,6 +1,6 @@
 # 264. A terminal's answer is taken for keys
 
-**Status: FIXED - 2027-01-01, on the X201.** Found on the X201 and the T630, in `scrollback`: PgUp and Down felt erratic, the page standing still for seconds and then
+**Status: FIXED - 2027-01-01, on the X201 and the T630.** Found on the X201 and the T630, in `scrollback`: PgUp and Down felt erratic, the page standing still for seconds and then
 jumping, and then all was well.
 
 A shell that logged each byte the view read showed 40 that no key had sent, among the presses of Down:
@@ -41,7 +41,7 @@ On the X201, with the PC's window still the one that answers such a question, so
 00:24:58.032  console: escape parser mid-sequence (state 2) at end of pass 153 - 1 passes so far
 ```
 
-`osdev test shell` sends the answer to the view and to the prompt: 332 passed, 0 failed. 4 was tried on text in parts, not yet on a board. The T630 is not yet tried.
+`osdev test shell` sends the answer to the view and to the prompt: 332 passed, 0 failed. On the T630, with all four: 110 pages drawn, and all 110 had moved.
 
 **Not closed:** the kernel or any service can still log a line in the middle of what the console is printing, and one that begins with `c` asks the same question.
 The shell ignores the answer.

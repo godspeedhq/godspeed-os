@@ -102,13 +102,13 @@ pci
   00:11.0  SATA (AHCI)   block-driver   running    DMA passthrough
   00:01.1  HD audio      audio-driver   running    DMA confined, domain 10; MSI -> core 2
   01:00.0  ethernet      nic-driver     running    DMA passthrough; link down (no cable)
-  00:02.6  unknown       -              no driver  vendor 1022, class 0x...
+  00:02.6  unknown       none           not in use  vendor 1022, class 0x...
 
 usb
   DEVICE      KIND               DRIVER     STATE    DETAIL
   xhci 7      WiFi (RTL8188CUS)  wifi-usb   joined   0bda:8176, high speed
   ehci 1      hub                ehci       running  4 ports
-  ehci 1.2    mass storage       -          no driver
+  ehci 1.2    mass storage       none       not in use
   ehci 1.4    keyboard           ehci       running  046d:c30a, low speed
 
 9 devices with a driver, 2 without - hardware <device> for one in full
@@ -123,7 +123,7 @@ usb
   DEVICE      KIND               DRIVER     STATE    DETAIL
   xhci 7      WiFi (RTL8188CUS)  wifi-usb   joined   0bda:8176, high speed
   ehci 1      hub                ehci       running  4 ports
-  ehci 1.2    mass storage       -          no driver
+  ehci 1.2    mass storage       none       not in use
   ehci 1.4    keyboard           ehci       running  046d:c30a, low speed
 ```
 
@@ -136,8 +136,8 @@ Every row of every section is one device with the same columns:
 | `section` | `cpu`, `memory`, `pci`, `usb`, `soc`, ... |
 | `device` | the name `hardware <device>` takes |
 | `kind` | what it is, in words, with the vendor when known (section 8) |
-| `driver` | the service or installed package that drives it, `kernel`, or `-` |
-| `state` | `running`, `idle`, `joined`, `no driver`, `not needed` (a bridge), `link down`, ... - the owner's word |
+| `driver` | the service or installed package that drives it, `kernel`, `none`, or `not needed` (a bridge) |
+| `state` | `running`, `idle`, `joined`, `not in use` (nobody drives it), `set by firmware` (a bridge), `link down`, ... - the owner's word |
 | `detail` | one line of what matters most for this kind |
 | `parent` | what it hangs off (`hardware tree`), empty for the top level |
 
@@ -149,10 +149,10 @@ gsh> hardware memory,cpu | where state=idle | select device detail
 DEVICE   DETAIL
 core 2   timer periodic, 1 Hz while idle
 
-gsh> hardware pci,usb | where driver=-
-SECTION  DEVICE    KIND          DRIVER  STATE      DETAIL
-pci      00:02.6   unknown       -       no driver  vendor 1022, class 0x...
-usb      ehci 1.2  mass storage  -       no driver
+gsh> hardware pci,usb | where driver=none
+SECTION  DEVICE    KIND          DRIVER  STATE       DETAIL
+pci      00:02.6   unknown       none    not in use  vendor 1022, class 0x...
+usb      ehci 1.2  mass storage  none    not in use
 ```
 
 The labelled-line views (`hardware <device>`, `debug`, `why`) pipe as text, to `match` and `count`, the

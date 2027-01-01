@@ -149,7 +149,7 @@ What may be said about a pair of device and driver:
 | `may drive it` | it names only the class |
 | `shown on` | a report names this package version, this chip and this machine (section 7) |
 
-What may be said about a device keeps `hardware`'s words: `running`, `not needed`, `no driver`, and `installed, not running`. One is added: `not known`, for what this
+What may be said about a device keeps `hardware`'s words: `running`, `set by firmware`, `not in use`, and `installed, not running`. One is added: `not known`, for what this
 system has no way to see. `hardware` cannot list what is on no bus it reads, and says so rather than counting the machine as covered.
 
 ## 6. The inventory

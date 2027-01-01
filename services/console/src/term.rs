@@ -708,6 +708,10 @@ fn execute_csi(s: &mut Fb, final_byte: u8) {
             2 => erase_line_full(s),
             _ => erase_line_to_eol(s),
         },
+        // IL / DL - blank lines put in at the cursor's row, or lines taken out of it, and what is below moves. A page that is scrolled by
+        // a line is then a line drawn and not a page, which on a serial line is 6 ms and not 155 (`backlog/266`).
+        b'L' => shift_rows(s, n1, false),
+        b'M' => shift_rows(s, n1, true),
         // SGR - only the two the shell and full-screen apps actually emit: reverse video for a
         // highlighted row, and reset. A bare `ESC[m` parses as parameter 0, so it resets.
         b'm' => match csi_param(s, 0, 0) {
@@ -889,6 +893,26 @@ fn scroll(s: &mut Fb) {
     // cells fall back to the per-cell path rather than being flattened into the wrong colour, which is
     // the sort of shortcut that would show up as a highlight silently vanishing after a scroll.
     // Deferred, not skipped: `flush` paints this before anything is shown. See `Fb::repaint_pending`.
+    s.repaint_pending = true;
+}
+
+/// Move the rows from the cursor's to the bottom by `n`, up when `up`. The rows left free are blank, and the cursor goes to the start of its row.
+/// Nothing that goes is history: a program moving its own page is not output scrolling away.
+fn shift_rows(s: &mut Fb, n: usize, up: bool) {
+    let (top, rows, cols) = (s.row, s.rows, s.cols);
+    if top >= rows { return; }
+    let n = n.min(rows - top);
+    for k in 0..rows - top {
+        // Away from the side the rows come from, so that none is written over before it has moved.
+        let to = if up { top + k } else { rows - 1 - k };
+        let from = if up { Some(to + n).filter(|r| *r < rows) } else { to.checked_sub(n).filter(|r| *r >= top) };
+        for c in 0..cols {
+            let (b, a) = from.map_or((b' ', false), |r| (s.grid[r][c], attr_get(s, c, r)));
+            s.grid[to][c] = b;
+            attr_set(s, c, to, a);
+        }
+    }
+    s.col = 0;
     s.repaint_pending = true;
 }
 

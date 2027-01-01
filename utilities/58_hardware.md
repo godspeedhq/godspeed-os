@@ -127,7 +127,7 @@ SECTION  DEVICE     KIND            DRIVER                     STATE       DETAI
 cpu      4 cores    cpu core        kernel                     up
 memory   ram        system RAM      kernel                     in use      7953 MiB total, 7925 MiB free
 pci      00:02.0    display (VGA)   godspeed/ironlake-display  running     Intel 8086:0046
-         00:16.3    communication   -                          no driver   Intel 8086:3b67
+         00:16.3    communication   none                       not in use  Intel 8086:3b67
          ...
          and 6 that need no driver - hardware pci lists them
 usb      147e:2016  USB device      godspeed/upek-finger       running     Upek, on ehci, port 1.3
@@ -142,7 +142,14 @@ usb      147e:2016  USB device      godspeed/upek-finger       running     Upek,
 **Only what the hardware says is shown.** The kind is the device's own class code, the maker is its vendor number looked up in the public list, and what a device does not say is left out.
 
 **An installed package is named as a driver**, by its whole name, on the PCI device, the USB device or the device on no bus that it holds. The columns are as
-wide as the names shown. A **bridge** reads `not needed` and is counted neither way: it is the bus itself, set up by the firmware.
+wide as the names shown. The two columns answer two questions, who drives it and what it does:
+
+| DRIVER | STATE | |
+|---|---|---|
+| a service or a package | `running`, ... | it is driven |
+| `kernel` | `in use` | the kernel uses it itself |
+| `none` | `not in use` | it is there and nobody drives it |
+| `not needed` | `set by firmware` | a **bridge**, which is the bus itself: it works as the firmware left it, and it is counted neither way |
 
 ```
   DEVICE       KIND                 DRIVER                       STATE       DETAIL
@@ -152,7 +159,7 @@ wide as the names shown. A **bridge** reads `not needed` and is counted neither 
 
 **Which device a driver drives.** A driver the supervisor names by PCI class is given the FIRST device
 of that class on the bus (the T630 has two HD audio controllers: the first shows `audio-driver`, the
-second `not driven`). A USB host asked for by kind (`ehci`, `xhci`) is shown on its PCI controller
+second `none`). A USB host asked for by kind (`ehci`, `xhci`) is shown on its PCI controller
 where the kernel resolves the kind on the bus, and in `soc` where it does not. A view that cannot hold
 every row says how many it left out.
 
@@ -250,11 +257,11 @@ state = "running"
   only while something drives it, since nothing else reports it.
 - `id` is the maker and the part on PCI and USB, and on no bus the name a driver's contract uses (`hw_device`). `manufacturer`
   is who that maker is, for the ones the shell knows, and is left out for any other. No device says what year it was made.
-- A device's `state` is `running`, `not running`, `no driver`, `not needed`, `in use`, `off`, `not driven` (the driver has the card and cannot
+- A device's `driver` is who drives it, `none`, or `not needed` (a bridge). Its `state` is `running`, `not running`, `not in use`, `set by firmware`, `in use`, `off`, `not driven` (the driver has the card and cannot
   work it), or `not known` when the supervisor did not answer. **`running` says a driver runs, not that everything the device can do works.**
 - It holds no serial number, network address, disk name or user name.
 
-`hardware inventory | to json | write /machine.json` keeps it, and `hardware inventory | where state="no driver"` says what is missing.
+`hardware inventory | to json | write /machine.json` keeps it, and `hardware inventory | where driver=none` says what is missing.
 
 ## 3. Pipes (rule 12)
 

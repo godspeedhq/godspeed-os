@@ -628,6 +628,13 @@ pub fn run(image_path: &Path, smp: u32) {
     let moved = collect_until(&buf, &mut cursor, FRAME_END, Duration::from_secs(10)).unwrap_or_default();
     let more = collect_until(&buf, &mut cursor, FRAME_END, Duration::from_secs(2));
     check!(moved.contains("[up/down] line") && more.is_none(), "scrollback: a terminal's answer draws nothing, and the press after it is drawn once");
+    check!(moved.contains("\x1b[1L") && moved.len() < 600, "scrollback: a page moved by a line is a line drawn, not a page");
+    // KEYS FIRST, THEN THE PAGE (`backlog/265`). Sent at once, thirty presses were thirty pages, and a `q` after them waited for all.
+    send(&mut write_half, &b"\x1b[A".repeat(30));
+    let mut pages = 0;
+    while collect_until(&buf, &mut cursor, FRAME_END, Duration::from_secs(2)).is_some() { pages += 1; }
+    check!((1..15).contains(&pages), "scrollback: thirty presses at once are far fewer pages");
+    println!("shell-test: thirty presses at once drew {pages} page(s)");
     // Esc leaves as well, like `help` and `docs`.
     send(&mut write_half, b"\x1b");
     let s6 = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(10));
@@ -1058,14 +1065,14 @@ pub fn run(image_path: &Path, smp: u32) {
             check!(r.contains("pci") && r.lines().filter(|l| l.contains("DEVICE") && l.contains("DRIVER")).count() == 1 && !r.contains("IRQ line"),
                    "hardware: the PCI bus is read from hw-enumerator, and everything is under one heading");
             check!(r.contains("device(s) with a driver"), "hardware: the overview ends with its device count");
-            check!(r.contains("that need no driver - hardware pci lists them") && !r.contains("host bridge") && !r.lines().any(|l| l.contains("bridge") && l.contains("no driver")),
+            check!(r.contains("that need no driver - hardware pci lists them") && !r.contains("host bridge") && !r.lines().any(|l| l.contains("bridge") && l.contains("not in use")),
                    "hardware: a bridge is counted, and not shown as wanting a driver");
             check!(!r.contains("the supervisor did not answer"), "hardware: the supervisor answered which service drives which device");
             // A device of a class this system HAS a driver for is never shown driverless. The Wyse showed
             // its xHCI controller as "no driver" while `xhci` ran: the supervisor answered from its main
             // image table and the USB hosts are spawned from another (2026-10-08).
             let driven = ["USB 3 (xHCI)", "USB 2 (EHCI)", "SATA (AHCI)", "ethernet", "HD audio"];
-            let wrong = r.lines().filter(|l| driven.iter().any(|k| l.contains(k)) && l.contains("no driver")).count();
+            let wrong = r.lines().filter(|l| driven.iter().any(|k| l.contains(k)) && l.contains("not in use")).count();
             check!(wrong == 0, "hardware: no device a driver exists for is shown without one");
         }
         None => { println!("shell-test: FAIL - timed out after `hardware`"); fail += 6; }
@@ -1203,7 +1210,7 @@ pub fn run(image_path: &Path, smp: u32) {
                    "hardware inventory: the machine first, its architecture as a manifest names it, and nothing left out");
             check!(r.lines().any(|l| l.starts_with("pci") && l.contains("8086:100e") && l.contains("020000") && l.contains("nic-driver")),
                    "hardware inventory: a device by its ID and class, and what drives it");
-            check!(r.contains("not needed") && !r.contains("52:54:00"),
+            check!(r.contains("not needed") && r.contains("set by firmware") && !r.contains("52:54:00"),
                    "hardware inventory: a bridge needs no driver, and no network address is in it");
         }
         None => { println!("shell-test: FAIL - timed out after `hardware inventory`"); fail += 3; }
@@ -1212,7 +1219,7 @@ pub fn run(image_path: &Path, smp: u32) {
         ("hardware inventory | where id=8086:100e | to toml", &["[[record]]", "id = \"8086:100e\"", "class = \"020000\"", "manufacturer = \"Intel\""][..], "hardware inventory: records, as TOML, a class code still text"),
         ("hardware inventory | where id=8086:100e | to yaml", &["- bus: pci", "class: \"020000\""][..], "to yaml: text that looks like a number is quoted"),
         ("hardware inventory | where bus=machine | to json", &["\"id\": \"x86_64\"", "\"at\": null"][..], "hardware inventory: the machine's own record, as JSON"),
-        ("hardware inventory | where state=\"not needed\" | select kind state", &["host bridge", "not needed"][..], "where: a value of two words in quotes"),
+        ("hardware inventory | where state=\"set by firmware\" | select kind driver state", &["host bridge", "not needed"][..], "where: a value of two words in quotes"),
         ("to help", &["to toml"][..], "to help: names TOML"),
     ] {
         send(&mut write_half, format!("{cmd}\r").as_bytes());
@@ -12053,8 +12060,8 @@ fn audio_once(image_path: &Path, persist_path: &str, smp: u32) -> AudioRun {
     let (held, decoy) = (row(&r, "00:08.0"), row(&r, "00:06.1"));
     check!(held.contains("HD audio") && held.contains("audio-driver") && held.contains("ready") && held.contains('*'),
         "hardware: the controller the driver holds, ready, in use");
-    check!(decoy.contains("HD audio") && decoy.contains("not driven") && !decoy.contains('*'),
-        "hardware: the display's companion controller, not driven");
+    check!(decoy.contains("HD audio") && decoy.contains("not in use") && !decoy.contains('*'),
+        "hardware: the display's companion controller, which nobody drives");
     let dev = "00:08.0".to_string();
     let r = run!(b"audio hardware | count\r");
     check!(r.contains('2'), "hardware pipes as records: two rows");

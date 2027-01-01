@@ -7338,7 +7338,7 @@ fn sub_help(ctx: &ShellCtx, util: &str, sub: &str) -> bool {
         ], false),
         ("hardware", "inventory") => help_block(ctx, "hardware inventory", "what this machine has, for a program to read", &[
             ("hardware inventory", "the machine, then each device on PCI, on USB or on the board: its ID, what it is, its driver and state. No serial number, address or name of yours", "hardware inventory"),
-            ("hardware inventory | where <column>=<text>", "records: bus at id class manufacturer kind driver state", "hardware inventory | where state=\"no driver\""),
+            ("hardware inventory | where <column>=<text>", "records: bus at id class manufacturer kind driver state", "hardware inventory | where driver=none"),
             ("hardware inventory | to json | write <path>", "keep it, to carry to another machine; `to toml` and `to yaml` too", "hardware inventory | to json | write /machine.json"),
         ], false),
         ("hardware", "problems") => help_block(ctx, "hardware problems", "what is wrong now, from what each owner answers", &[
@@ -7905,68 +7905,78 @@ fn help_browser(ctx: &ShellCtx, doc: &'static [HelpRow], title: &str, seek: &str
         }
     }
     term::print(ctx, "\x1b[?25l");                     // hide the cursor for the session
+    let mut shown = false;                              // whether anything has been drawn yet
+    let mut drawn = None;                               // the line at the top of the page on the screen, when one is
     loop {
         let body = rows.saturating_sub(2).max(1);       // one pinned header, one status line
-        term::print(ctx, "\x1b[H");
-        // PINNED: which section you are in. This is the half a scrollback cannot do - scrolled into
-        // the middle of a document you would otherwise have no idea which part you are reading.
-        // The section the TOP OF THE BODY is in. At line 0 no section has begun yet, but the body
-        // visibly starts inside the first one - reporting nothing there would be technically true
-        // and useless, which is the wrong trade for a line whose whole job is "where am I".
-        let mut cur = if nsec > 0 { secs[0].1 } else { "" };
-        for i in 0..nsec { if secs[i].0 <= top { cur = secs[i].1; } }
-        term::print_fmt(ctx, format_args!(
-            "{} {} - GodspeedOS{}{}\x1b[K\n",
-            title, UTIL_VERSION,
-            if cur.is_empty() { "" } else { "   |   " }, cur));
+        if !about && !toc { top = top.min(total.saturating_sub(body)); }
+        let waiting = key_waiting(ctx, shown);
+        if waiting.is_none() {
+            shown = true;
+            let page = !about && !toc;
+            let part = if page { page_shift(ctx, 2, body, drawn, top) } else { None };
+            drawn = Some(top).filter(|_| page);
+            // PINNED: which section you are in. This is the half a scrollback cannot do - scrolled into
+            // the middle of a document you would otherwise have no idea which part you are reading.
+            // The section the TOP OF THE BODY is in. At line 0 no section has begun yet, but the body
+            // visibly starts inside the first one - reporting nothing there would be technically true
+            // and useless, which is the wrong trade for a line whose whole job is "where am I".
+            let mut cur = if nsec > 0 { secs[0].1 } else { "" };
+            for i in 0..nsec { if secs[i].0 <= top { cur = secs[i].1; } }
+            let header = |ctx: &ShellCtx| term::print_fmt(ctx, format_args!(
+                "\x1b[H{} {} - GodspeedOS{}{}\x1b[K\n",
+                title, UTIL_VERSION,
+                if cur.is_empty() { "" } else { "   |   " }, cur));
+            if part.is_none() { header(ctx); }
 
-        if about {
-            help_about(ctx, body);
-        } else if toc {
-            for i in 0..body {
-                if i < nsec {
-                    term::print_fmt(ctx, format_args!("  {}. {}\x1b[K\n", i + 1, secs[i].1));
-                } else {
-                    term::print(ctx, "\x1b[K\n");
+            if about {
+                help_about(ctx, body);
+            } else if toc {
+                for i in 0..body {
+                    if i < nsec {
+                        term::print_fmt(ctx, format_args!("  {}. {}\x1b[K\n", i + 1, secs[i].1));
+                    } else {
+                        term::print(ctx, "\x1b[K\n");
+                    }
                 }
+            } else {
+                // THROUGH A FRAME, like `paginate`. Writing each row straight to the console costs two
+                // syscalls per row; a screenful is then well over a hundred messages per keypress
+                // against a 16-deep queue, and holding a scroll key outruns the sink.
+                let mut frame = FrameBuf::new();
+                for i in part.clone().unwrap_or(top..(top + body).min(total)) {
+                    let mut lb = LineBuf::new();
+                    help_line_text(doc, title, i, help_term_width_at(doc, i), &mut lb);
+                    if lb.n > clip { lb.n = clip; RecordSink::put(&mut lb, b">"); }
+                    lb.flush_into(ctx, &mut frame);
+                }
+                if part.is_none() { for _ in (top + body).min(total)..(top + body) { frame.put(ctx, b"\x1b[K\n"); } }
+                frame.flush(ctx);
+                // The section may have changed with the page.
+                if part.is_some() { header(ctx); term::print(ctx, STATUS_ROW); }
             }
-        } else {
-            let max_top = total.saturating_sub(body);
-            if top > max_top { top = max_top; }
-            // THROUGH A FRAME, like `paginate`. Writing each row straight to the console costs two
-            // syscalls per row; a screenful is then well over a hundred messages per keypress
-            // against a 16-deep queue, and holding a scroll key outruns the sink.
-            let mut frame = FrameBuf::new();
-            for i in top..(top + body).min(total) {
-                let mut lb = LineBuf::new();
-                help_line_text(doc, title, i, help_term_width_at(doc, i), &mut lb);
-                if lb.n > clip { lb.n = clip; RecordSink::put(&mut lb, b">"); }
-                lb.flush_into(ctx, &mut frame);
+
+            if about {
+                term::print_fmt(ctx, format_args!(
+                    "[ about: what is running HERE, read from the kernel ]   [a] back  [t] contents  [q] quit"));
+            } else if find_len > 0 && !toc {
+                term::print_fmt(ctx, format_args!(
+                    "[ {}-{} of {} ]  find: {}{}   [n] next  [t] contents  [q] quit",
+                    top + 1, (top + body).min(total), total,
+                    core::str::from_utf8(&find[..find_len]).unwrap_or("?"),
+                    if find_hit { "" } else { " (no match)" }));
+            } else if toc {
+                term::print_fmt(ctx, format_args!(
+                    "[ contents: {} sections ]  press a digit to jump   [t] back  [q] quit", nsec));
+            } else {
+                term::print_fmt(ctx, format_args!(
+                    "[ {}-{} of {} ]  [up/down] line  [PgUp/PgDn] page  [t] contents  [a] about  [/] find  [q] quit",
+                    top + 1, (top + body).min(total), total));
             }
-            for _ in (top + body).min(total)..(top + body) { frame.put(ctx, b"\x1b[K\n"); }
-            frame.flush(ctx);
+            term::print(ctx, "\x1b[J");
         }
 
-        if about {
-            term::print_fmt(ctx, format_args!(
-                "[ about: what is running HERE, read from the kernel ]   [a] back  [t] contents  [q] quit"));
-        } else if find_len > 0 && !toc {
-            term::print_fmt(ctx, format_args!(
-                "[ {}-{} of {} ]  find: {}{}   [n] next  [t] contents  [q] quit",
-                top + 1, (top + body).min(total), total,
-                core::str::from_utf8(&find[..find_len]).unwrap_or("?"),
-                if find_hit { "" } else { " (no match)" }));
-        } else if toc {
-            term::print_fmt(ctx, format_args!(
-                "[ contents: {} sections ]  press a digit to jump   [t] back  [q] quit", nsec));
-        } else {
-            term::print_fmt(ctx, format_args!(
-                "[ {}-{} of {} ]  [up/down] line  [PgUp/PgDn] page  [t] contents  [a] about  [/] find  [q] quit",
-                top + 1, (top + body).min(total), total));
-        }
-        term::print(ctx, "\x1b[J");
-
-        let c = ctx.console_read();
+        let c = waiting.unwrap_or_else(|| ctx.console_read());
         // A digit while the contents are open jumps to that section - the "go to a section with a
         // keypress" this exists for.
         if toc && c.is_ascii_digit() {
@@ -8104,7 +8114,40 @@ fn contains_ci(hay: &[u8], needle: &[u8]) -> bool {
     false
 }
 
+/// What `hardware` calls a device nobody drives. The DRIVER column says who drives it and the STATE column what it does, and each word is an
+/// answer to its own column's question (`backlog/268`).
+const NO_DRIVER: &str = "none";
+const NOT_IN_USE: &str = "not in use";
+/// ...and a bridge, which is the bus itself: the firmware set it up, and there is nothing for a driver to do. Whether it is well is not asked.
+const NOT_NEEDED: &str = "not needed";
+const SET_BY_FIRMWARE: &str = "set by firmware";
+
 enum HelpKey { Up, Down, PageUp, PageDown, Top, End }
+
+/// A key already pressed, which a full-screen view takes BEFORE it draws. Drawn for each, a page is 155 ms on the T630, and `q` waited
+/// behind twenty of them (`backlog/265`). Keys cost nothing next to that, so the last page is drawn as soon as no more are waiting.
+fn key_waiting(ctx: &ShellCtx, shown: bool) -> Option<u8> { if shown { ctx.try_console_read() } else { None } }
+
+/// Where the status line is, whatever the screen's height: past the last row is the last row.
+const STATUS_ROW: &str = "\x1b[999;1H";
+
+/// Move a page that is on the screen, from line `drawn` at its top to line `top`, and say which of its lines are still to be drawn, where the
+/// cursor now is. `None` when the page is best drawn whole: it is the first, or most of it changes. The page is `body` rows from row `first`,
+/// with the status line under it, which is the caller's to draw again at [`STATUS_ROW`].
+///
+/// A page is some 2000 bytes, and a serial line takes 155 ms over them. A line is 60 (`backlog/266`).
+fn page_shift(ctx: &ShellCtx, first: usize, body: usize, drawn: Option<usize>, top: usize) -> Option<core::ops::Range<usize>> {
+    let from = drawn?;
+    let by = from.abs_diff(top);
+    if by * 2 > body { return None; }
+    if top >= from {
+        if by > 0 { term::print_fmt(ctx, format_args!("\x1b[{};1H\x1b[{}M{}\x1b[{}A", first, by, STATUS_ROW, by)); }
+        Some(top + body - by..top + body)
+    } else {
+        term::print_fmt(ctx, format_args!("\x1b[{};1H\x1b[{}L", first, by));
+        Some(top..top + by)
+    }
+}
 
 /// The body of an escape sequence, as a browser key.
 fn help_csi(ctx: &ShellCtx) -> Option<HelpKey> {
@@ -8375,15 +8418,18 @@ fn scrollback_show(ctx: &ShellCtx, depth: u8, at_prompt: Option<usize>, t: &mut 
     let mut drawn = None;
     loop {
         top = top.min(max_top);
-        if drawn != Some(top) {
-            term::print(ctx, "\x1b[H");
-            term::print_fmt(ctx, format_args!(
-                "scrollback {} - what has scrolled off the screen\x1b[K\n", UTIL_VERSION));
+        let waiting = key_waiting(ctx, drawn.is_some());
+        if waiting.is_none() && drawn != Some(top) {
+            let part = page_shift(ctx, 2, body, drawn, top);
+            if part.is_none() {
+                term::print_fmt(ctx, format_args!(
+                    "\x1b[Hscrollback {} - what has scrolled off the screen\x1b[K\n", UTIL_VERSION));
+            }
 
             // PAINT ONLY. No request is made anywhere in this loop, which is the whole point.
             let mut frame = FrameBuf::new();
             let end = (top + body).min(total);
-            for r in top..end {
+            for r in part.clone().unwrap_or(top..end) {
                 let text = t.line(r);
                 // Clipped, never wrapped: a wrapped line pushes every row below it down and makes the
                 // count in the status line a lie about what is on the screen.
@@ -8392,8 +8438,9 @@ fn scrollback_show(ctx: &ShellCtx, depth: u8, at_prompt: Option<usize>, t: &mut 
                 if fits < text.len() { frame.put(ctx, b">"); }
                 frame.put(ctx, b"\x1b[K\n");
             }
-            for _ in end - top..body { frame.put(ctx, b"\x1b[K\n"); }
+            if part.is_none() { for _ in end - top..body { frame.put(ctx, b"\x1b[K\n"); } }
             frame.flush(ctx);
+            if part.is_some() { term::print(ctx, STATUS_ROW); }
 
             term::print_fmt(ctx, format_args!(
                 "[ {}-{} of {}{} ]  [up/down] line  [PgUp/PgDn] page  [Home/End] ends  [q] quit",
@@ -8403,7 +8450,7 @@ fn scrollback_show(ctx: &ShellCtx, depth: u8, at_prompt: Option<usize>, t: &mut 
             drawn = Some(top);
         }
 
-        let c = ctx.console_read();
+        let c = waiting.unwrap_or_else(|| ctx.console_read());
         match c {
             b'q' | 0x03 => break,
             b' ' => top += body,
@@ -8484,7 +8531,7 @@ fn help_to_out(ctx: &ShellCtx, out: &mut Out) {
 /// Everything else - the in-place repaint, the key handling, the clamping - is unchanged. Its callers
 /// today are `paginate`'s two forms (`paginate_bytes`, `paginate_table`); `help` moved to
 /// `help_browser`.
-fn line_pager(ctx: &ShellCtx, total: usize, rows: usize,
+fn line_pager(ctx: &ShellCtx, total: usize, rows: usize, one_row: bool,
               pinned: &dyn Fn(&ShellCtx) -> usize,
               render: &dyn Fn(&ShellCtx, usize),
               end_frame: &dyn Fn(&ShellCtx)) {
@@ -8501,49 +8548,60 @@ fn line_pager(ctx: &ShellCtx, total: usize, rows: usize,
     // longer uses this pager - it has its own browser, `help_browser`.)
     let page = rows.saturating_sub(1).max(1); // leave one row for the status line
     let mut top = 0usize;
+    let mut pin_lines = 0usize; // as the last frame drew them
+    let mut drawn = None;       // the line at the top of the page on the screen
     term::print(ctx, "\x1b[?25l"); // hide the cursor for the whole pager session
     loop {
-        term::print(ctx, "\x1b[H"); // home - repaint over the old frame, no clear-to-black
-        let pin_lines = pinned(ctx);
-        let page = page.saturating_sub(pin_lines).max(1);
-        let max_top = total.saturating_sub(page);
-        let end = (top + page).min(total);
-        if top > max_top { top = max_top; }
-        for i in top..end { render(ctx, i); }
-        // Status line (no trailing newline so it parks at the bottom). Scroll keys lead,
-        // since holding Up/Down scrolls smoothly (typematic auto-repeat). ESC[J after it
-        // wipes any rows left over from a taller previous frame (e.g. the short last page).
-        // Everything the frame buffered goes out before the status line, so the status line is last
-        // on screen as well as last in the code.
-        end_frame(ctx);
-        term::print_fmt(ctx, format_args!(
-            // THE ADVERTISED SET IS THE IMPLEMENTED SET, and it got there by shrinking the second
-            // one rather than lengthening the line.
-            //
-            // This used to read `up/down or j/k: scroll  space: page down  b: page up  g/G: top/end
-            // q: quit`, which was honest about a key set that had accumulated `less` habits nobody
-            // decided on. Two of them had to go regardless: **`b` is `[b] background`** in the job
-            // control design, and one letter cannot mean both "back" and "background" in the same
-            // shell - that is the rule `q` established, that the LETTER is the mnemonic. `f` was a
-            // second name for space. `g`/`G` had no mnemonic at all and leaned on an upper/lower
-            // case distinction the house style avoids; Home and End say what they do.
-            //
-            // What is left is what a reader would guess: arrows, PgUp/PgDn (and space, the one
-            // habit worth keeping - every thumb goes there), Home/End, and `q`.
-            //
-            // IT ALSO HAS TO FIT. This line is written at the bottom of a frame the pager just sized
-            // to the screen; a status line that WRAPS pushes the whole frame up by a row and makes
-            // the count it is printing wrong. 77 columns at four digits, which leaves room on the
-            // 80-column terminal that is the narrowest anybody uses.
-            "[ lines {}-{} of {} ] [up/down] scroll [PgUp/PgDn] page [Home/End] ends [q] quit",
-            top + 1, end, total));
-        term::print(ctx, "\x1b[J");
+        let waiting = key_waiting(ctx, drawn.is_some());
+        if waiting.is_none() {
+            // A line that wraps is two rows, and what is pinned then stands elsewhere: such a page is always drawn whole.
+            let part = if one_row { page_shift(ctx, pin_lines + 1, page.saturating_sub(pin_lines).max(1), drawn, top) } else { None };
+            if part.is_none() {
+                term::print(ctx, "\x1b[H"); // home - repaint over the old frame, no clear-to-black
+                pin_lines = pinned(ctx);
+            }
+            let page = page.saturating_sub(pin_lines).max(1);
+            let max_top = total.saturating_sub(page);
+            let end = (top + page).min(total);
+            if top > max_top { top = max_top; }
+            drawn = Some(top);
+            for i in part.clone().unwrap_or(top..end) { render(ctx, i); }
+            // Status line (no trailing newline so it parks at the bottom). Scroll keys lead,
+            // since holding Up/Down scrolls smoothly (typematic auto-repeat). ESC[J after it
+            // wipes any rows left over from a taller previous frame (e.g. the short last page).
+            // Everything the frame buffered goes out before the status line, so the status line is last
+            // on screen as well as last in the code.
+            end_frame(ctx);
+            if part.is_some() { term::print(ctx, STATUS_ROW); }
+            term::print_fmt(ctx, format_args!(
+                // THE ADVERTISED SET IS THE IMPLEMENTED SET, and it got there by shrinking the second
+                // one rather than lengthening the line.
+                //
+                // This used to read `up/down or j/k: scroll  space: page down  b: page up  g/G: top/end
+                // q: quit`, which was honest about a key set that had accumulated `less` habits nobody
+                // decided on. Two of them had to go regardless: **`b` is `[b] background`** in the job
+                // control design, and one letter cannot mean both "back" and "background" in the same
+                // shell - that is the rule `q` established, that the LETTER is the mnemonic. `f` was a
+                // second name for space. `g`/`G` had no mnemonic at all and leaned on an upper/lower
+                // case distinction the house style avoids; Home and End say what they do.
+                //
+                // What is left is what a reader would guess: arrows, PgUp/PgDn (and space, the one
+                // habit worth keeping - every thumb goes there), Home/End, and `q`.
+                //
+                // IT ALSO HAS TO FIT. This line is written at the bottom of a frame the pager just sized
+                // to the screen; a status line that WRAPS pushes the whole frame up by a row and makes
+                // the count it is printing wrong. 77 columns at four digits, which leaves room on the
+                // 80-column terminal that is the narrowest anybody uses.
+                "[ lines {}-{} of {} ] [up/down] scroll [PgUp/PgDn] page [Home/End] ends [q] quit",
+                top + 1, end, total));
+            term::print(ctx, "\x1b[J");
+        }
         // Read one command key (arrows/PageUp/Down arrive as escape sequences).
         let mut down = 0i64; // signed line delta to apply; isize via i64 to allow page jumps
         let mut quit = false;
         let mut to_top = false;
         let mut to_bottom = false;
-        match ctx.console_read() {
+        match waiting.unwrap_or_else(|| ctx.console_read()) {
             // Space pages forward - the one `less` habit kept, because it collides with nothing and
             // is what a reader's thumb does unprompted. `f`, `b`, `j`, `k`, `g` and `G` are gone:
             // see the status line above for which of them were a naming conflict and which were
@@ -10133,8 +10191,8 @@ fn hw_gather(ctx: &ShellCtx, f: &mut HwFacts) {
                     }
                     // Its class has a driver, which took the first such device.
                     Some(k) => {
-                        r.driver = HwText::of(format_args!("-"));
-                        r.state = "not driven";
+                        r.driver = HwText::of(format_args!("{}", NO_DRIVER));
+                        r.state = NOT_IN_USE;
                         r.takes = HwText::of(format_args!("{}", drv_name[k].as_str()));
                     }
                     // The IOMMU is the kernel's own (AMD-Vi, CLAUDE.md 6.4): it is driven, by no service.
@@ -10143,9 +10201,9 @@ fn hw_gather(ctx: &ShellCtx, f: &mut HwFacts) {
                         r.state = "in use";
                     }
                     None => {
-                        r.driver = HwText::of(format_args!("-"));
-                        // A bridge is the bus itself: the firmware set it up, and there is nothing for a driver to do.
-                        r.state = if d.class >> 16 == 0x06 { "not needed" } else { "no driver" };
+                        let (driver, state) = if d.class >> 16 == 0x06 { (NOT_NEEDED, SET_BY_FIRMWARE) } else { (NO_DRIVER, NOT_IN_USE) };
+                        r.driver = HwText::of(format_args!("{}", driver));
+                        r.state = state;
                     }
                 }
                 // The configuration space's interrupt LINE, which 255 means "not connected" - printed as
@@ -10227,16 +10285,16 @@ fn hw_gather(ctx: &ShellCtx, f: &mut HwFacts) {
         let package = pkg[..np].iter().find(|(w, _)| matches!(w, HwPkg::Usb(v, p) if (*v, *p) == (d.vid, d.pid)));
         r.packaged = package.is_some();
         r.driver = if let Some((_, name)) = package { *name } else { match d.kind {
-            devlist::OTHER => HwText::of(format_args!("-")),
+            devlist::OTHER => HwText::of(format_args!("{}", NO_DRIVER)),
             devlist::FUNCTION => (0..nu).find(|&u| (usb_ids[u].0, usb_ids[u].1) == (d.vid, d.pid))
-                .map_or(HwText::of(format_args!("-")), |u| HwText::of(format_args!("{}", usb_drv[u].as_str()))),
+                .map_or(HwText::of(format_args!("{}", NO_DRIVER)), |u| HwText::of(format_args!("{}", usb_drv[u].as_str()))),
             _ => {
                 r.hw = (0..nd).find(|&k| drv_name[k].as_str() == host.as_str()).map_or(0, |k| drv_hw[k]);
                 HwText::of(format_args!("{}", host.as_str()))
             }
         } };
         r.state = if d.state == devlist::OFF { "off" }
-            else if r.driver.as_str() == "-" { "no driver" }
+            else if r.driver.as_str() == NO_DRIVER { NOT_IN_USE }
             else { hw_running(ctx, r.driver.as_str()) };
         let v = hw_usb_vendor(d.vid).unwrap_or("");
         r.detail = HwText::of(format_args!("{}{}on {}, port {}{}", v, if v.is_empty() { "" } else { ", " },
@@ -10411,8 +10469,8 @@ fn hw_machine_line(ctx: &ShellCtx, out: &mut Out, f: &HwFacts) {
 /// How many devices have a driver, and what could not be asked or did not fit.
 fn hw_counts(ctx: &ShellCtx, out: &mut Out, f: &HwFacts) {
     // A bridge is counted neither way.
-    let devices = f.rows[..f.n].iter().filter(|r| matches!(r.section, "pci" | "soc" | "display" | "usb") && r.state != "not needed");
-    let without = devices.clone().filter(|r| r.driver.as_str() == "-").count();
+    let devices = f.rows[..f.n].iter().filter(|r| matches!(r.section, "pci" | "soc" | "display" | "usb") && r.state != SET_BY_FIRMWARE);
+    let without = devices.clone().filter(|r| r.driver.as_str() == NO_DRIVER).count();
     let with = devices.count() - without;
     out.line(ctx, "");
     out.line_fmt(ctx, format_args!(
@@ -10430,7 +10488,7 @@ fn hw_overview(ctx: &ShellCtx, out: &mut Out, f: &HwFacts) {
     hw_machine_line(ctx, out, f);
     out.line(ctx, "");
     let rows = &f.rows[..f.n];
-    let widest = |of: fn(&HwRow) -> u8, least: usize| rows.iter().filter(|r| r.state != "not needed").map(|r| of(r) as usize).fold(least, usize::max);
+    let widest = |of: fn(&HwRow) -> u8, least: usize| rows.iter().filter(|r| r.state != SET_BY_FIRMWARE).map(|r| of(r) as usize).fold(least, usize::max);
     let (wd, wk, wn) = (widest(|r| r.device.n, 6), widest(|r| r.kind.n, 4), widest(|r| r.driver.n, 6));
     out.line_fmt(ctx, format_args!("{:<8} {:<wd$} {:<wk$} {:<wn$} {:<11} {}", "SECTION", "DEVICE", "KIND", "DRIVER", "STATE", "DETAIL"));
     for sec in HW_SECTIONS.iter().filter(|s| hw_section_present(f, s)) {
@@ -10450,7 +10508,7 @@ fn hw_overview(ctx: &ShellCtx, out: &mut Out, f: &HwFacts) {
         }
         let mut idle = 0usize;
         for r in of_sec {
-            if r.state == "not needed" { idle += 1; continue; }
+            if r.state == SET_BY_FIRMWARE { idle += 1; continue; }
             // Its interrupt line is for `hardware pci` and `hardware interrupts`.
             let detail = r.detail.as_str();
             let detail = detail.split(", IRQ line").next().and_then(|d| d.split(", no IRQ line").next()).unwrap_or(detail);
@@ -10494,9 +10552,10 @@ fn hw_print(ctx: &ShellCtx, out: &mut Out, f: &HwFacts, mask: u8, explicit: bool
             });
             continue;
         }
-        out.line_fmt(ctx, format_args!("  {:<wd$} {:<wk$} {:<wn$} {:<11} {}", "DEVICE", "KIND", "DRIVER", "STATE", "DETAIL"));
+        let ws = rows.clone().map(|r| r.state.len()).fold(11, usize::max);
+        out.line_fmt(ctx, format_args!("  {:<wd$} {:<wk$} {:<wn$} {:<ws$} {}", "DEVICE", "KIND", "DRIVER", "STATE", "DETAIL"));
         for r in rows {
-            out.line_fmt(ctx, format_args!("  {:<wd$} {:<wk$} {:<wn$} {:<11} {}",
+            out.line_fmt(ctx, format_args!("  {:<wd$} {:<wk$} {:<wn$} {:<ws$} {}",
                 r.device.as_str(), r.kind.as_str(), r.driver.as_str(), r.state, r.detail.as_str()));
         }
     }
@@ -10816,12 +10875,16 @@ fn hw_why(ctx: &ShellCtx, out: &mut Out, r: &HwRow) {
         return;
     }
     if r.state == "not driven" {
+        out.line_fmt(ctx, format_args!("{} ({}) was given to {}, which has no driver for this chip", dev, r.kind.as_str(), name));
+        return;
+    }
+    if !r.takes.as_str().is_empty() {
         out.line_fmt(ctx, format_args!(
             "{} ({}) has no service: {} drives the FIRST device of this class on the bus, and a driver here drives one device",
             dev, r.kind.as_str(), r.takes.as_str()));
         return;
     }
-    if r.state == "not needed" {
+    if r.state == SET_BY_FIRMWARE {
         out.line_fmt(ctx, format_args!("{} is a {}: part of the bus itself, which the firmware set up, so it needs no driver", dev, r.kind.as_str()));
         return;
     }
@@ -10829,7 +10892,7 @@ fn hw_why(ctx: &ShellCtx, out: &mut Out, r: &HwRow) {
         out.line_fmt(ctx, format_args!("{} is driven by the installed package {}: its contract names this device, and the operator approved it at install", dev, name));
         return;
     }
-    if name == "-" {
+    if name == NO_DRIVER {
         match r.pci {
             Some(d) => out.line_fmt(ctx, format_args!(
                 "{} ({}) has no service: nothing in this image asks the supervisor for class {:#08x}", dev, r.kind.as_str(), d.class)),
@@ -10889,7 +10952,7 @@ fn hw_report(ctx: &ShellCtx, out: &mut Out, f: &HwFacts) {
     out.line(ctx, "events");
     let _ = hw_events(ctx, out, f);
     for r in f.rows[..f.n].iter().filter(|r| matches!(r.section, "pci" | "soc" | "display" | "usb")) {
-        if r.driver.as_str() == "-" { continue; }
+        if matches!(r.driver.as_str(), NO_DRIVER | NOT_NEEDED) { continue; }
         out.line(ctx, "");
         hw_device(ctx, out, r);
     }
@@ -10938,14 +11001,12 @@ fn build_hw_inventory(ctx: &ShellCtx, f: &HwFacts) -> Table {
         };
         // With no answer from the supervisor every driver reads as absent, and that is not what is known.
         let state = match r.state {
-            "not needed" | "in use" => r.state,
+            SET_BY_FIRMWARE | "in use" => r.state,
             _ if !f.drivers_known => "not known",
-            // Its class has a driver here, which drives another device: this one has none.
-            "not driven" if r.driver.as_str() == "-" => "no driver",
             s => s,
         };
         let row = [t.intern(bus.as_bytes()), at, t.intern(id.as_str().as_bytes()), class, maker.map_or(Value::Empty, |m| t.intern(m.as_bytes())), t.intern(r.kind.as_str().as_bytes()),
-            if matches!(r.driver.as_str(), "" | "-") { Value::Empty } else { t.intern(r.driver.as_str().as_bytes()) }, t.intern(state.as_bytes())];
+            if r.driver.as_str() == NO_DRIVER && !f.drivers_known { t.intern(b"not known") } else { t.intern(r.driver.as_str().as_bytes()) }, t.intern(state.as_bytes())];
         t.add_row(&row);
     }
     if t.overflow() { term::println(ctx, "hardware inventory: more devices than a table holds - the list is not all of them"); }
@@ -11001,8 +11062,10 @@ fn build_hw_problems(ctx: &ShellCtx, f: &HwFacts) -> Table {
             "not running" => add(&mut t, "error", dev, "driver not running",
                 format_args!("{} is not running, so nothing serves this device", name)),
             "not driven" => add(&mut t, "notice", dev, "not driven",
+                format_args!("it was given to {}, which has no driver for this chip", name)),
+            NOT_IN_USE if !r.takes.as_str().is_empty() => add(&mut t, "notice", dev, "not driven",
                 format_args!("{} drives the first device of this class, and one device only", r.takes.as_str())),
-            "no driver" => add(&mut t, "notice", dev, "no driver",
+            NOT_IN_USE => add(&mut t, "notice", dev, "no driver",
                 format_args!("{} - nothing in this image or installed asks for it", r.kind.as_str())),
             _ => {}
         }
@@ -19677,7 +19740,7 @@ fn paginate_bytes(ctx: &ShellCtx, b: &[u8]) -> Option<usize> {
         return Some(total);
     }
     let frame = core::cell::RefCell::new(FrameBuf::new());
-    line_pager(ctx, total, rows,
+    line_pager(ctx, total, rows, true, // `paginate_line` cuts each at the screen's width
         &|_| 0,
         &|c, i| { let mut f = frame.borrow_mut(); paginate_line(c, &mut f, lines.line(i), cols); },
         &|c| frame.borrow_mut().flush(c));
@@ -19700,8 +19763,9 @@ fn paginate_bytes(ctx: &ShellCtx, b: &[u8]) -> Option<usize> {
 fn paginate_table(ctx: &ShellCtx, t: &Table,
                   pinned_extra: &dyn Fn(&ShellCtx, &mut FrameBuf) -> usize,
                   extra_hint: usize) -> bool {
-    let (rows, _cols) = ctx.console_dims();
+    let (rows, cols) = ctx.console_dims();
     let rows = if rows == 0 { 24 } else { rows as usize };
+    let cols = if cols == 0 { 80 } else { cols as usize };
     let w = t.grid_widths();
     // Fits unpaged: the pinned block, the column header, and a line of slack.
     if t.nrows() + extra_hint + 2 <= rows {
@@ -19720,7 +19784,7 @@ fn paginate_table(ctx: &ShellCtx, t: &Table,
     // syscalls per row - over a hundred console messages per keypress against a 16-deep queue - so
     // holding a scroll key outran the sink and the keyboard went unresponsive.
     let frame = core::cell::RefCell::new(FrameBuf::new());
-    line_pager(ctx, t.nrows(), rows,
+    line_pager(ctx, t.nrows(), rows, w.iter().take(t.ncols()).sum::<usize>() + 2 * t.ncols() < cols,
         &|c| {
             let mut f = frame.borrow_mut();
             let extra = pinned_extra(c, &mut f);
