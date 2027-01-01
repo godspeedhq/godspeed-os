@@ -1,7 +1,7 @@
 # 282. Several drives: names from the hardware, one in use, and what each holds
 
-**Status: OPEN.** 2027-01-01. Steps 1, 2 and 3 of [what to build](#what-to-build) are built, the third in QEMU only so far. Which drive is in use is written on it. Only that one, or drive 0 while none is, can be
-changed or opened by a path.
+**Status: OPEN.** 2027-01-01. Steps 1 to 4 of [what to build](#what-to-build) are built, the fourth in QEMU only so far. Which drive is in use is written on it, and any other that holds GSFS is reached by
+a path that names it.
 
 ## The list
 
@@ -106,13 +106,15 @@ already empty.
    - One pulled out is not listed, and is still counted, so the others keep their names and numbers. One put in its place is asked what it is before anything is read from it.
    - A disc drive's number comes after the disks', so it goes up by one when a disk is added.
    - Left: a USB stick beside a SATA disk (`backlog/276`), a second disc drive, and the SD card.
-3. **Built 2027-01-01, in QEMU.** The mark that says "in use", which `drives use` writes and formatting does not (`docs/drives.md` 5). `fs` uses the marked one, and none where there is not exactly
+3. **Built 2027-01-01**, in QEMU, and on the X201 and the T630, where `drives use ssd` was typed once and held over a restart. The mark that says "in use", which `drives use` writes and formatting does not (`docs/drives.md` 5). `fs` uses the marked one, and none where there is not exactly
    one. No disk had the mark before, so **each machine needs `drives use` once**, and says so until then.
    - Tried with two GSFS drives, another system's and a disc: chosen, found again, moved at a restart, taken back, two marked at once, and the disk driver killed while the drive in use is not the first.
    - `drives flash` and `drives reset` now send the drive's number, and `fs` erases nothing when it is not the one it would write to. Before, `fs` erased "the drive", whichever it was turned to.
    - A disk exchanged while the machine runs is seen by the driver, which then answers nothing for it until `fs` has looked at the marks again. **Not tried:** QEMU was not made to exchange one.
    - Every drive's first blocks are read at the start now, so one that answers slowly makes the start slower. Not measured on a machine with several.
-4. The list and the questions as above, and paths to the others.
+4. **Built 2027-01-01, in QEMU.** Paths to the other drives, and every command that changes or checks one (`docs/drives.md` 3 and 4). The request carries the drive's number before it (`OP_ON` in
+   `services/fs`). A number is not the drive: where a disk is pulled and another gets its number between two requests of one command, the second goes to the other disk. `fs` asks what is there each
+   time it opens one, and a request that fails closes it, but it has no mark to know the disk by, as it has for the one in use. Left: `drives show`, and the parts of a drive (`ssd2.2:`).
 5. The stick the machine was started from: how the system knows which one it was is not looked at yet.
 
 An NVMe disk has no driver at all, which is separate work: a machine whose only disks are NVMe starts with no storage.

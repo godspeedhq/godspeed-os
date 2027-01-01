@@ -339,6 +339,8 @@ const OP_DISC_READ: u8 = 35;
 const OP_DISK: u8 = 36;
 /// [op, 0, which:u8]: put that disk in use, which marks it and takes the mark from any other. Nothing else on them is changed.
 const OP_USE: u8 = 37;
+/// [tag, OP_ON, which:u8, tag, op, ...] - the request after it is for that drive (`gs::fs::request`), which is opened beside the one in use.
+const OP_ON: u8 = 38;
 /// In a superblock's flags: this is the drive in use. `drives use` puts it there, and formatting does not (`backlog/282`).
 const FLAG_IN_USE: u32 = 1;
 /// It is to be the one in use from the next start: `drives use` while another is in use. A start that finds it on one drive makes that the one in use.
@@ -406,12 +408,63 @@ const FS_FOREIGN: u8 = 6;    // the disk carries someone else's partition table 
 pub struct Disk {
     ctx: ServiceContext,
     part: core::cell::Cell<parts::Part>,
-    /// Which disk of `block-driver`'s: 0, the one in use, but while another is being looked at (`beside`).
+    /// Which disk of `block-driver`'s: 0, the one in use, but while another is being looked at (`beside`) or served (`Visit`).
     drive: core::cell::Cell<u8>,
     /// Was `drive` named to `block-driver` as the one in use (`turn_to`)? Nothing is written otherwise.
     named: core::cell::Cell<bool>,
     /// Has this start been settled on a drive, or on none? After that a drive that is marked for the next start is left for it.
     begun: core::cell::Cell<bool>,
+    /// Is it another drive than the one in use that requests are for just now (`Visit`)?
+    visiting: core::cell::Cell<bool>,
+    /// For each drive closed with nothing lost, what `OP_SETTLE` answered for it: said again when it is opened again, or a copy to it would be made anew.
+    settled: core::cell::Cell<[Option<u64>; DISKS_MAX as usize]>,
+    /// How often `block-driver` has been found to have started again. It forgets every drive it was told of, so one opened before that is opened anew.
+    restarts: core::cell::Cell<u32>,
+}
+
+/// Where the requests of one volume go.
+#[derive(Clone, Copy)]
+struct Place { drive: u8, part: parts::Part, named: bool }
+
+/// A drive that is open beside the one in use, for paths like `1:photos`. There are `VISITS` of them, so that a copy between two such drives opens each once.
+/// A request for one more closes the one that was asked for longest ago, and what was open on it is opened again by whoever had it.
+struct Visit { vol: Option<Fs>, at: Place, asked: u64, restarts: u32 }
+const VISITS: usize = 2;
+
+impl Visit {
+    /// Close it, with what was written to it on the medium. What the drive said to that is the answer to nobody here: whoever wrote has asked (`OP_SETTLE`).
+    fn close(&mut self, ctx: &Disk) {
+        let home = ctx.go(self.at, true);
+        if let Some(f) = self.vol.as_mut() {
+            f.revoke_all_open(ctx);
+            // A `block-driver` that started again knows nothing of this drive, and whether all of it arrived cannot be said.
+            let known = self.restarts == ctx.restarts.get();
+            if known { let _ = f.durable_or_warn(ctx); }
+            let mut all = ctx.settled.get();
+            if let Some(s) = all.get_mut(self.at.drive as usize) { *s = (known && !f.io_error_seen.get()).then_some(f.epoch.get()); }
+            ctx.settled.set(all);
+        }
+        self.vol = None;
+        ctx.go(home, false);
+    }
+
+    /// Turn to drive `n`, open unless it is to be erased. `Ok` is where requests went before, for `Disk::go`. On `Err` they go there again.
+    fn open(&mut self, ctx: &Disk, n: u8, erase: bool, home: Option<&Fs>) -> Result<Place, &'static str> {
+        if self.vol.as_ref().is_some_and(|f| n != self.at.drive || erase || self.restarts != ctx.restarts.get() || f.io_error_seen.get() || f.replay_owed.get()) { self.close(ctx); }
+        let was = ctx.go(Place { drive: n, part: WHOLE, named: false }, true);
+        if self.vol.is_some() { ctx.go(self.at, true); return Ok(was); }
+        let done = if n >= DISKS_MAX { Err(E_NO_DRIVE) } else { ctx.turn_beside(n) }
+            .and_then(|()| if erase { Ok(()) } else { Fs::mount_this(ctx, &mut self.vol) });
+        self.at = ctx.place();
+        self.restarts = ctx.restarts.get();
+        if let Err(e) = done { self.vol = None; ctx.go(was, false); return Err(e); }
+        if let (Some(f), Some(h)) = (self.vol.as_mut(), home) {
+            f.clock.set(h.clock.get());
+            f.quiesced_until = h.quiesced_until;
+        }
+        if let (Some(f), Some(Some(e))) = (self.vol.as_ref(), ctx.settled.get().get(n as usize)) { f.epoch.set(*e); }
+        Ok(was)
+    }
 }
 
 /// Which drives have a mark, a bit for each.
@@ -448,6 +501,36 @@ impl Disk {
         got
     }
 
+    fn place(&self) -> Place { Place { drive: self.drive.get(), part: self.part.get(), named: self.named.get() } }
+
+    /// Every request from here on goes to `to`, which is another drive than the one in use when `visiting`. Returns where they went.
+    fn go(&self, to: Place, visiting: bool) -> Place {
+        let was = self.place();
+        self.drive.set(to.drive);
+        self.part.set(to.part);
+        self.named.set(to.named);
+        self.visiting.set(visiting);
+        was
+    }
+
+    /// Every request from here on is for drive `n`, which may be written to beside the one in use.
+    fn turn_beside(&self, n: u8) -> Result<(), &'static str> {
+        self.drive.set(n);
+        self.part.set(WHOLE);
+        self.named.set(false);
+        // Asking about the first is what makes the driver look for the others, and about this one whether it is still there.
+        let _ = block_rpc(self, &[BLK_DISK, 0]);
+        match block_rpc(self, &[BLK_DISK, n]) {
+            Some(r) if r.body().len() == 52 && r.body()[0] == BLK_OK && r.body()[1] != 0 && r.body()[1] & 0x80 == 0 => {}
+            Some(_) => return Err(E_NO_DRIVE),
+            None => return Err(E_IO),
+        }
+        match block_rpc(self, &[BLK_USE, n, 1]) {
+            Some(r) if r.body() == [BLK_OK] => { self.named.set(true); Ok(()) }
+            _ => Err(E_IO),
+        }
+    }
+
     /// Every request from here on is for drive `n`, and it is the one that may be written to. Its blocks are counted from its own first until `look`.
     fn turn_to(&self, n: u8) -> Result<(), &'static str> {
         self.turn_away();
@@ -468,6 +551,9 @@ impl Disk {
     /// before it is told that this is still the one in use. Requests of its own, since it is asked for in the middle of one.
     #[inline(never)]
     fn name_again(&self) -> bool {
+        self.restarts.set(self.restarts.get().wrapping_add(1));
+        // Another drive has no mark to know it by. The request fails, and the next one opens it anew.
+        if self.visiting.get() { return false; }
         let n = self.drive.get();
         let mut r = [0u8; BLK_CALL_MAX];
         // Asking about the first is what makes the driver look for the others.
@@ -938,6 +1024,7 @@ impl CheckWalk {
 /// fine and is legitimately raw). NEVER invite a reformat after this error: the data is intact and
 /// `drives flash` would destroy it (§3.12, data-loss footgun). Matched by value in the retry loop.
 const E_IO: &str = "storage unreadable (I/O error)";
+const E_NO_DRIVE: &str = "there is no such drive - `drives` lists them";
 const E_NONE: &str = "no drive is marked as in use: `drives use <drive>` chooses one";
 const E_SEVERAL: &str = "more than one drive is marked as in use: `drives use <drive>` chooses one";
 
@@ -964,7 +1051,10 @@ const MOUNT_RETRY_MS: u64 = 20;
 #[allow(unsafe_code)] // the exported entry symbol - see the crate attribute
 #[no_mangle]
 pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
-    let ctx = Disk { ctx, part: core::cell::Cell::new(WHOLE), drive: core::cell::Cell::new(0), named: core::cell::Cell::new(false), begun: core::cell::Cell::new(false) };
+    let ctx = Disk { ctx, part: core::cell::Cell::new(WHOLE), drive: core::cell::Cell::new(0), named: core::cell::Cell::new(false), begun: core::cell::Cell::new(false), visiting: core::cell::Cell::new(false),
+        settled: core::cell::Cell::new([None; DISKS_MAX as usize]), restarts: core::cell::Cell::new(0) };
+    let mut visits = [const { Visit { vol: None, at: Place { drive: 0, part: WHOLE, named: false }, asked: 0, restarts: 0 } }; VISITS];
+    let mut asked = 0u64;
     // Name this service in the trace ring. It cannot ask what it is called (identity is not ambient),
     // so a traced service says - see `sdk::trace` for why that costs nothing in trust.
     gs::trace::as_name(&ctx, "fs");
@@ -1299,11 +1389,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                         clock_push_seen = true;
                         ctx.log("fs: wall clock received from `time` - entries written from now on carry a date");
                     }
-                    if let Some(f) = fs.as_ref() {
-                        let mut b = [0u8; 8];
-                        b.copy_from_slice(&pl[1..9]);
-                        f.clock_push(&ctx, i64::from_le_bytes(b));
-                    }
+                    let mut b = [0u8; 8];
+                    b.copy_from_slice(&pl[1..9]);
+                    for f in fs.iter().chain(visits.iter().filter_map(|v| v.vol.as_ref())) { f.clock_push(&ctx, i64::from_le_bytes(b)); }
                 }
                 continue;
             }
@@ -1349,10 +1437,37 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 }
             }
         }
+        let p = msg.payload_bytes();
+        let op = match p.get(1).map_or(0, |o| o & 0x7F) { OP_ON => p.get(4).map_or(0, |o| o & 0x7F), op => op };
+        // `drives use` writes marks to other drives, and a shutdown waits for nobody: neither leaves one open. Nor is one drive ever open twice, when the
+        // one in use was away and is back.
+        for v in visits.iter_mut().filter(|v| v.vol.is_some()) {
+            if badge.is_none() && matches!(op, OP_USE | OP_QUIESCE) || fs.is_some() && v.at.drive == ctx.drive.get() { v.close(&ctx); }
+        }
+        asked += 1;
+        let theirs = badge.and_then(|b| Some((visits.iter_mut().find(|v| v.vol.as_ref().is_some_and(|f| f.open_path(b.0).is_some()))?, b)));
+        if let Some((visit, (rid, right))) = theirs {
+            visit.asked = asked;
+            let home = ctx.go(visit.at, true);
+            serve_filecap(&ctx, &mut visit.vol, rid, right, false, p, reply, &mut reply_fails);
+            visit.at = ctx.place();
+            ctx.go(home, false);
+            gs::cap::remove(&ctx, reply);
+            continue;
+        }
+        if let Some((n, p)) = elsewhere(p).filter(|(n, _)| badge.is_none() && !(fs.is_some() && *n == ctx.drive.get())) {
+            let at = (0..VISITS).min_by_key(|&i| (visits[i].at.drive != n || visits[i].vol.is_none(), visits[i].vol.is_some(), visits[i].asked)).unwrap_or(0);
+            visits[at].asked = asked;
+            serve_elsewhere(&ctx, &mut visits[at], fs.as_ref(), n, p, reply, &mut reply_fails, &mut lose);
+            gs::cap::remove(&ctx, reply);
+            continue;
+        }
+        // What names the drive in use is an ordinary request.
+        let p = if badge.is_none() && p.get(1) == Some(&OP_ON) { p.get(3..).unwrap_or(&[]) } else { p };
         match badge {
             Some((rid, right)) => serve_filecap(&ctx, &mut fs, rid, right, storage_unreadable,
-                                                msg.payload_bytes(), reply, &mut reply_fails),
-            None => serve(&ctx, &mut fs, capacity, storage_unreadable, msg.payload_bytes(), reply,
+                                                p, reply, &mut reply_fails),
+            None => serve(&ctx, &mut fs, capacity, storage_unreadable, p, reply,
                           &mut reply_fails, &mut lose),
         }
         gs::cap::remove(&ctx, reply);
@@ -1787,6 +1902,44 @@ fn reply_nonblocking<E>(r: Result<(), E>, ctx: &Disk, fails: &mut u32) {
     }
 }
 
+/// The drive a request names, and the request without that: one in `OP_ON`, and one that erases, which has its drive in itself.
+fn elsewhere(p: &[u8]) -> Option<(u8, &[u8])> {
+    match (p.get(1)? & 0x7F, p.get(2)) {
+        (OP_ON, Some(&n)) => Some((n, p.get(3..)?)),
+        (OP_FLASH, Some(&ll)) => Some((*p.get(3 + (ll as usize).min(LABEL_MAX))?, p)),
+        (OP_RESET, Some(&n)) => Some((n, p)),
+        _ => None,
+    }
+}
+
+/// Serve a request for drive `n`, which is not the one in use.
+#[inline(never)]
+fn serve_elsewhere(ctx: &Disk, visit: &mut Visit, home: Option<&Fs>, n: u8, p: &[u8], reply: gs::cap::Cap, reply_fails: &mut u32, lose: &mut LoseReply) {
+    let op = p.get(1).map_or(0, |o| o & 0x7F);
+    let erase = matches!(op, OP_FLASH | OP_RESET);
+    // While the machine is going down nothing is opened that could be written to.
+    let opened = if home.is_some_and(|f| f.quiesced_until > gs::task::epoch_secs_monotonic(ctx)) { Err("the machine is shutting down or rebooting") }
+        // These are about the machine's drives, not about one.
+        else if matches!(op, OP_ON | OP_USE | OP_QUIESCE | OP_DISK | OP_DISC | OP_DISC_READ) { Err("not a request for a drive") }
+        else { visit.open(ctx, n, erase, home) };
+    let was = match opened {
+        Ok(was) => was,
+        Err(e) => {
+            ctx.log_fmt(format_args!("fs: drive {} cannot be opened: {}", n, e));
+            let mut out = [0u8; 2 + FS_ERR_REASON_MAX];
+            (out[0], out[1]) = (p.first().copied().unwrap_or(0), FS_ERR);
+            let k = e.len().min(FS_ERR_REASON_MAX);
+            out[2..2 + k].copy_from_slice(&e.as_bytes()[..k]);
+            reply_nonblocking(gs::ipc::try_send_to(ctx, reply, &Message::from_bytes(&out[..2 + k])), ctx, reply_fails);
+            return;
+        }
+    };
+    let capacity = drive_blocks(ctx).unwrap_or(0);
+    serve(ctx, &mut visit.vol, capacity, false, p, reply, reply_fails, lose);
+    visit.at = ctx.place();
+    ctx.go(was, false);
+}
+
 fn serve(ctx: &Disk, vol: &mut Option<Fs>, capacity: u64, unreadable: bool, p: &[u8], reply: gs::cap::Cap,
          reply_fails: &mut u32, lose: &mut LoseReply) {
     // Split the CORRELATION TAG off the front. A name-addressed request carries one byte the client
@@ -1832,7 +1985,8 @@ fn serve(ctx: &Disk, vol: &mut Option<Fs>, capacity: u64, unreadable: bool, p: &
         // event left up to 64 band slots live, and a holder's next use answered "no such file" for a
         // file that exists (backlog/90 D26).
         if let Some(old) = vol.as_mut() { old.revoke_all_open(ctx); }
-        match Fs::mount_into(ctx, vol) {
+        let again = if ctx.visiting.get() { ctx.turn_beside(ctx.drive.get()).and_then(|()| Fs::mount_this(ctx, vol)) } else { Fs::mount_into(ctx, vol) };
+        match again {
             Ok(()) => {
                 len = 0;
                 serve_once(ctx, vol, capacity, unreadable, p, tag, reply, &mut out[1..], &mut len, Caller::Client);
@@ -2080,7 +2234,7 @@ fn serve_once(ctx: &Disk, vol: &mut Option<Fs>, capacity: u64, unreadable: bool,
                 ctx.log_fmt(format_args!("fs: flash requested (capacity {} sectors, forced {})", capacity, forced));
             }
             let ll = if p.len() >= 2 { (p[1] as usize).min(LABEL_MAX) } else { 0 };
-            if !aim(ctx, vol, p.get(2 + ll)) { send(&[FS_ERR]); return; }
+            if !aim(ctx, p.get(2 + ll)) { send(&[FS_ERR]); return; }
             if capacity == 0 {
                 // Named, not silent: this was one of two OP_FLASH paths that replied FS_ERR without a
                 // word, so "drives: flash FAILED (no disk, or disk too small)" was the only thing an
@@ -2155,7 +2309,7 @@ fn serve_once(ctx: &Disk, vol: &mut Option<Fs>, capacity: u64, unreadable: bool,
         OP_RESET => {
             // Wipe BOTH superblock copies (primary @0 and backup @capacity-1), else mount would
             // "recover" the just-reset filesystem from the surviving backup.
-            if !aim(ctx, vol, p.get(1)) || capacity == 0 { send(&[FS_ERR]); }
+            if !aim(ctx, p.get(1)) || capacity == 0 { send(&[FS_ERR]); }
             else {
                 // Same protection as OP_FLASH: reset zeroes block 0, which on a foreign disk is the
                 // partition table / boot sector. Refuse unless explicitly forced.
@@ -5872,15 +6026,11 @@ fn drop_mount(ctx: &Disk, vol: &mut Option<Fs>) {
     *vol = None;
 }
 
-/// A request that erases names its drive, and is only for the one in use, or for any while none is. What it was meant for and what would be
-/// written to are then the same drive, whatever came or went between the question and the answer.
-fn aim(ctx: &Disk, vol: &Option<Fs>, which: Option<&u8>) -> bool {
-    let sure = match which {
-        Some(&n) if vol.is_some() => ctx.drive.get() == n,
-        Some(&n) => n < DISKS_MAX && ctx.turn_to(n).is_ok(),
-        None => false,
-    };
-    if !sure { ctx.log("fs: nothing was erased - the drive that was named is not there, or is not the one in use"); }
+/// A request that erases names its drive, and is only for the one `fs` is turned to, which is the one in use or the one just opened for it. What it was
+/// meant for and what would be written to are then the same drive, whatever came or went between the question and the answer.
+fn aim(ctx: &Disk, which: Option<&u8>) -> bool {
+    let sure = ctx.named.get() && which == Some(&ctx.drive.get());
+    if !sure { ctx.log("fs: nothing was erased - the drive that was named is not the one that would be"); }
     sure
 }
 

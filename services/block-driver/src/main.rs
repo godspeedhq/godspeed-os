@@ -306,9 +306,10 @@ const OP_DISC_READ: u8 = 9;
 ///
 /// WHICH DISK A REQUEST IS FOR: the last byte of its block number, or for OP_CAPACITY, OP_FLUSH and the two here a byte after the operation. 0, or no byte, is disk 0.
 const OP_DISK: u8 = 10;
-/// [OP_USE, which:u8] -> [STATUS_OK]: that disk is the one in use, and no other is written to.
+/// [OP_USE, which:u8, beside:u8] -> [STATUS_OK]: `fs` has looked at that disk, so it may be written to. With `beside` 1, the ones named before it may be too;
+/// with 0, or no byte, no other.
 const OP_USE: u8 = 11;
-/// Beside the disk's number in a request: it is for the one in use. Every write has it. A driver that started again has been told of none, and its
+/// Beside the disk's number in a request: it is for one that `fs` has named. Every write has it. A driver that started again has been told of none, and its
 /// numbers may be other than the last one's, so it answers `STATUS_UNNAMED` until `fs` has found its own mark again and asked `OP_USE`.
 const IN_USE: u8 = 0x80;
 /// The most disks there can be.

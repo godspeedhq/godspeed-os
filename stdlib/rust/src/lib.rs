@@ -85,6 +85,7 @@ pub mod driver;
 #[cfg(not(test))] pub mod trace;
 #[cfg(not(test))] pub mod record;
 #[cfg(not(test))] pub mod fs;
+#[cfg(not(test))] pub mod drive;
 #[cfg(not(test))] pub mod io;
 #[cfg(not(test))] pub mod net;
 #[cfg(not(test))] pub mod resource;

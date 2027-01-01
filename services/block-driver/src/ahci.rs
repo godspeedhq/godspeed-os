@@ -1199,7 +1199,10 @@ pub fn run(ctx: &ServiceContext, hba: &Registers) -> ! {
             }
             crate::OP_USE => {
                 let there = disks.get(disk_of(body)).is_some_and(Option::is_some);
-                if there { for (i, d) in disks.iter().enumerate() { if let Some(d) = d { d.used.set(if i == disk_of(body) { Used::Yes } else { Used::No }); } } }
+                let beside = body.get(2) == Some(&1);
+                for (i, d) in disks.iter().enumerate().filter(|_| there) {
+                    if let Some(d) = d { if i == disk_of(body) { d.used.set(Used::Yes) } else if !beside { d.used.set(Used::No) } }
+                }
                 to.send(ctx, &[if there { crate::STATUS_OK } else { crate::STATUS_ERR }]);
             }
             _ => match disks.get(disk_of(body)).and_then(Option::as_ref) {

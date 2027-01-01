@@ -75,7 +75,7 @@ gsh> drives
   disc: read only
 ```
 
-(The models are examples.) **Every SATA disk is listed** (2027-01-01, `backlog/282`). Only the one in use can be changed, checked, or opened by a path so far, or drive 0 while none is. Nothing is written to another.
+(The models are examples.) **Every SATA disk is listed** (2027-01-01, `backlog/282`). Any of them that holds GSFS can be opened by a path, checked and labelled, and any can be formatted, in use or not. Nothing is written to one that no command names.
 
 With none in use the list says so, and what to type:
 
@@ -95,10 +95,13 @@ gsh> read disc:Autorun.inf
 gsh> copy disc:setup.exe /users/default/setup.exe
 gsh> cd 1:
 gsh> dir WebrootInc:
+gsh> copy /users/default/a.jpg ssd2:photos/a.jpg
+gsh> read archive:notes.txt
 ```
 
 - The name is the drive's and not the disc's, so it is the same whatever is in it. A label goes with the disc.
 - In a label, large and small letters are the same. Quote one with a space in it: `"HOLIDAY 2026:"`. Two drives with one label are refused, and both are named.
+- `move` works within one drive. Between two it says to `copy` and then `delete`.
 - A name or a number comes before a label, so a disc labelled `ssd` cannot pass for the disk.
 - A path that names no drive is on the drive in use, as always; after `cd disc:` a relative one is on the disc.
 - Nothing on a disc can be changed: `delete disc:x` says so.

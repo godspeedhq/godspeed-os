@@ -215,6 +215,7 @@ const OP_FLASH: u8 = 21;
 const OP_LABEL: u8 = 22;
 const OP_RESET: u8 = 23;
 const OP_USE: u8 = 37;
+const OP_ON: u8 = 38;
 const OP_CHECK: u8 = 27; // fsck: rebuild bitmap+free from the tree, report CRC failures
 const OP_SCRUB: u8 = 29; // scrub: read-only CRC integrity sweep (reports, changes nothing)
 // large-file streaming ops (offset-addressed): create a sized file, then write/read chunks.
@@ -7529,11 +7530,11 @@ fn sub_help(ctx: &ShellCtx, util: &str, sub: &str) -> bool {
             ("drives reset <drive>", "un-format the drive of that name or number", "drives reset ssd"),
         ], false),
         ("drives", "check") => help_block(ctx, "drives check", "fsck: verify integrity + rebuild the bitmap/free count (does NOT erase)", &[
-            ("drives check", "check the only drive", "drives check"),
+            ("drives check", "check the drive in use", "drives check"),
             ("drives check <drive>", "check drive <drive>", "drives check ssd"),
         ], false),
         ("drives", "scrub") => help_block(ctx, "drives scrub", "read-only integrity sweep: verify every block's CRC, report (changes nothing; run periodically)", &[
-            ("drives scrub", "scrub the only drive", "drives scrub"),
+            ("drives scrub", "scrub the drive in use", "drives scrub"),
             ("drives scrub <drive>", "scrub drive <drive>", "drives scrub ssd"),
         ], false),
         _ => return false,
@@ -16857,8 +16858,8 @@ fn job_command(r: &JobRow, out: &mut [u8; 2 * PATH_MAX + 32]) -> usize {
     }
     let mut sink = Sink { buf: out, n: 0 };
     let _ = match r.kind {
-        KIND_CHECK => write!(sink, "drives check"),
-        KIND_SCRUB => write!(sink, "drives scrub"),
+        KIND_CHECK => write!(sink, "drives check{}{}", if r.slen > 0 { " " } else { "" }, str_of(&r.src[..r.slen]).trim_end_matches(':')),
+        KIND_SCRUB => write!(sink, "drives scrub{}{}", if r.slen > 0 { " " } else { "" }, str_of(&r.src[..r.slen]).trim_end_matches(':')),
         KIND_CHURN => write!(sink, "churn {}", r.total),
         KIND_SERVE => write!(sink, "serve {}{}{}", if r.secure { "secure " } else { "" }, str_of(&r.src[..r.slen]), str_of(&r.dst[..r.dlen])),
         KIND_DELETE_TREE => write!(sink, "delete {} recursive", str_of(&r.src[..r.slen])),
@@ -24376,18 +24377,22 @@ fn resolve_path(cwd: &str, input: &str, out: &mut [u8; PATH_MAX]) -> Option<usiz
         None if input.starts_with('/') => (None, input, ""),
         None => match drive_of(cwd) { Some((d, at)) => (Some(d), input, at), None => (None, input, cwd) },
     };
-    let root: &[u8] = match drive { None | Some(IN_USE) => b"/", Some("disc") => gs::fs::DISC.as_bytes(), Some(_) => return None };
-    out[..root.len()].copy_from_slice(root);
-    let mut len = root.len();
+    let mut len = match drive {
+        None | Some(IN_USE) => { out[0] = b'/'; 1 }
+        // `disc:`, or a drive by its number, `1:`.
+        Some(d) if is_drive_name(d) && d.len() <= 3 => { out[..d.len()].copy_from_slice(d.as_bytes()); out[d.len()] = b':'; d.len() + 1 }
+        Some(_) => return None,
+    };
+    let root = len;
     // Seed with the current directory unless the input is absolute.
     for comp in cwd.split('/').filter(|c| !c.is_empty()) {
-        push_comp(out, &mut len, root.len(), comp)?;
+        push_comp(out, &mut len, root, comp)?;
     }
     for comp in input.split('/').filter(|c| !c.is_empty()) {
         match comp {
             "." => {}
-            ".." => pop_comp(out, &mut len, root.len()),
-            _ => push_comp(out, &mut len, root.len(), comp)?,
+            ".." => pop_comp(out, &mut len, root),
+            _ => push_comp(out, &mut len, root, comp)?,
         }
     }
     Some(len)
@@ -24498,10 +24503,25 @@ fn drive_root(ctx: &ShellCtx, word: &str) -> Option<&'static str> {
         Which::Disc => Some("disc"),
         Which::Disk(i) if disks.in_use() == Some(i) => Some(IN_USE),
         Which::Disk(i) => {
-            term::println_fmt(ctx, format_args!("{}: it is not the drive in use, and its files cannot be reached yet", disks.called(i).as_str()));
+            use gs::fs::DiskHolds::*;
+            let d = disks.all[i].as_ref()?;
+            if matches!(d.holds, Ours | Marked | Next) { return NUMBERS.get(i).copied(); }
+            if d.holds == Theirs { term::println_fmt(ctx, format_args!("{}: it holds {}, which cannot be read yet", disks.called(i).as_str(), d.name())); }
+            else { term::println_fmt(ctx, format_args!("{}: {}", disks.called(i).as_str(), disk_note(d))); }
             None
         }
     }
+}
+
+/// The word `resolve_path` and `gs::fs` have for a drive that is not in use: its number.
+const NUMBERS: [&str; DISKS_MAX] = ["0", "1", "2", "3", "4", "5", "6", "7"];
+
+/// The same, for a command that changes drive `at` or looks it over: `1:`, and nothing for the one in use.
+fn drive_path(c: &Chosen) -> FixedStr<4> {
+    use core::fmt::Write;
+    let mut s = FixedStr::new();
+    if c.disk.holds != gs::fs::DiskHolds::InUse { let _ = write!(s, "{}:", c.at); }
+    s
 }
 
 /// Append a path component, with a '/' before it unless it is the first after the root, which is the first `root` bytes.
@@ -24899,7 +24919,12 @@ fn fs_raw(ctx: &ShellCtx, body: &[u8], max_secs: i64) -> Option<Message> {
     req[0] = tag;
     let n = body.len().min(req.len() - 1);
     req[1..1 + n].copy_from_slice(&body[..n]);
-    let msg = Message::from_bytes(&req[..1 + n]);
+    fs_raw_sent(ctx, tag, &req[..1 + n], max_secs)
+}
+
+/// The rest of `fs_raw`, for a request that has its tag.
+fn fs_raw_sent(ctx: &ShellCtx, tag: u8, req: &[u8], max_secs: i64) -> Option<Message> {
+    let msg = Message::from_bytes(req);
     drain_stale_fs_replies(ctx);
     // A9-4: abortable like `fs_request`, but NOT reacquiring: a stale fs cap returns None here and the
     // next command's `fs_request` reacquires.
@@ -24971,16 +24996,10 @@ fn op_is_mutating(op: u8) -> bool {
 
 /// Send an fs file-API request `[tag, op, path_len, path, data]` and return the reply, tag stripped.
 fn fs_request(ctx: &ShellCtx, op: u8, path: &[u8], data: &[u8]) -> Option<Message> {
-    let pl = path.len().min(255);
     let mut req = [0u8; 4096];
     let tag = next_fs_tag(ctx);
-    req[0] = tag;
-    req[1] = op;
-    req[2] = pl as u8;
-    req[3..3 + pl].copy_from_slice(&path[..pl]);
-    let dn = data.len().min(req.len() - 3 - pl);
-    req[3 + pl..3 + pl + dn].copy_from_slice(&data[..dn]);
-    let msg = Message::from_bytes(&req[..3 + pl + dn]);
+    let n = gs::fs::request(tag, op, path, data, &mut req)?;
+    let msg = Message::from_bytes(&req[..n]);
     // DELETE_TREE is the one genuinely slow operation routed through here; the rest are round trips.
     let secs = if op == OP_DELETE_TREE { FS_TREE_SECS } else { FS_ANSWER_SECS };
     drain_stale_fs_replies(ctx);          // an earlier abandoned reply must not be read as ours
@@ -25035,9 +25054,8 @@ fn fs_request(ctx: &ShellCtx, op: u8, path: &[u8], data: &[u8]) -> Option<Messag
         // The retry is a NEW request and needs its own tag - reusing the first one would accept the
         // dead instance's late reply as this one's answer, which is the whole class of bug being closed.
         let tag2 = next_fs_tag(ctx);
-        let mut req2 = req;
-        req2[0] = tag2;
-        let msg2 = Message::from_bytes(&req2[..3 + pl + dn]);
+        let n = gs::fs::request(tag2, op, path, data, &mut req)?;
+        let msg2 = Message::from_bytes(&req[..n]);
         // Same rule on the retry: never wait out an hour for a reply that was never sent.
         let second = ask_with_quit_notice(ctx, peer, &msg2, secs);
         if matches!(second, ReqOutcome::Aborted) {
@@ -25288,20 +25306,22 @@ fn ask_with_quit_notice(ctx: &ShellCtx, peer: &str, msg: &Message, max_secs: i64
 /// it cannot poll the console, so `q` is never seen and the only way out is cutting the power - which is
 /// exactly what happened on the Pi 2, whose FUA-per-write stick makes a full-tree fsck genuinely slow.
 /// Conventions rule 9 (a blocking command stays q-abortable) is not optional for the longest commands in
-/// the system; those are the ones that need it most. Sends exactly `[op]`, matching what fs expects here
-/// (`fs_request` would append a path-length byte).
-fn fs_op_q(ctx: &ShellCtx, op: u8) -> ReqOutcome {
+/// the system; those are the ones that need it most. `on` is the drive, as a path names it: `1:`, or nothing for the one in use.
+fn fs_op_q(ctx: &ShellCtx, op: u8, on: &str) -> ReqOutcome {
     const HINT_SECS: i64 = 2;    // must equal gs::call::NOTICE_AFTER_SECS, which decides when `[q] quit` prints (asserted below)
     const _: () = assert!(HINT_SECS == gs::call::NOTICE_AFTER_SECS); // the notice `gs` gives
     const MAX_SECS:  i64 = FS_FSCK_SECS; // check/scrub walk the TREE (check also the free bitmap), not every block - a real bound
+    let mut req = [0u8; 16];
     let tag = next_fs_tag(ctx);
-    let msg = Message::from_bytes(&[tag, op]);
+    let Some(n) = gs::fs::request(tag, op, on.as_bytes(), &[], &mut req) else { return ReqOutcome::Timeout };
+    let msg = Message::from_bytes(&req[..n]);
     drain_stale_fs_replies(ctx);
     let first = ask_with_quit_notice(ctx, "fs", &msg, MAX_SECS);
     match fs_take_tagged(ctx, tag, first, MAX_SECS) {
         ReqOutcome::Timeout if gs::cap::reacquire(ctx, "fs") => {
             let tag2 = next_fs_tag(ctx);
-            let msg2 = Message::from_bytes(&[tag2, op]);
+            let _ = gs::fs::request(tag2, op, on.as_bytes(), &[], &mut req);
+            let msg2 = Message::from_bytes(&req[..n]);
             let again = ask_with_quit_notice(ctx, "fs", &msg2, MAX_SECS);
             fs_take_tagged(ctx, tag2, again, MAX_SECS)
         }
@@ -25395,7 +25415,7 @@ impl LastWriteErr {
 fn fs_write_new(ctx: &ShellCtx, path: &[u8], total: u64) -> Option<gs::fs::Mark> {
     let mut g = ctx.fs();
     // Before the create, so nothing the disk loses falls between.
-    let mark = match g.mark() {
+    let mark = match g.mark_at(path) {
         Ok(m) => m,
         Err(e) => {
             ctx.last_write_err.borrow_mut().set_text(e.as_str());
@@ -28553,12 +28573,12 @@ fn delete_typed(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> 
 
 /// `drives check` / `drives scrub` typed.
 fn drives_typed(ctx: &ShellCtx, args: &[&str], argc: usize) -> Result<(), ShellError> {
-    if argc >= 3 && drive_to_change(ctx, args[2]).is_none() { return Err(ShellError::Unknown); }
+    let on = match args[2..argc] { [] => FixedStr::new(), [d, ..] => drive_path(&drive_to_change(ctx, d).ok_or(ShellError::Unknown)?) };
     let kind = if args[1] == "scrub" { KIND_SCRUB } else { KIND_CHECK };
-    match run_typed_as_job(ctx, kind, b"", b"") {
+    match run_typed_as_job(ctx, kind, on.as_str().as_bytes(), b"") {
         Some(r) => r,
-        None if kind == KIND_SCRUB => drives_scrub(ctx),
-        None => drives_check(ctx),
+        None if kind == KIND_SCRUB => drives_scrub(ctx, on.as_str()),
+        None => drives_check(ctx, on.as_str()),
     }
 }
 
@@ -29215,7 +29235,7 @@ fn cmd_delete(ctx: &ShellCtx, cwd: &Cwd, arg: &str, recursive: bool) -> Result<(
 fn delete_one(ctx: &ShellCtx, cwd: &Cwd, arg: &str, recursive: bool) -> Result<(), ShellError> {
     let mut buf = [0u8; PATH_MAX];
     let path = match resolve_or_err(ctx, cwd, arg, &mut buf) { Some(p) => p, None => return Err(ShellError::Unknown) };
-    if path == b"/" {
+    if path == b"/" || is_drive_top(path) {
         term::println(ctx, "delete: cannot delete the root directory");
         return Err(ShellError::Unknown);
     }
@@ -30172,10 +30192,10 @@ fn cmd_drives(ctx: &ShellCtx, args: &[&str], argc: usize) -> Result<(), ShellErr
         },
         // Neither destroys anything, so with no drive said it is the machine's own.
         "check"   => {
-            if argc < 3 || drive_to_change(ctx, args[2]).is_some() { drives_check(ctx) } else { Err(ShellError::Unknown) }
+            if argc < 3 { drives_check(ctx, "") } else { match drive_to_change(ctx, args[2]) { Some(d) => drives_check(ctx, drive_path(&d).as_str()), None => Err(ShellError::Unknown) } }
         }
         "scrub"   => {
-            if argc < 3 || drive_to_change(ctx, args[2]).is_some() { drives_scrub(ctx) } else { Err(ShellError::Unknown) }
+            if argc < 3 { drives_scrub(ctx, "") } else { match drive_to_change(ctx, args[2]) { Some(d) => drives_scrub(ctx, drive_path(&d).as_str()), None => Err(ShellError::Unknown) } }
         }
         // `drives help` / `drives version` and `drives <sub> help` are handled by the
         // generic per-utility intercept in `execute` (0_conventions.md).
@@ -30196,9 +30216,7 @@ struct Chosen { at: usize, called: FixedStr<8>, disk: gs::fs::Disk }
 fn drive_to_change(ctx: &ShellCtx, sel: &str) -> Option<Chosen> {
     let disks = disks_here(ctx)?;
     match drive_named(ctx, &disks, sel) {
-        // The one in use, or the first while none is.
-        Some(Which::Disk(i)) if i == disks.in_use().unwrap_or(0) => return disks.all[i].map(|disk| Chosen { at: i, called: disks.called(i), disk }),
-        Some(Which::Disk(i)) => term::println_fmt(ctx, format_args!("drives: {} cannot be changed or checked yet, only {} can; nothing was done", disks.called(i).as_str(), disks.called(disks.in_use().unwrap_or(0)).as_str())),
+        Some(Which::Disk(i)) => return disks.all[i].map(|disk| Chosen { at: i, called: disks.called(i), disk }),
         Some(Which::Disc) => term::println(ctx, "drives: disc is the CD or DVD drive, which is only read; nothing was done"),
         None => match disks.there().find(|(_, d)| disk_label(d).eq_ignore_ascii_case(sel) && !sel.is_empty()) {
             Some((i, _)) => term::println_fmt(ctx, format_args!("drives: '{}' is a label, and a drive is named here by its name or number: {}, or {}", sel, disks.called(i).as_str(), i)),
@@ -30490,7 +30508,7 @@ fn drives_reset(ctx: &ShellCtx, chosen: &Chosen, force: bool) -> Result<(), Shel
 /// free before:u64, duplicates:u32, path_len:u8, path] - "free before" is what the
 /// SUPERBLOCK claimed before the rebuild, so a repair that was NEEDED can be reported rather than only its
 /// result; "duplicates" counts entries that share a name in their folder, and "path" is the first (backlog/fixed/75).
-fn drives_check(ctx: &ShellCtx) -> Result<(), ShellError> {
+fn drives_check(ctx: &ShellCtx, on: &str) -> Result<(), ShellError> {
     // THE SHELL'S OWN CHECK, which offers only `[q]`: it is the shell parked in ONE `fs` request, with no
     // running state to hand to a service. Typed at the prompt, `drives check` runs as a job instead and its
     // notice offers `[b]` (`run_typed_as_job`); this is the form a script or a pipe runs, or when a job is
@@ -30498,7 +30516,7 @@ fn drives_check(ctx: &ShellCtx) -> Result<(), ShellError> {
     term::println(ctx, "drives check - walking the tree");
     // q-abortable: a tree walk on a slow stick takes seconds (bounded by FS_FSCK_SECS), and a shell
     // parked in a request it cannot leave cannot see the keystroke that asks it to stop (conventions rule 9).
-    match fs_op_q(ctx, OP_CHECK) {
+    match fs_op_q(ctx, OP_CHECK, on) {
         ReqOutcome::Aborted => {
             term::println(ctx, "drives: aborted (the filesystem finishes its pass in the background)");
             Err(ShellError::Unknown)
@@ -30564,10 +30582,10 @@ fn drives_check(ctx: &ShellCtx) -> Result<(), ShellError> {
 /// CRC, report, change NOTHING on disk (distinct from `check`, which repairs the bitmap). Run it
 /// on a schedule to catch latent bit-rot early; without redundancy it detects but cannot repair.
 /// Reply: [FS_OK, files:u32, dirs:u32, bad:u32, scanned:u64].
-fn drives_scrub(ctx: &ShellCtx) -> Result<(), ShellError> {
+fn drives_scrub(ctx: &ShellCtx, on: &str) -> Result<(), ShellError> {
     // q-abortable: a tree walk on a slow stick takes seconds (bounded by FS_FSCK_SECS), and a shell
     // parked in a request it cannot leave cannot see the keystroke that asks it to stop (conventions rule 9).
-    match fs_op_q(ctx, OP_SCRUB) {
+    match fs_op_q(ctx, OP_SCRUB, on) {
         ReqOutcome::Aborted => {
             term::println(ctx, "drives: aborted (the filesystem finishes its pass in the background)");
             Err(ShellError::Unknown)
@@ -30603,18 +30621,22 @@ fn drives_label(ctx: &ShellCtx, chosen: &Chosen, name: &str) -> Result<(), Shell
     let nb = name.as_bytes();
     if !label_ok(ctx, name) { return Err(ShellError::Unknown); }
     let ll = nb.len();
-    let mut req = [0u8; 2 + LABEL_MAX];
-    req[0] = OP_LABEL;
-    req[1] = ll as u8;
-    req[2..2 + ll].copy_from_slice(nb);
-    drain_stale_fs_replies(ctx);   // start from a clean channel (see the fn; `fs_raw` drains again, harmlessly)
-    match fs_raw(ctx, &req[..2 + ll], FS_ANSWER_SECS) {
+    let mut req = [0u8; 7 + LABEL_MAX];
+    let tag = next_fs_tag(ctx);
+    // [tag, op, length, label], after the drive's number unless it is the one in use.
+    let before = [tag, OP_ON, chosen.at as u8, tag, OP_LABEL, ll as u8];
+    let before = if chosen.disk.holds == gs::fs::DiskHolds::InUse { &before[3..] } else { &before[..] };
+    let n = before.len() + ll;
+    req[..before.len()].copy_from_slice(before);
+    req[before.len()..n].copy_from_slice(nb);
+    drain_stale_fs_replies(ctx);   // start from a clean channel (see the fn; `fs_raw_sent` drains again, harmlessly)
+    match fs_raw_sent(ctx, tag, &req[..n], FS_ANSWER_SECS) {
         Some(r) if r.payload_bytes().first() == Some(&FS_OK) => {
             let or = |l| if l == "" { "(no label)" } else { l };
             term::println_fmt(ctx, format_args!("{}: {} -> {}", chosen.called.as_str(), or(disk_label(&chosen.disk)), or(name)));
             Ok(())
         }
-        Some(_) => { term::println(ctx, "drives: label FAILED - only a GSFS drive that is in use has one to change"); Err(ShellError::Unknown) }
+        Some(_) => { term::println(ctx, "drives: label FAILED - only a GSFS drive has one to change"); Err(ShellError::Unknown) }
         None    => { term::println(ctx, "drives: storage unavailable (no fs?)"); Err(ShellError::Unknown) }
     }
 }

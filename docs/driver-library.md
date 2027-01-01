@@ -113,6 +113,8 @@ and why; read them for the reasoning, not to find out what the library contains.
   counters, `dwc2`'s sleep-accuracy sweep - and are documented as never the way to write a wait.
 - **`machine`** - what a driver knows about the machine it is in: battery, charger, lid, fan, how hot. Its contract says
   `machine_facts = true`, and `hardware status` asks it. Not a device class: it says nothing of how a device is driven.
+- **`gs::drive`**, for a package that reads another system's files - it says how to find a file on its drive, list a folder and read,
+  and every program's questions about files (`dir`, `read`, `copy`) are taken apart and answered for it. Nothing in it writes.
 - **`gs::settings`**, for services too - what somebody set is there again after a restart. The contract says `settings = true` (with
   `ipc_receive`), and the program is given one file and no other: `/system/services/<publisher>/<name>/settings`, 508 bytes of text. It
   comes as a message a moment after the start, so a machine with no disk starts all the same; the program then answers "not saved" to a

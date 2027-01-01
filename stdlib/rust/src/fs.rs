@@ -273,7 +273,7 @@ pub const READ_MAX: usize = 126 * 508;
 
 // The opcodes, owned here. These are `services/fs`'s numbers and must not be guessed.
 const OP_WRITE_FILE: u8 = 10;
-const OP_LIST_DIR: u8 = 14;
+pub(crate) const OP_LIST_DIR: u8 = 14;
 const OP_MOVE: u8 = 17;
 const OP_MKDIR_P: u8 = 18;
 const OP_DELETE_TREE: u8 = 19;
@@ -288,14 +288,46 @@ const OP_DISK: u8 = 36;
 /// How often [`Fs::settle`] asks again, and how often [`Fs::write`] writes a lost file again.
 const SETTLE_TRIES: u32 = 3;
 const OP_SCRUB: u8 = 29;
-const OP_STAT_FILE: u8 = 12;
+pub(crate) const OP_STAT_FILE: u8 = 12;
 const OP_MKDIR: u8 = 13;
 const OP_DELETE: u8 = 16;
 const OP_RENAME: u8 = 15;
 const OP_WRITE_NEW: u8 = 24;
 const OP_WRITE_AT: u8 = 25;
-const OP_READ_AT: u8 = 26;
+pub(crate) const OP_READ_AT: u8 = 26;
 const OP_DRIVES_INFO: u8 = 20;
+const OP_ON: u8 = 38;
+
+// The statuses a reply begins with, as `error::from_fs_status` reads them. Of these only `ERR` has words after it.
+pub(crate) const OK: u8 = 0;
+pub(crate) const ERR: u8 = 1;
+pub(crate) const NOT_FOUND: u8 = 2;
+
+/// The drive a path names by its number, and the rest: `1:photos/a.jpg` is `photos/a.jpg` on drive 1. `None` for a path from `/`, which is on the drive
+/// in use, and for one on a disc.
+///
+/// Every path here may begin so. A name or a label (`ssd2:`, `HOLIDAY:`) is what a person types; the shell looks it up and gives a program the number.
+pub fn on_drive(path: &[u8]) -> Option<(u8, &[u8])> {
+    let colon = path.iter().take(4).position(|c| *c == b':')?;
+    Some((core::str::from_utf8(&path[..colon]).ok().filter(|d| d.bytes().all(|c| c.is_ascii_digit()))?.parse().ok()?, &path[colon + 1..]))
+}
+
+/// Write a request to `fs` into `out` and say how long it is: for a caller that sends its own, as the shell does. `None` when it does not fit.
+pub fn request(tag: u8, op: u8, path: &[u8], tail: &[u8], out: &mut [u8]) -> Option<usize> {
+    let mut n = 0;
+    let mut put = |b: &[u8]| -> Option<()> { out.get_mut(n..n + b.len())?.copy_from_slice(b); n += b.len(); Some(()) };
+    let path = match on_drive(path) {
+        None => { put(&[tag, op, u8::try_from(path.len()).ok()?])?; path }
+        Some((drive, rest)) => {
+            let rest = rest.strip_prefix(b"/").unwrap_or(rest);
+            put(&[tag, OP_ON, drive, tag, op, u8::try_from(rest.len() + 1).ok()?, b'/'])?;
+            rest
+        }
+    };
+    put(path)?;
+    put(tail)?;
+    Some(n)
+}
 
 /// The tag a fresh handle starts from. Any non-zero value would do; what matters is that
 /// consecutive requests on one channel differ.
@@ -417,7 +449,7 @@ pub struct Fs<'a> {
 
 /// Where the volume stood when a file was begun ([`Fs::mark`]), for [`Fs::settle`] to compare with.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
-pub struct Mark(u64);
+pub struct Mark(u64, Option<u8>);
 
 /// What [`stat`](Fs::stat) found.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -576,14 +608,13 @@ impl<'a> Fs<'a> {
             return Err(Error::InvalidInput);
         }
         let want = buf.len().min(READ_MAX);
-        let mut req = [0u8; 3 + PATH_MAX + 12];
-        let n = 3 + path.len();
-        (req[0], req[1], req[2]) = (self.next_tag(), OP_READ_AT, path.len() as u8);
-        req[3..n].copy_from_slice(path);
-        req[n..n + 8].copy_from_slice(&offset.to_le_bytes());
-        req[n + 8..n + 12].copy_from_slice(&(want as u32).to_le_bytes());
+        let mut req = [0u8; 7 + PATH_MAX + 12];
+        let mut tail = [0u8; 12];
+        tail[..8].copy_from_slice(&offset.to_le_bytes());
+        tail[8..].copy_from_slice(&(want as u32).to_le_bytes());
+        let n = request(self.next_tag(), OP_READ_AT, path, &tail, &mut req).ok_or(Error::InvalidInput)?;
         let mut said = [0u8; 512];
-        let (len, got) = match crate::attach::request(self.ctx, "fs", &req[..n + 12], &mut said, &[], &mut buf[..want], self.secs()) {
+        let (len, got) = match crate::attach::request(self.ctx, "fs", &req[..n], &mut said, &[], &mut buf[..want], self.secs()) {
             // It is gone or being replaced: the ordinary way finds the new one, and says so.
             Err(Error::Unreachable | Error::PeerDied) => return Err(Error::Busy),
             r => r?,
@@ -605,7 +636,7 @@ impl<'a> Fs<'a> {
         // Take the service's words BEFORE `from_fs_status` collapses the byte to an `Error`. Only
         // FS_ERR carries a reason; every other status has one meaning and needs no sentence.
         self.reason_len = 0;
-        if status == 1 {
+        if status == ERR {
             let why = if body.len() > 2 { &body[2..] } else { &[][..] };
             let n = why.len().min(REASON_MAX);
             self.reason[..n].copy_from_slice(&why[..n]);
@@ -618,18 +649,10 @@ impl<'a> Fs<'a> {
         if path.len() > PATH_MAX {
             return Err(Error::InvalidInput);
         }
-        let mut req = [0u8; 3 + PATH_MAX + 8 + IO_CHUNK];
-        let n = 3 + path.len() + tail.len();
-        if n > req.len() {
-            // Could not be built, so it was never sent: a failure, not a slow answer.
-            return Err(Error::InvalidInput);
-        }
+        let mut req = [0u8; 7 + PATH_MAX + 8 + IO_CHUNK];
         let tag = self.next_tag();
-        req[0] = tag;
-        req[1] = op;
-        req[2] = path.len() as u8;
-        req[3..3 + path.len()].copy_from_slice(path);
-        req[3 + path.len()..n].copy_from_slice(tail);
+        // One that cannot be built was never sent: a failure, not a slow answer.
+        let n = request(tag, op, path, tail, &mut req).ok_or(Error::InvalidInput)?;
 
         let msg = Message::from_bytes(&req[..n]);
         let reply = match self.watch {
@@ -784,10 +807,17 @@ impl<'a> Fs<'a> {
     /// "cannot move root", a destination inside the source). A move MUTATES - do not retry on a no-answer error without
     /// first checking what happened.
     pub fn move_to(&mut self, path: impl AsRef<[u8]>, dest: impl AsRef<[u8]>) -> Result<(), Error> {
-        if dest.as_ref().len() > PATH_MAX {
+        let (path, dest) = (path.as_ref(), dest.as_ref());
+        if dest.len() > PATH_MAX {
             return Err(Error::InvalidInput);
         }
-        self.call(OP_MOVE, path.as_ref(), dest.as_ref(), self.secs())?;
+        let (from, to) = (on_drive(path), on_drive(dest));
+        if from.map(|d| d.0) != to.map(|d| d.0) || served_by(path) != served_by(dest) {
+            self.reason[..ELSEWHERE.len()].copy_from_slice(ELSEWHERE.as_bytes());
+            self.reason_len = ELSEWHERE.len() as u8;
+            return Err(Error::Failed);
+        }
+        self.call(OP_MOVE, path, to.map_or(dest, |d| d.1), self.secs())?;
         Ok(())
     }
 
@@ -867,13 +897,11 @@ impl<'a> Fs<'a> {
     /// Open the file at `path` for somebody else: `fs` sends the capability straight to `to`, which is used up, with `note` (at most 16 bytes) after its
     /// status. Refused, nothing was sent and `to` is still the caller's. Nothing waits: whether it arrived is not said.
     pub(crate) fn open_for(&mut self, path: &[u8], rights: u8, to: crate::cap::Cap, note: &[u8]) -> Result<(), Error> {
-        let mut req = [0u8; 4 + PATH_MAX + 16];
-        let n = 4 + path.len() + note.len();
+        let mut req = [0u8; 8 + PATH_MAX + 16];
         if path.len() > PATH_MAX || note.len() > 16 { return Err(Error::InvalidInput); }
-        (req[0], req[1], req[2]) = (self.next_tag(), OP_OPEN, path.len() as u8);
-        req[3..3 + path.len()].copy_from_slice(path);
-        req[3 + path.len()] = rights;
-        req[4 + path.len()..n].copy_from_slice(note);
+        let mut tail = [rights; 17];
+        tail[1..1 + note.len()].copy_from_slice(note);
+        let n = request(self.next_tag(), OP_OPEN, path, &tail[..1 + note.len()], &mut req).ok_or(Error::InvalidInput)?;
         let fs = crate::cap::acquire(self.ctx, "fs")?;
         let sent = crate::ipc::try_send_granting(self.ctx, fs, to, &Message::from_bytes(&req[..n]));
         crate::cap::remove(self.ctx, fs);
@@ -897,8 +925,11 @@ impl<'a> Fs<'a> {
     /// [`Error::NoFilesystem`] if nothing is mounted, or [`Error::Unavailable`] if storage is
     /// present but unreadable. Rebuilding is idempotent - it derives the
     /// bitmap from the tree either way - so a repeat is safe, though it costs another full sweep.
-    pub fn check(&mut self) -> Result<Check, Error> {
-        let r = self.call(OP_CHECK, &[], &[], SWEEP_SECS)?;
+    pub fn check(&mut self) -> Result<Check, Error> { self.check_at("") }
+
+    /// [`check`](Fs::check) of the drive that `path` is on, which may be another than the one in use (`1:`).
+    pub fn check_at(&mut self, path: impl AsRef<[u8]>) -> Result<Check, Error> {
+        let r = self.call(OP_CHECK, path.as_ref(), &[], SWEEP_SECS)?;
         let b = r.body();
         // [files u32, dirs u32, bad u32, used u64, free u64, free_before u64, duplicates u32, path_len, path..]
         if b.len() < 41 || b[40] as usize > PATH_MAX || b.len() < 41 + b[40] as usize {
@@ -1043,8 +1074,11 @@ impl<'a> Fs<'a> {
     /// but unreadable); [`Error::Failed`], with no reason, if the sweep itself failed. A scrub
     /// writes nothing, so every no-answer
     /// error here is safe to retry.
-    pub fn scrub(&mut self) -> Result<Scrub, Error> {
-        let r = self.call(OP_SCRUB, &[], &[], SWEEP_SECS)?;
+    pub fn scrub(&mut self) -> Result<Scrub, Error> { self.scrub_at("") }
+
+    /// [`scrub`](Fs::scrub) of the drive that `path` is on, which may be another than the one in use (`1:`).
+    pub fn scrub_at(&mut self, path: impl AsRef<[u8]>) -> Result<Scrub, Error> {
+        let r = self.call(OP_SCRUB, path.as_ref(), &[], SWEEP_SECS)?;
         let b = r.body();
         if b.len() < 20 {
             return Err(Error::Malformed);
@@ -1235,7 +1269,7 @@ impl<'a> Fs<'a> {
         // twice - which is what makes a chunked write safe to resume at all.
         // Chunks the disk lost after accepting them are written again, with the file, here.
         for _ in 0..SETTLE_TRIES {
-            let mark = self.mark()?;
+            let mark = self.mark_at(path.as_ref())?;
             self.create_sized(path.as_ref(), data.len() as u64)?;
             let mut off = 0;
             while off < data.len() {
@@ -1257,7 +1291,12 @@ impl<'a> Fs<'a> {
     /// **Blocks**. Read-only. **Take it before [`create_sized`](Fs::create_sized)**, so nothing falls
     /// between.
     pub fn mark(&mut self) -> Result<Mark, Error> {
-        self.settle_call(0)
+        self.settle_call(None, 0)
+    }
+
+    /// [`mark`](Fs::mark) for the drive that `path` is on, which may be another than the one in use (`1:photos/a.jpg`).
+    pub fn mark_at(&mut self, path: impl AsRef<[u8]>) -> Result<Mark, Error> {
+        self.settle_call(on_drive(path.as_ref()).map(|(n, _)| n), 0)
     }
 
     /// Is every chunk written since `since` on the disk? Asks the disk to finish them first.
@@ -1277,7 +1316,7 @@ impl<'a> Fs<'a> {
     pub fn settle(&mut self, since: Mark) -> Result<(), Error> {
         let mut last = Error::Unreachable;
         for _ in 0..SETTLE_TRIES {
-            match self.settle_call(1) {
+            match self.settle_call(since.1, 1) {
                 Ok(now) if now == since => return Ok(()),
                 Ok(_) => return Err(Error::Lost),
                 // `fs` died or was slow with the question: the one that answers next has another number if
@@ -1293,11 +1332,12 @@ impl<'a> Fs<'a> {
         Err(last)
     }
 
-    fn settle_call(&mut self, flush: u8) -> Result<Mark, Error> {
-        let r = self.call(OP_SETTLE, &[], &[flush], self.secs())?;
+    fn settle_call(&mut self, drive: Option<u8>, flush: u8) -> Result<Mark, Error> {
+        let at = drive.map(|n| [b'0' + n / 100, b'0' + n / 10 % 10, b'0' + n % 10, b':']);
+        let r = self.call(OP_SETTLE, at.as_ref().map_or(&[][..], |a| &a[..]), &[flush], self.secs())?;
         let b = r.body();
         let n: [u8; 8] = b.get(..8).and_then(|s| s.try_into().ok()).ok_or(Error::Malformed)?;
-        Ok(Mark(u64::from_le_bytes(n)))
+        Ok(Mark(u64::from_le_bytes(n), drive))
     }
 
     /// Create a directory. Fails if the parent does not exist, or if the name already does
@@ -1389,6 +1429,10 @@ impl<'a> Fs<'a> {
         }
     }
 }
+
+/// Why [`Fs::move_to`] does nothing between two drives.
+const ELSEWHERE: &str = "that is another drive - `copy` it, then `delete` it here";
+const _: () = assert!(ELSEWHERE.len() <= REASON_MAX);
 
 /// A checked reply: the tag matched and the status said OK.
 struct Reply {

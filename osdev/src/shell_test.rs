@@ -2830,7 +2830,9 @@ pub fn run_drives(image_path: &Path, persist_path: &str, smp: u32) {
         said.push(collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(40)).unwrap_or_else(|| "(no prompt)".into()));
         for line in lines {
             send(&mut write_half, format!("{line}\r").as_bytes());
-            said.push(collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(40)).unwrap_or_else(|| "(no answer)".into()));
+            // The prompt names the drive one is on, if that is not the one in use.
+            let prompts = [&b"gsh>"[..], b"gsh:archive>"];
+            said.push(collect_until_any(&buf, &mut cursor, &prompts, Duration::from_secs(40)).map_or_else(|| "(no answer)".into(), |(_, r)| r));
         }
         child.kill().ok();
         child.wait().ok();
@@ -2843,16 +2845,16 @@ pub fn run_drives(image_path: &Path, persist_path: &str, smp: u32) {
     check!(made[1].contains("puts it in use"), "several: a formatted drive is not in use by that");
     let kept = std::fs::read(&second).expect("read the disk");
     let a = boot(&first, as_first, &beside,
-         &["drives", "drives flash 2 yes", "drives flash hdd force yes", "drives set label x for ssd2", "drives use hdd", "dir second:", "dir 3:", "drives flash ssd as first yes",
+         &["drives", "drives flash hdd yes", "drives set label x for hdd", "dir hdd:", "drives use hdd", "dir second:", "dir 3:", "drives flash ssd as first yes",
            "write /a.txt too-soon", "drives use ssd", "write /a.txt on-the-first", "drives", "drives | where name=ssd2 | select label model", "hardware status"]);
     check!(row(&a[1], &["  0  ssd ", "raw", "64 MiB", "FIRST-SSD"]), "several: the first disk, by what it says it is, with its model");
     check!(row(&a[1], &["  1  hdd ", "ext", "16 MiB", "TURNING"]), "several: one that turns, with another system's files");
     check!(row(&a[1], &["  2  ssd2 ", "second", "GSFS", "64 MiB", "SECOND-SSD"]), "several: a second of a kind, with its label");
     check!(row(&a[1], &["  3  disc ", "Holiday 2026"]), "several: the disc comes after them");
     check!(a[1].contains("no drive is in use: `drives use ssd2` chooses it"), "several: none is taken that nobody chose");
-    check!(a[2].contains("ssd2 cannot be changed") && a[3].contains("hdd cannot be changed") && a[4].contains("ssd2 cannot be changed"), "several: no other than the first is changed");
+    check!(a[2].contains("another system's files") && a[3].contains("only a GSFS drive has one") && a[4].contains("hdd: it holds ext, which cannot be read yet"), "several: another system's disk is refused, by what it holds");
     check!(a[5].contains("only a GSFS drive can be used"), "several: another system's cannot be put in use");
-    check!(a[6].contains("ssd2: it is not the drive in use"), "several: a path on another says so");
+    check!(a[6].contains("system") && a[6].contains("users"), "several: a drive can be looked at with none in use");
     check!(!a[7].contains("no drive is called"), "several: the disc by its number");
     check!(a[8].contains("ssd, FIRST-SSD, 64 MiB, raw -> GSFS") && a[8].contains("ERASES") && a[8].contains("`drives use ssd` puts it in use"), "several: the question names the disk, its model and what it becomes");
     check!(a[9].contains("no drive is in use"), "several: and nothing is written to it before it is chosen");
@@ -2871,7 +2873,7 @@ pub fn run_drives(image_path: &Path, persist_path: &str, smp: u32) {
     let c = boot(&first, as_first, &beside, &["drives", "read /a.txt", "write /b.txt on-the-second", "dir second:", "dir ssd:", "drives check ssd2"]);
     check!(row(&c[1], &["* 2  ssd2 "]) && c[1].contains("ssd: not in use"), "in use: the one that was chosen is, from the next start");
     check!(!c[2].contains("on-the-first"), "in use: `/` is the other drive then");
-    check!(c[4].contains("b.txt") && c[5].contains("ssd: it is not the drive in use"), "in use: a path names the drive it says");
+    check!(c[4].contains("b.txt") && c[5].contains("a.txt"), "in use: a path names the drive it says");
     check!(c[6].contains("filesystem is consistent"), "in use: and it is the one checked");
     // `block-driver` started again counts from nothing, and is told by `fs` which it is before it writes.
     let g = boot(&first, as_first, &beside, &["read /b.txt", "kill block-driver", "wait 3", "write /g.txt after-the-driver", "read /g.txt"]);
@@ -2894,7 +2896,41 @@ pub fn run_drives(image_path: &Path, persist_path: &str, smp: u32) {
     check!(d[3].contains("ssd was marked as in use too") && d[4].contains("on-the-second"), "in use: choosing one settles it");
     let e = boot(&first, as_first, &beside, &["read /b.txt"]);
     check!(e[1].contains("on-the-second"), "in use: and it stays settled");
-    let said = [&made, &a, &b, &c, &g, &d, &e].map(|v| v.join("=== ")).join("\n=== start ===\n");
+
+    // Every command on a drive beside the one in use, which is the second here.
+    let h = boot(&first, as_first, &beside,
+        &["drives set label archive for ssd", "write archive:new.txt on-another", "read ssd:new.txt", "mkdir 0:deep", "cd archive:deep", "write here.txt from-here", "dir", "cd /",
+          "copy ssd:new.txt /from.txt", "read /from.txt", "copy /b.txt ssd:deep/back.txt", "read ssd:deep/back.txt", "move ssd:new.txt /x.txt", "move ssd:new.txt ssd:deep/moved.txt",
+          "rename ssd:deep/moved.txt m2.txt", "find m2 ssd:", "delete ssd: recursive", "delete ssd:deep/here.txt", "drives check ssd", "drives scrub ssd", "dir /", "about sbom | write /big.txt",
+          "copy /big.txt ssd:big.txt", "read /big.txt | count", "read ssd:big.txt | count", "kill block-driver", "wait 3", "read ssd:deep/back.txt", "write ssd:after.txt and-after", "read ssd:after.txt",
+          "write /home.txt at-home", "read /home.txt", "drives", "dir 7:", "copy ssd:deep /deep recursive", "read /deep/back.txt"]);
+    check!(h[1].contains("ssd: first -> archive"), "beside: a label for a drive that is not in use");
+    check!(h[3].contains("on-another"), "beside: written by its label and read by its name");
+    check!(h[5].contains("gsh:archive>") || h[5].contains("archive:deep"), "beside: `cd` goes there, and the prompt says so");
+    check!(h[7].contains("here.txt"), "beside: a path without a drive is where you are");
+    check!(h[10].contains("on-another") && h[12].contains("on-the-second"), "beside: copied both ways");
+    check!(h[13].contains("that is another drive"), "beside: a move to another drive says what to do");
+    check!(h[16].contains("deep/m2.txt"), "beside: moved, renamed and found on it");
+    check!(h[17].contains("cannot delete the root"), "beside: its top cannot be deleted");
+    check!(h[18].contains("deleted"), "beside: a file on it can");
+    check!(h[19].contains("filesystem is consistent") && h[20].contains("every block verified"), "beside: checked and scrubbed");
+    check!(h[21].contains("b.txt") && !h[21].contains("deep"), "beside: none of it is on the one in use");
+    let lines = |said: &str| said.lines().map(str::trim).filter(|l| l.starts_with(|c: char| c.is_ascii_digit())).collect::<Vec<_>>().join(" ");
+    check!(!lines(&h[24]).is_empty() && lines(&h[24]) == lines(&h[25]), "beside: a longer file is copied whole");
+    check!(h[28].contains("on-the-second") && h[30].contains("and-after") && h[32].contains("at-home"), "beside: both go on over a restart of the disk driver");
+    check!(row(&h[33], &["* 2  ssd2 "]) && row(&h[33], &["  0  ssd ", "archive"]), "beside: and the one in use is still that");
+    check!(h[34].contains("no drive is called or labelled '7'"), "beside: a drive that is not there");
+    check!(h[36].contains("on-the-second"), "beside: a folder copied from it");
+    check!(std::fs::read(&theirs).is_ok_and(|now| now == ext), "beside: not a byte of another system's disk changed");
+    let i = boot(&first, as_first, &beside, &["read archive:deep/back.txt", "drives flash ssd as blank yes", "dir blank:", "read blank:deep/back.txt", "read /b.txt", "drives reset ssd", "y", "drives",
+        "drives flash hdd as third yes", "drives flash hdd as third force yes", "drives flash ssd yes", "copy /big.txt ssd:one.txt", "copy ssd:one.txt third:two.txt", "read third:two.txt | count", "read /big.txt | count", "dir third:"]);
+    check!(i[1].contains("on-the-second"), "beside: still there after a restart");
+    check!(i[2].contains("ssd, labelled 'archive', FIRST-SSD") && i[2].contains("formatted as GSFS"), "beside: formatted while another is in use");
+    check!(i[3].contains("system") && !i[3].contains("deep") && !i[4].contains("on-the-second") && i[5].contains("on-the-second"), "beside: empty after it, and the one in use is as it was");
+    check!(i[7].contains("reset to raw") && row(&i[8], &["  0  ssd ", "raw"]) && row(&i[8], &["* 2  ssd2 "]), "beside: and made raw again");
+    check!(i[9].contains("another system's files") && i[10].contains("formatted as GSFS"), "beside: another system's only with `force`");
+    check!(i[16].contains("two.txt") && !lines(&i[14]).is_empty() && lines(&i[14]) == lines(&i[15]), "beside: copied between two drives that are not in use");
+    let said = [&made, &a, &b, &c, &g, &d, &e, &h, &i].map(|v| v.join("=== ")).join("\n=== start ===\n");
     if fail > before { println!("drives-test: it said: {said}"); }
     for p in [&first, &theirs, &second] { std::fs::remove_file(p).ok(); }
 
@@ -7674,8 +7710,13 @@ fn collect_until(
                 *cursor   = end;
                 return Some(chunk);
             }
+            // A suite writes its log when it ends. A machine that stops answering may be given up on before that, and then
+            // what it said last is the only evidence there is.
+            if Instant::now() >= deadline {
+                let _ = std::fs::write("build/tests/last_timeout_serial.log", &g[..]);
+                return None;
+            }
         }
-        if Instant::now() >= deadline { return None; }
         thread::sleep(Duration::from_millis(50));
     }
 }
@@ -9508,6 +9549,8 @@ pub fn run_godspeed(image_path: &Path, persist_path: &str, smp: u32) {
         // A SERVICE, by its own name: installed, started now and kept running. 0.8.0 and 0.9.0 declare `handover`; 0.7.0 does not.
         let _ = run!(b"godspeed fetch godspeed/hello-service@0.8.0\r", 240);
         let si = run!(b"godspeed install godspeed/hello-service@0.8.0 yes\r", 180);
+        // The service's own line can land after the prompt, so the next command's window is looked in too.
+        let si = format!("{si}{}", run!(b"date\r", 60));
         check!(si.contains("godspeed/hello-service 0.8.0 asks for nothing (no peers, no privilege) and starts at every boot"),
                "installing a service says it starts at every boot");
         check!(si.contains("hello-service 0.8.0: started") && si.contains("running, as the task godspeed/hello-service"),

@@ -499,7 +499,7 @@ fn settle_copy(ctx: &ServiceContext, fs: &mut gs::fs::Fs, job: &mut Job) {
         Err(gs::Error::Lost) if job.again + 1 < COPY_TRIES => {
             ctx.log("copier: the disk lost part of what was written - copying it again");
             job.again += 1;
-            job.mark = fs.mark().ok();
+            job.mark = fs.mark_at(&job.dst[..job.dlen]).ok();
             let (dst, dlen, total) = (job.dst, job.dlen, job.total);
             // Sizing it afresh replaces the damaged one, so this may follow a create that worked.
             if job.mark.is_some() && matches!(fs_write_new(ctx, fs, &dst[..dlen], total), Fs::Ok(_)) {
@@ -766,9 +766,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                         use core::fmt::Write as _;
                         let mut same: Option<gs::fs::Check> = None; // a check that found duplicate names
                         let outcome = if kind == KIND_SCRUB {
-                            gfs.scrub().map(|v| { (v.files, v.dirs, v.bad, v.scanned, 0u64, 0u64) })
+                            gfs.scrub_at(&job.src[..job.slen]).map(|v| { (v.files, v.dirs, v.bad, v.scanned, 0u64, 0u64) })
                         } else {
-                            gfs.check().map(|v| { same = Some(v).filter(|v| v.duplicates > 0); (v.files, v.dirs, v.bad, v.used, v.free, v.free_before) })
+                            gfs.check_at(&job.src[..job.slen]).map(|v| { same = Some(v).filter(|v| v.duplicates > 0); (v.files, v.dirs, v.bad, v.used, v.free, v.free_before) })
                         };
                         job.ended_at = gs::task::epoch_secs_monotonic(&ctx) as u64;
                         match fsr(&ctx, if kind == KIND_SCRUB { "scrub" } else { "check" }, outcome.map(|_| 0)) {
@@ -909,7 +909,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     let mut sink = [0u8; 8];
                     // NOT idempotent: a second `OP_WRITE_NEW` for the same path fails because the
                     // first one succeeded, so it does not go through `fs_idempotent`.
-                    fresh.mark = gfs.mark().ok();
+                    fresh.mark = gfs.mark_at(&fresh.dst[..dlen]).ok();
                     if fresh.mark.is_none() || !matches!(fs_write_new(&ctx, &mut gfs, &fresh.dst[..dlen], size), Fs::Ok(_)) {
                         fresh.state = ST_FAILED;
                         fresh.why = WHY_NO_DEST;

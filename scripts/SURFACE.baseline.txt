@@ -219,6 +219,7 @@ gs crate mod app
 gs crate mod attach
 gs crate mod call
 gs crate mod cap
+gs crate mod drive
 gs crate mod driver
 gs crate mod error
 gs crate mod file
@@ -238,6 +239,19 @@ gs crate mod task
 gs crate mod trace
 gs crate use error::Error
 gs crate use godspeed_sdk::service_context::ServiceContext
+gs drive const ANSWER_MAX: usize
+gs drive enum No derive(Clone,Copy,Debug,Eq,PartialEq)
+gs drive field Item.is_dir:bool
+gs drive field Item.mtime:u32
+gs drive field Item.size:u64
+gs drive fn answer(_:&[u8],_:&mut impl Files,_:&mut[u8;ANSWER_MAX])->usize
+gs drive struct Item derive(Clone,Copy,Debug,Eq,PartialEq)
+gs drive trait Files
+gs drive trait-item Files::fn find(&mut self,_:&str)->Result<Item,No>
+gs drive trait-item Files::fn list(&mut self,_:&str,_:&mut dyn FnMut(&str,Item)->bool)->Result<(),No>
+gs drive trait-item Files::fn read(&mut self,_:&str,_:u64,_:&mut[u8])->Result<usize,No>
+gs drive variant No::Because(&'static str)
+gs drive variant No::NotFound
 gs driver mod arena
 gs driver mod bus
 gs driver mod delay
@@ -533,6 +547,8 @@ gs fs field Scrub.files:u32
 gs fs field Scrub.scanned:u64
 gs fs field Stat.is_dir:bool
 gs fs field Stat.size:u64
+gs fs fn on_drive(_:&[u8])->Option<(u8,&[u8])>
+gs fs fn request(_:u8,_:u8,_:&[u8],_:&[u8],_:&mut[u8])->Option<usize>
 gs fs fn served_by(_:&[u8])->&'static str
 gs fs method Check::fn duplicate(&self)->&[u8]
 gs fs method DirEntry::fn name_str(&self)->Option<&'n str>
@@ -542,6 +558,7 @@ gs fs method Disk::fn model(&self)->&str
 gs fs method Disk::fn name(&self)->&str
 gs fs method Drive::fn label(&self)->&[u8]
 gs fs method Fs::fn check(&mut self)->Result<Check,Error>
+gs fs method Fs::fn check_at(&mut self,_:impl AsRef<[u8]>)->Result<Check,Error>
 gs fs method Fs::fn create_dir(&mut self,_:impl AsRef<[u8]>)->Result<(),Error>
 gs fs method Fs::fn create_dir_all(&mut self,_:impl AsRef<[u8]>)->Result<(),Error>
 gs fs method Fs::fn create_sized(&mut self,_:impl AsRef<[u8]>,_:u64)->Result<(),Error>
@@ -555,6 +572,7 @@ gs fs method Fs::fn from_tag(_:&'a ServiceContext,_:u8)->Fs<'a>
 gs fs method Fs::fn keeping(mut self,_:&'a dyn Fn(u8))->Fs<'a>
 gs fs method Fs::fn list_dir<F>(&mut self,_:impl AsRef<[u8]>,_:F)->Result<Listing,Error>where F:FnMut(DirEntry<'_>)->bool
 gs fs method Fs::fn mark(&mut self)->Result<Mark,Error>
+gs fs method Fs::fn mark_at(&mut self,_:impl AsRef<[u8]>)->Result<Mark,Error>
 gs fs method Fs::fn move_to(&mut self,_:impl AsRef<[u8]>,_:impl AsRef<[u8]>)->Result<(),Error>
 gs fs method Fs::fn new(_:&'a ServiceContext)->Fs<'a>
 gs fs method Fs::fn noticing(mut self,_:&'a dyn Fn())->Fs<'a>
@@ -568,6 +586,7 @@ gs fs method Fs::fn reason(&self)->&str
 gs fs method Fs::fn rename(&mut self,_:impl AsRef<[u8]>,_:impl AsRef<[u8]>)->Result<(),Error>
 gs fs method Fs::fn resume(&mut self)->Result<(),Error>
 gs fs method Fs::fn scrub(&mut self)->Result<Scrub,Error>
+gs fs method Fs::fn scrub_at(&mut self,_:impl AsRef<[u8]>)->Result<Scrub,Error>
 gs fs method Fs::fn seal(&mut self,_:impl AsRef<[u8]>)->Result<(),Error>
 gs fs method Fs::fn settle(&mut self,_:Mark)->Result<(),Error>
 gs fs method Fs::fn stat(&mut self,_:impl AsRef<[u8]>)->Result<Stat,Error>
