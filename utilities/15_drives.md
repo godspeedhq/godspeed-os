@@ -77,20 +77,21 @@ The label is the disc's own, and `-` where it has none. Every subcommand that ch
 **Files on a drive are reached by a path that begins with it** (2027-01-01, `backlog/276`), by name, number or label:
 
 ```
-gsh> dir disc://
-gsh> read disc://Autorun.inf
-gsh> copy disc://setup.exe /users/default/setup.exe
-gsh> cd 1://
-gsh> dir WebrootInc://
+gsh> dir disc:
+gsh> read disc:Autorun.inf
+gsh> copy disc:setup.exe /users/default/setup.exe
+gsh> cd 1:
+gsh> dir WebrootInc:
 ```
 
 - The name is the drive's and not the disc's, so it is the same whatever is in it. A label goes with the disc.
-- In a label, large and small letters are the same. Quote one with a space in it: `"HOLIDAY 2026://"`. Two drives with one label are refused, and both are named.
+- In a label, large and small letters are the same. Quote one with a space in it: `"HOLIDAY 2026:"`. Two drives with one label are refused, and both are named.
 - A name or a number comes before a label, so a disc labelled `drive` cannot pass for the disk.
-- A path that names no drive is on the drive in use, as always; after `cd disc://` a relative one is on the disc.
-- Nothing on a disc can be changed: `delete disc://x` says so.
+- A path that names no drive is on the drive in use, as always; after `cd disc:` a relative one is on the disc.
+- Nothing on a disc can be changed: `delete disc:x` says so.
 - How files are laid out on a disc is known to a package, `godspeed/disc`, and not to `fs`. Without it, such a path says which package to install.
-- It is written with `//`, as a web address is, so a drive is never mistaken for a folder. There is no other way: `disc:/x` answers with `disc://x`.
+- `disc:x` is always from the top of the drive, wherever you were on it. There is no other way to write it: `disc:/x` is answered with `disc:x`.
+- So a new file or folder cannot have `:` in its name. One that has it from before, or from another system, is opened as `./notes:old.txt`.
 - A file of your own that is called `disc:` is `./disc:`.
 
 ### 3.1 There is no `mount` (and why)
@@ -99,7 +100,7 @@ A POSIX reflex says "you flash a disk, then you *mount* it." GodspeedOS has **no
 deliberately. In Unix, `mount` grafts a filesystem into the *one global directory tree*
 (`/mnt/usb`) - it exists because Unix has a single unified namespace you must splice
 external filesystems into. GodspeedOS has no such tree: **each drive is its own
-independent tree**, addressed as `<drive>://<path>`. There is nothing to graft into, so
+independent tree**, addressed as `<drive>:<path>`. There is nothing to graft into, so
 there is nothing to mount.
 
 A drive's availability **is** its physical presence:
@@ -111,7 +112,7 @@ A drive's availability **is** its physical presence:
   replug it           → it reappears
 ```
 
-When you address `disc://notes.txt`, the service that reads that drive walks the path - no "load into fs" step, no mount table, no bounded mount-slots. "Where am
+When you address `disc:notes.txt`, the service that reads that drive walks the path - no "load into fs" step, no mount table, no bounded mount-slots. "Where am
 I working" is a single **current location** (drive + directory), moved by `cd` (a
 file-command utility, §3.2), *not* a mount. This note exists so the concept is not
 reintroduced by reflex (cf. `14_poweroff.md`).
@@ -121,9 +122,9 @@ reintroduced by reflex (cf. `14_poweroff.md`).
 Two things could be meant by "the current drive", and each has its own word:
 
 - **The drive the system lives on**: its settings, packages and keys, and every path from `/`. That is `drives use`.
-- **Where you are**: a drive and a folder on it. That is `cd`, which takes a drive too: `cd disc://projects`.
+- **Where you are**: a drive and a folder on it. That is `cd`, which takes a drive too: `cd disc:projects`.
 
-`/` is always the drive in use and not the one you happen to be on. If it moved with `cd`, `copy HOLIDAY://a.jpg /users/default/a.jpg` could put the file back on the stick it came from.
+`/` is always the drive in use and not the one you happen to be on. If it moved with `cd`, `copy HOLIDAY:a.jpg /users/default/a.jpg` could put the file back on the stick it came from.
 
 ## 4. Labelling is optional, and separate from flashing
 
@@ -174,7 +175,7 @@ from the boot default - you might boot off drive 0 yet work on drive 1.)
 
 Drive *contents* (`dir` / `read` / `write` / `cd` / `mkdir`) are **their own utilities**, not
 `drives` subcommands - they operate on paths within a drive, addressable as
-`<drive>://<path>`, or `/abs` / `rel` (`docs/drives.md` 3).
+`<drive>:<path>`, or `/abs` / `rel` (`docs/drives.md` 3).
 
 ### 6.1 The list is a record producer (typed pipes)
 
@@ -235,7 +236,7 @@ persistence (the bytes survive a power-cycle); it is never part of the workflow.
    `fs` raw-tolerant (serve the drives API even with no filesystem) + in-OS `format()`.
 3. **File commands** - `dir` / `read` / `write` / `cd` / `mkdir` on the current drive; `cd`
    is the single current-location pointer (drive + dir).
-4. **Multi-drive** - enumerate all SATA disks; per-drive block IPC; `<drive>://<path>`
+4. **Multi-drive** - enumerate all SATA disks; per-drive block IPC; `<drive>:<path>`
    cross-drive addressing read on demand;
    (deferred) a persistent working-location default.
 5. **Boot layer (Prime)** - `drives godspeed install` / `update` / `default`; ESP boot

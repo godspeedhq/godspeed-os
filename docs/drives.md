@@ -9,7 +9,7 @@ A drive is a disk, a disc or a stick, with its own tree of files. There is no si
 files can be reached while it is plugged in, and not when it is not.
 
 **One of them is in use.** It is the one GodspeedOS keeps its settings, packages and keys on, and every path from `/` is a path on it. `drives use <drive>` chooses it. Looking
-at another needs no choosing: `cd` goes to it, and `/` stays where it was. If `/` moved too, `copy HOLIDAY://a.jpg /users/default/a.jpg` could put the file back on the stick it
+at another needs no choosing: `cd` goes to it, and `/` stays where it was. If `/` moved too, `copy HOLIDAY:a.jpg /users/default/a.jpg` could put the file back on the stick it
 came from.
 
 ## 2. Naming one
@@ -28,20 +28,22 @@ It may also have a **label**, which is written on the drive itself and goes with
 
 ## 3. A path on a drive
 
-`<drive>://<path>`, where the drive is given by name, number or label:
+`<drive>:<path>`, where the drive is given by name, number or label:
 
 ```
-dir disc://
-read 1://notes.txt
-copy "HOLIDAY 2026://beach.jpg" /users/default/beach.jpg
-cd drive://
+dir disc:
+read 1:notes.txt
+copy "HOLIDAY 2026:beach.jpg" /users/default/beach.jpg
+cd drive:
 ```
 
-- It is always written with `//`, as a web address is, so a drive is never mistaken for a folder. There is no second way to write it.
 - In a label, large and small letters are the same.
 - **Two drives with one label are refused, and both are named.** Nothing is guessed.
 - **A name or a number comes before a label**, so a stick labelled `drive` cannot pass for the disk.
-- **A label is looked up at each command.** After `cd HOLIDAY://` and another stick in its place, the next command fails and reads nothing of the other.
+- **One colon and no slashes** (decided 2027-01-01). In a web address, what follows `//` is the name of a machine, and `disc://photos` would say that `photos` is one. The prompt spells a drive
+  the same way, `gsh:disc>`. `disc:/photos` is answered with `disc:photos` and not taken.
+- **A name cannot have `:` in it**, which `fs` refuses for a new file or folder, as Windows does. One that has it from before, or from another system, is opened as `./notes:old.txt`.
+- **A label is looked up at each command.** After `cd HOLIDAY:` and another stick in its place, the next command fails and reads nothing of the other.
 
 ## 4. Changing a drive
 

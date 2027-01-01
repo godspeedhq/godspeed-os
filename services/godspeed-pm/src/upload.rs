@@ -33,7 +33,8 @@ pub fn run(ctx: &ServiceContext, r: &mut Rows, src: &str, typed: &str, method: &
         Err(gs::Error::NotFound) => return r.fail("file", src, "does not exist"),
         Err(e) => return r.fail("file", src, cell(format_args!("could not be read: {:?}", e)).as_str()),
     };
-    let name = src.rsplit('/').next().unwrap_or(src);
+    // `/a/b` and `disc:b` are both sent as `b`.
+    let name = src.rsplit_once('/').or_else(|| src.split_once(':')).map_or(src, |(_, name)| name);
     let (u, tls) = match config::link(typed) {
         Ok(x) => x,
         Err(why) => return r.fail("link", typed, why),

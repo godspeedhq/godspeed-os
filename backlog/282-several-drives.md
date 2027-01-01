@@ -51,7 +51,7 @@ The first of a kind has no number, then `ssd2`. There is no `tape`: there is no 
 |--------------|--------------|
 | `drives flash` of a disk with another system's files | refused, naming the format; `force` goes past it, and still asks |
 | `drives flash` of the stick the machine was started from | refused likewise, since the machine could not be started from it again |
-| `drives use` of a drive that is not GSFS | refused, with `cd ssd://` to look at it |
+| `drives use` of a drive that is not GSFS | refused, with `cd ssd:` to look at it |
 | A stick is pulled out | the next command on it says so (`backlog/fixed/283`) |
 | The drive in use is missing at the start | none is in use, and no other is taken |
 | A second marked drive, from another GodspeedOS machine | none is in use, and both are named |
@@ -76,7 +76,7 @@ somebody wants it there (`backlog/150`), so a drive that only holds files loses 
   `/` would be two trees joined, which is mounting.
 - Putting the system in again, or a newer one, writes its own part only.
 
-**Another system's disk can have several parts.** The first step reads the largest one that it knows, as `ssd://`. How the others are reached is not decided.
+**Another system's disk can have several parts.** The first step reads the largest one that it knows, as `ssd:`. How the others are reached is not decided.
 
 ## What to build
 

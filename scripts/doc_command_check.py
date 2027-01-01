@@ -72,6 +72,9 @@ SKIP_DIRS = ("target", ".git", "build", "node_modules", "book", "audits", "miles
 # At a gsh prompt ONLY. A backticked pair was tried and produced a flood of false hits - see the
 # header: `` `a` to scan `b` `` reads as `` `to scan` `` to any regex that ignores backtick parity.
 PROMPT_PAIR = re.compile(r"gsh>\s+([a-z][a-z0-9_-]*)\s+(\S+)")
+# A drive alone, its top folder (`docs/drives.md` 3), and the commands that take one and have words of their own too.
+DRIVE = re.compile(r'"?[A-Za-z0-9_-]+:"?`?')
+TAKES_A_PATH = ("dir", "cd", "read", "tree", "find")
 # `osdev test <name>`, backticked or bare at a prompt.
 # A TRAILING colon is prose - "osdev test files: 222/0" reads "the files suite: 222/0" - so a
 # name counts as prefixed (`perf:bp3`) only when something follows the colon.
@@ -169,6 +172,9 @@ def main():
                         cmd, sub = m.group(1), m.group(2)
                         # Strip trailing punctuation the capture swept up: a prompt quoted INSIDE
                         # prose ends `drives flash`, and the comma is not part of the subcommand.
+                        # The colon is part of a drive, though, after a command that takes a path: `dir disc:`.
+                        if cmd in TAKES_A_PATH and DRIVE.fullmatch(sub):
+                            continue
                         sub = sub.rstrip('`,.;:)]"')
                         # A bare command and its pipe (`hardware | count`): the `|` ends it, and is no word of its.
                         if not sub or sub == "|":

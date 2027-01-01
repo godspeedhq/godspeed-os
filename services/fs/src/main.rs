@@ -3846,7 +3846,7 @@ fn replay_window(_ctx: &Disk) {}
     fn mkdir(&mut self, ctx: &Disk, path: &[u8]) -> Result<(), &'static str> {
         let (mut parent, name) = self.walk_parent(ctx, path)?.ok_or("path not found")?;
         if parent.itype != ITYPE_DIR { return Err("parent is not a directory"); }
-        if !valid_name(name) { return Err("bad name"); }
+        if !valid_name(name) { return Err(NOT_A_NAME); }
         if self.dir_find(ctx, &parent, name)?.is_some() { return Err("already exists"); }
         let first = self.alloc_run(ctx, 1)?;
         let mut blk = [0u8; BLOCK];
@@ -3877,7 +3877,7 @@ fn replay_window(_ctx: &Disk) {}
             match self.dir_find(ctx, &cur, comp)? {
                 Some(child) => cur = child,
                 None => {
-                    if !valid_name(comp) { return Err("bad name"); }
+                    if !valid_name(comp) { return Err(NOT_A_NAME); }
                     let first = self.alloc_run(ctx, 1)?;
                     let mut blk = [0u8; BLOCK];
                     if !self.td_write(ctx, first, &mut blk) { return Err("dir block init failed"); }
@@ -3893,7 +3893,7 @@ fn replay_window(_ctx: &Disk) {}
         if data.len() > MAX_FILE_BYTES { return Err("file too large"); }
         let (mut parent, name) = self.walk_parent(ctx, path)?.ok_or("path not found")?;
         if parent.itype != ITYPE_DIR { return Err("parent is not a directory"); }
-        if !valid_name(name) { return Err("bad name"); }
+        if !valid_name(name) { return Err(NOT_A_NAME); }
         let existing = self.dir_find(ctx, &parent, name)?;
         // A sealed file is frozen: overwriting it here would be a new extent under the same name,
         // which is exactly the rewrite the seal exists to refuse.
@@ -4012,7 +4012,7 @@ fn replay_window(_ctx: &Disk) {}
     fn write_new(&mut self, ctx: &Disk, path: &[u8], total: u64) -> Result<(), &'static str> {
         let (mut parent, name) = self.walk_parent(ctx, path)?.ok_or("path not found")?;
         if parent.itype != ITYPE_DIR { return Err("parent is not a directory"); }
-        if !valid_name(name) { return Err("bad name"); }
+        if !valid_name(name) { return Err(NOT_A_NAME); }
         let existing = self.dir_find(ctx, &parent, name)?;
         if let Some(ref e) = existing {
             if !is_file(e.itype) { return Err("path is a directory"); }
@@ -4368,7 +4368,7 @@ fn replay_window(_ctx: &Disk) {}
     }
 
     fn rename(&mut self, ctx: &Disk, path: &[u8], newname: &[u8]) -> Result<(), &'static str> {
-        if !valid_name(newname) { return Err("bad new name"); }
+        if !valid_name(newname) { return Err(NOT_A_NAME); }
         let (parent, oldname) = self.walk_parent(ctx, path)?.ok_or("path not found")?;
         if parent.itype != ITYPE_DIR { return Err("parent not a directory"); }
         if self.dir_find(ctx, &parent, newname)?.is_some() { return Err("name already exists"); }
@@ -5185,7 +5185,7 @@ fn replay_window(_ctx: &Disk) {}
         }
         let (mut dparent, dname) = self.walk_parent(ctx, dst)?.ok_or("dest path not found")?;
         if dparent.itype != ITYPE_DIR { return Err("dest not a directory"); }
-        if !valid_name(dname) { return Err("bad dest name"); }
+        if !valid_name(dname) { return Err(NOT_A_NAME); }
         if self.dir_find(ctx, &dparent, dname)?.is_some() { return Err("dest exists"); }
         let (sparent, sname) = self.walk_parent(ctx, src)?.ok_or("source not found")?;
         // Same directory → it's a rename (avoids the grow-stale-parent hazard).
@@ -5349,6 +5349,7 @@ fn guard_selftest(ctx: &Disk) {
     check(valid_name(b"a"), "a one-character name is valid", &mut pass, &mut fail);
     check(!valid_name(b""), "an empty name is refused", &mut pass, &mut fail);
     check(!valid_name(b"a/b"), "a name containing a separator is refused", &mut pass, &mut fail);
+    check(!valid_name(b"a:b"), "a name containing a colon is refused", &mut pass, &mut fail);
     check(!valid_name(&[b'a', 0x1b, b'b']),
           "a name containing ESC is refused (it would drive the terminal)", &mut pass, &mut fail);
     check(!valid_name(&[b'a', 0x00, b'b']), "a name containing NUL is refused", &mut pass, &mut fail);
@@ -5459,13 +5460,18 @@ fn path_is_ancestor(src: &[u8], dst: &[u8]) -> bool {
 /// `rename`, and the destination of a move), never lookup. The other half is the shell rendering any
 /// name safely whatever it says, because a name that already exists has to be survivable.
 ///
+/// A colon is refused because it ends the name of a drive in a path, `disc:photos` (`docs/drives.md`).
+///
 /// Bytes at or above 0x80 are allowed: they are UTF-8 continuation bytes, and refusing them would
 /// bar every non-ASCII filename to defend against a class of attack that C0 controls already cover.
 fn valid_name(name: &[u8]) -> bool {
     !name.is_empty()
         && name.len() <= NAME_MAX
-        && !name.iter().any(|&b| b == b'/' || b < 0x20 || b == 0x7f)
+        && !name.iter().any(|&b| matches!(b, b'/' | b':' | 0..=0x1F | 0x7F))
 }
+
+/// What is said of a name that [`valid_name`] refuses.
+const NOT_A_NAME: &str = "not a name: it has `/` or `:` in it, or is empty or too long";
 
 /// A regular file, contiguous (`ITYPE_FILE`) or fragmented (`ITYPE_FILE_FRAG`). Both store
 /// data; they differ only in how the data blocks are located (extent-list GSFS0008).

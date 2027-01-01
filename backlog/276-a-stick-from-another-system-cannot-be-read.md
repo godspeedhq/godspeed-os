@@ -29,7 +29,7 @@ force it, and would have erased one that is ext from its first block to its last
   capability to that stick alone, so the worst it can do is die, and the machine's own disk is not in its reach.
 - **The commands are those there are.** `dir`, `read` and `copy` take a path on another drive, and `disc` is no longer a command. Decided 2027-01-01, and built for the disc (`gs::fs::served_by`, `resolve_path` in the shell):
   - Each drive has a **name**, given by what it is and not by what is in it: `disc` for the CD or DVD drive, `usb`, `usb2` for sticks. `drives` shows it, and so does its number.
-  - A path may start with either: `disc://path/` or `1://path/`. One that does not is on the machine's own disk, as today.
+  - A path may start with either: `disc:path/` or `1:path/`. One that does not is on the machine's own disk, as today.
   - A drive can be reached by its label too: see *Names and labels*.
   - The path is only text. What lets a program reach a disc is a capability to the service that reads it, asked for in its contract like any other peer: the shell has it, `fs` is not asked, and the
     `copier` behind `background copy` has not got it yet.
@@ -41,8 +41,8 @@ force it, and would have erased one that is ext from its first block to its last
 Decided 2027-01-01. Built for `drive` and `disc` the same day: names, numbers, labels and the commands. `usb`, and a second disc drive (the disk driver looks for one), are not.
 
 **Every drive has a name and a number, and either is taken wherever a drive is named.** A disk is `drive`, then `drive2`. The first CD or DVD drive is `disc`
-and the next `disc2`; the first stick is `usb` and the next `usb2`, as the second EHCI controller is `ehci2`. The first has no `1` form, and `disc1://` is answered with
-`disc://`. A drive keeps its name and number while it is plugged in, whatever else comes or goes; what was unplugged gives them back.
+and the next `disc2`; the first stick is `usb` and the next `usb2`, as the second EHCI controller is `ehci2`. The first has no `1` form, and `disc1:` is answered with
+`disc:`. A drive keeps its name and number while it is plugged in, whatever else comes or goes; what was unplugged gives them back.
 
 ```
 gsh> drives
@@ -52,13 +52,13 @@ gsh> drives
   2  usb     HOLIDAY      FAT32    15288 MiB
 ```
 
-**A path may begin with a label as well**, `HOLIDAY://photos`, or `"MY STICK://photos"` with a space in it. Which stick is `usb` depends on the order they were plugged in;
+**A path may begin with a label as well**, `HOLIDAY:photos`, or `"MY STICK:photos"` with a space in it. Which stick is `usb` depends on the order they were plugged in;
 a label goes with the stick.
 
 - Large and small letters are the same.
-- Two drives with one label: refused, naming both, `usb://` or `usb2://`.
+- Two drives with one label: refused, naming both, `usb:` or `usb2:`.
 - A name or a number comes before a label, so a stick labelled `disc` cannot pass for the disc drive.
-- It is looked up at each command. After `cd HOLIDAY://` and another stick in its place, the next command fails and reads nothing of the other.
+- It is looked up at each command. After `cd HOLIDAY:` and another stick in its place, the next command fails and reads nothing of the other.
 
 **A command that changes the drive itself takes its name or number, and never its label**, since two can have the same label. The drive is always said:
 

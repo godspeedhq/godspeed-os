@@ -21,9 +21,9 @@ impl Prompt {
         Prompt { text, len }
     }
 
-    /// For somebody who is at `path`: `/users/default`, `disc://photos`, `HOLIDAY://photos`.
+    /// For somebody who is at `path`: `/users/default`, `disc:photos`, `HOLIDAY:photos`.
     pub fn at(path: &str) -> Prompt {
-        let Some((drive, _)) = path.split_once("://") else { return Prompt::made(b"gsh> ") };
+        let Some((drive, _)) = path.split_once(':').filter(|(d, _)| !d.contains('/')) else { return Prompt::made(b"gsh> ") };
         let mut p = Prompt::made(b"gsh:");
         // A label is plain characters; a disc's is whatever was burned on it, so what could move the cursor is not printed.
         for c in drive.bytes().take(NAME_MAX) { p.push(if (0x20..0x7F).contains(&c) { c } else { b'?' }); }
@@ -45,8 +45,8 @@ mod tests {
 
     #[test]
     fn the_drive_is_named_only_away_from_the_one_in_use() {
-        for (path, want) in [("/", "gsh> "), ("/users/default", "gsh> "), ("disc://", "gsh:disc> "), ("disc://photos/2026", "gsh:disc> "),
-                             ("HOLIDAY 2026://a", "gsh:HOLIDAY 2026> "), ("a label of 31 characters, or so://x", "gsh:a label of 3~> "), ("a\u{1b}[2J://", "gsh:a?[2J> ")] {
+        for (path, want) in [("/", "gsh> "), ("/users/default", "gsh> "), ("/users/12:30", "gsh> "), ("disc:", "gsh:disc> "), ("disc:photos/2026", "gsh:disc> "),
+                             ("HOLIDAY 2026:a", "gsh:HOLIDAY 2026> "), ("a label of 31 characters, or so:x", "gsh:a label of 3~> "), ("a\u{1b}[2J:", "gsh:a?[2J> ")] {
             assert_eq!(Prompt::at(path).as_str(), want);
             assert_eq!(Prompt::at(path).len(), want.len());
         }

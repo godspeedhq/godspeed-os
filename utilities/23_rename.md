@@ -24,15 +24,15 @@ usage:
   rename version            print the version
   rename help               print this message
 
-<path>    = <drive>://<path> | /abs | rel   (see docs/drives.md 3)
+<path>    = <drive>:<path> | /abs | rel   (see docs/drives.md 3)
 <newname> = a single name component (no '/')
 ```
 
 ## 3. Behaviour
 
 `rename` rewrites the directory entry's name in place - no blocks are read or freed, so it
-is cheap and reclamation-free. `<newname>` is one component: `fs` refuses a slash or a control
-byte (`rename: failed - bad new name`) - to move across directories, use `move`. Renaming to a
+is cheap and reclamation-free. `<newname>` is one component: `fs` refuses a slash, a colon or a control
+byte (`rename: failed - not a name: ...`) - to move across directories, use `move`. Renaming to a
 name that already exists in the directory is a defined error (`rename: failed - name already
 exists`), not an overwrite. Success prints `renamed <path> -> <newname>`; a request whose answer
 never came prints `rename: OUTCOME UNKNOWN - ...` and is not re-sent.

@@ -29,7 +29,7 @@ usage:
   <first|last> version     print the version
   <first|last> help        print this message
 
-N defaults to 10.   <path> = <drive>://<path> | /abs | rel
+N defaults to 10.   <path> = <drive>:<path> | /abs | rel
 ```
 
 ## 3. Behaviour

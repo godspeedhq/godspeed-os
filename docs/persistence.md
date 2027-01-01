@@ -271,7 +271,7 @@ The flat single-entry-table format above shipped in **Phase 1** (mount, named fi
 reboot survival - all working). It was **evolved to a real hierarchical filesystem**
 (magic `GSFS0002`) - flat name→blob isn't realistic for actual use, so GSFS gets **real
 directories from the start**. (See `docs/drives.md` for the user-facing path/addressing
-model, `<drive>://<path>`.)
+model, `<drive>:<path>`.)
 
 > **Status: built + QEMU-verified.** `services/fs` is the hierarchical format below
 > (inode table + per-directory blocks + path walking); `osdev mkfs` formats it; the

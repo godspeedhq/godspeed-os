@@ -2608,9 +2608,9 @@ pub fn run_drives(image_path: &Path, persist_path: &str, smp: u32) {
         }
         None    => { println!("drives-test: FAIL - timed out after `drives`  [x2]"); fail += 2; }
     }
-    send(&mut write_half, b"dir disc:/a ; dir 1:\r");
+    send(&mut write_half, b"dir disc:/a ; dir 1:/\r");
     match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(10)) {
-        Some(r) => check!(r.contains("try `disc://a`") && r.contains("try `1://`"), "a drive's path written with one slash is answered with the one way it is written"),
+        Some(r) => check!(r.contains("try `disc:a`") && r.contains("try `1:`"), "a drive's path written with a slash is answered with the one way it is written"),
         None    => { println!("drives-test: FAIL - timed out after `dir disc:/a`"); fail += 1; }
     }
     send(&mut write_half, b"drives flash 1\r");
@@ -2657,16 +2657,20 @@ pub fn run_drives(image_path: &Path, persist_path: &str, smp: u32) {
         (b"drives set label archive\r", "usage: drives set label", "label: the drive must be said"),
         (b"drives set label a/b for drive\r", "without `/` or `:`", "label: one that no path could begin with is refused"),
         (b"drives set label \"holiday 2026\" for 0\r", "drive: data -> holiday 2026", "label: a number names the drive, and a label may have a space"),
-        (b"dir \"HOLIDAY 2026://\"\r", "use `drive://` or `disc://`", "a path: a label that two drives have is refused, naming both"),
+        (b"dir \"HOLIDAY 2026:\"\r", "use `drive:` or `disc:`", "a path: a label that two drives have is refused, naming both"),
         (b"drives clear label for drive\r", "drive: holiday 2026 -> (no label)", "label: cleared"),
         (b"drives set label data for drive\r", "drive: (no label) -> data", "label: set again"),
-        (b"dir DATA://users\r", "default", "a path: a label reaches the drive, in capitals or not"),
-        (b"cd data://users\r", "/users", "cd: the drive in use needs no name"),
+        (b"dir DATA:users\r", "default", "a path: a label reaches the drive, in capitals or not"),
+        (b"cd data:users\r", "/users", "cd: the drive in use needs no name"),
         (b"dir default\r", "  NAME", "a path from there is on that drive"),
-        (b"cd drive://\r", "/", "a path: the drive by its name"),
-        (b"dir nosuch://a\r", "no drive is called or labelled 'nosuch'", "a path: a label no drive has is said"),
+        (b"cd drive:\r", "/", "a path: the drive by its name"),
+        (b"mkdir ./a:b\r", "has `/` or `:` in it", "a name: a colon is refused, since it ends a drive's name"),
+        (b"write notes:old.txt hello\r", "no drive is called or labelled 'notes'", "a name: one with a colon is taken for a drive"),
+        (b"cd /\r", "/", "cd: to the top, for the copy"),
+        (b"copy data:users data:users/again recursive\r", "cannot copy into itself", "copy: into itself is seen through a label"),
+        (b"dir nosuch:a\r", "no drive is called or labelled 'nosuch'", "a path: a label no drive has is said"),
         (b"drives use DATA\r", "drive, labelled 'data', is in use", "use: a label will do, since nothing is erased"),
-        (b"drives use 1\r", "`cd disc://`", "use: a disc cannot be the system's drive"),
+        (b"drives use 1\r", "`cd disc:`", "use: a disc cannot be the system's drive"),
         (b"drives use nosuch\r", "no drive is called or labelled 'nosuch'", "use: what is not there is said"),
         (b"drives use\r", "usage: drives use <drive>", "use: the drive must be said"),
         (b"drives check drive\r", "files", "check: a drive can be named"),

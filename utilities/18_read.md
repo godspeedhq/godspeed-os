@@ -26,7 +26,7 @@ usage:
   read version        print the version
   read help           print this message
 
-<path> = <drive>://<path> | /abs | rel   (see docs/drives.md 3)
+<path> = <drive>:<path> | /abs | rel   (see docs/drives.md 3)
 ```
 
 ## 3. Behaviour & bounds

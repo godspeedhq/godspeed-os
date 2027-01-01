@@ -8,8 +8,8 @@
 
 ## 1. What it is
 
-`copy <src> <dst>` duplicates a file - same drive or across drives (`copy disc://a
-/a`), since every drive is addressable by `<drive>://<path>`. It replaces POSIX
+`copy <src> <dst>` duplicates a file - same drive or across drives (`copy disc:a
+/a`), since every drive is addressable by `<drive>:<path>`. It replaces POSIX
 `cp`; the full word is barely longer and not cryptic.
 
 ## 2. Usage
@@ -23,7 +23,7 @@ usage:
   copy version                  print the version
   copy help                     print this message
 
-<src>,<dst> = <drive>://<path> | /abs | rel   (see docs/drives.md 3)
+<src>,<dst> = <drive>:<path> | /abs | rel   (see docs/drives.md 3)
 ```
 
 ## 3. Behaviour

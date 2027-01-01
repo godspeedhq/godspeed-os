@@ -32,7 +32,7 @@ usage:
   find version           print the version
   find help              print this message
 
-<path> = <drive>://<path> | /abs | rel   (see docs/drives.md 3)
+<path> = <drive>:<path> | /abs | rel   (see docs/drives.md 3)
 ```
 
 Example:

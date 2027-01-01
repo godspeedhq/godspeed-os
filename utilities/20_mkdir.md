@@ -24,7 +24,7 @@ usage:
   mkdir version       print the version
   mkdir help          print this message
 
-<path> = <drive>://<path> | /abs | rel   (see docs/drives.md 3)
+<path> = <drive>:<path> | /abs | rel   (see docs/drives.md 3)
 ```
 
 A comma list has no spaces and at most 16 items (`LIST_MAX`); a longer one is refused before

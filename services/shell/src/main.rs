@@ -2143,8 +2143,8 @@ struct PathHit { off: usize, len: usize, is_dir: bool }
 fn complete_path(ctx: &ShellCtx, line: &mut Line, cwd: &Cwd, tok_start: usize, words: &[&str], folders: bool) -> bool {
     let bytes = line.bytes();
     let token = &bytes[tok_start..];
-    // dir part (everything up to and including the last '/') and the leaf being typed.
-    let (dir_in_tok, leaf): (&[u8], &[u8]) = match token.iter().rposition(|&b| b == b'/') {
+    // dir part (everything up to and including the last '/', or the drive) and the leaf being typed.
+    let (dir_in_tok, leaf): (&[u8], &[u8]) = match name_after(token) {
         Some(i) => (&token[..=i], &token[i + 1..]),
         None => (&[][..], token),
     };
@@ -6839,7 +6839,7 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
         "dir" => help_block(ctx, "dir", "list a directory (records when piped)", &[
             ("dir", "list the current directory", "dir"),
             ("dir <path>", "list the directory at <path>", "dir /docs"),
-            ("dir <drive>://<path>", "on another drive, by its name, number or label in `drives` (read, copy and cd take it too)", "dir disc://"),
+            ("dir <drive>:<path>", "on another drive, by its name, number or label in `drives` (read, copy and cd take it too)", "dir disc:"),
             ("dir bytes", "sizes as an exact byte count, not KiB/MiB/GiB", "dir bytes /docs"),
             ("dir [path] | <verb>", "piped: emits records name/type/size", "dir | where size>0"),
             ("dir | select ... / sort ...", "project / order the listing", "dir | sort reverse size"),
@@ -24417,7 +24417,7 @@ impl Cwd {
 /// in `out`. Handles absolute (`/a`), relative (`a/b`), `.` and `..`. Returns the length,
 /// or None if it would overflow `out`.
 fn resolve_path(cwd: &str, input: &str, out: &mut [u8; PATH_MAX]) -> Option<usize> {
-    // A path can begin with a drive, by its name or by its number in `drives` (`disc://a`, `1://a`, `drive://a`), and is then absolute. With no drive
+    // A path can begin with a drive, by its name or by its number in `drives` (`disc:a`, `1:a`, `drive:a`), and is then absolute. With no drive
     // named, a path from `/` is on this machine's own disk, and any other goes on from where you are, which may be on a disc. A label is known to
     // the drives alone (`resolve_or_err`), so here it is no path.
     let (drive, input, cwd) = match drive_of(input) {
@@ -24430,21 +24430,22 @@ fn resolve_path(cwd: &str, input: &str, out: &mut [u8; PATH_MAX]) -> Option<usiz
     let mut len = root.len();
     // Seed with the current directory unless the input is absolute.
     for comp in cwd.split('/').filter(|c| !c.is_empty()) {
-        push_comp(out, &mut len, comp)?;
+        push_comp(out, &mut len, root.len(), comp)?;
     }
     for comp in input.split('/').filter(|c| !c.is_empty()) {
         match comp {
             "." => {}
             ".." => pop_comp(out, &mut len, root.len()),
-            _ => push_comp(out, &mut len, comp)?,
+            _ => push_comp(out, &mut len, root.len(), comp)?,
         }
     }
     Some(len)
 }
 
-/// The drive a path begins with and what follows, `disc://a/b` -> `disc`, `a/b`. A file whose own name has `://` in it is `./` and its name.
+/// The drive a path begins with and what follows, `disc:a/b` -> `disc`, `a/b`. `fs` makes no name with a colon in it, and a file that has one from
+/// somewhere else is `./` and its name.
 fn drive_of(path: &str) -> Option<(&str, &str)> {
-    path.split_once("://").filter(|(d, _)| !d.is_empty() && !d.contains('/'))
+    path.split_once(':').filter(|(d, _)| !d.is_empty() && !d.contains('/'))
 }
 
 /// Is `d` a drive's name or number? These come before any label, so that no label can pass for one of them.
@@ -24459,18 +24460,18 @@ fn drive_labelled(ctx: &ShellCtx, label: &str) -> Option<&'static str> {
     match (disk, disc) {
         (true, false) => return Some("drive"),
         (false, true) => return Some("disc"),
-        (true, true) => term::println_fmt(ctx, format_args!("two drives are labelled '{}' - use `drive://` or `disc://`", label)),
+        (true, true) => term::println_fmt(ctx, format_args!("two drives are labelled '{}' - use `drive:` or `disc:`", label)),
         (false, false) => term::println_fmt(ctx, format_args!("no drive is called or labelled '{}' - `drives` lists them", label)),
     }
     None
 }
 
-/// Append a path component, inserting a '/' separator unless `out` already ends with one.
-fn push_comp(out: &mut [u8; PATH_MAX], len: &mut usize, comp: &str) -> Option<()> {
+/// Append a path component, with a '/' before it unless it is the first after the root, which is the first `root` bytes.
+fn push_comp(out: &mut [u8; PATH_MAX], len: &mut usize, root: usize, comp: &str) -> Option<()> {
     let cb = comp.as_bytes();
-    let need = if out[*len - 1] == b'/' { cb.len() } else { cb.len() + 1 };
+    let need = cb.len() + (*len > root) as usize;
     if *len + need > PATH_MAX { return None; }
-    if out[*len - 1] != b'/' { out[*len] = b'/'; *len += 1; }
+    if *len > root { out[*len] = b'/'; *len += 1; }
     out[*len..*len + cb.len()].copy_from_slice(cb);
     *len += cb.len();
     Some(())
@@ -24487,10 +24488,10 @@ fn pop_comp(out: &mut [u8; PATH_MAX], len: &mut usize, root: usize) {
     *len = root; // back to root
 }
 
-/// `<drive>://<rest>` in `out`; `None` when it does not fit.
+/// `<drive>:<rest>` in `out`; `None` when it does not fit.
 fn on_drive<'a>(drive: &str, rest: &str, out: &'a mut [u8; PATH_MAX]) -> Option<&'a str> {
     let mut n = 0;
-    for part in [drive, "://", rest] {
+    for part in [drive, ":", rest] {
         out.get_mut(n..n + part.len())?.copy_from_slice(part.as_bytes());
         n += part.len();
     }
@@ -24499,12 +24500,12 @@ fn on_drive<'a>(drive: &str, rest: &str, out: &'a mut [u8; PATH_MAX]) -> Option<
 
 /// Resolve `input` against `cwd`; on overflow print an error and return None.
 fn resolve_or_err<'a>(ctx: &ShellCtx, cwd: &Cwd, input: &str, out: &'a mut [u8; PATH_MAX]) -> Option<&'a [u8]> {
-    // A drive is written one way. Another is answered with that way and not taken, as a word from another system is.
-    if let Some((drive, rest)) = ["drive", "disc", "1", "0"].into_iter().find_map(|d| Some((d, input.strip_prefix(d)?.strip_prefix(':')?))) {
-        if !rest.starts_with("//") {
-            term::println_fmt(ctx, format_args!("a path on a drive is written with `://` - try `{}://{}`", drive, rest.trim_start_matches('/')));
-            return None;
-        }
+    // A drive is written one way, and what follows it is always from its top. Another way is answered with that one and not taken, as a word from
+    // another system is.
+    if let Some((drive, rest)) = drive_of(input).filter(|(_, rest)| rest.starts_with('/')) {
+        if !is_drive_name(drive) { drive_labelled(ctx, drive)?; }
+        term::println_fmt(ctx, format_args!("a path on a drive has no `/` after the `:` - try `{}:{}`", drive, rest.trim_start_matches('/')));
+        return None;
     }
     // A label is looked up each time, so that one typed for a disc is never another's (`backlog/276`).
     let mut put = [0u8; PATH_MAX];
@@ -27535,7 +27536,7 @@ fn fmt_one(ctx: &ShellCtx, cwd: &Cwd, check: bool, pathstr: &str) -> Result<(), 
 
     // Commit: the temp holds the whole formatted output; delete the original, rename the temp in.
     let mut bstart = 0usize;
-    for (i, &c) in p.iter().enumerate() { if c == b'/' { bstart = i + 1; } }
+    if let Some(i) = name_after(p) { bstart = i + 1; }
     let base = &p[bstart..];
     let _ = sh_delete(ctx, p);
     if sh_rename(ctx, tmp, base) {
@@ -27724,7 +27725,7 @@ fn cmd_copy_tree(ctx: &ShellCtx, cwd: &Cwd, src: &str, dst: &str) -> Result<(), 
     let dl = dst_abs.len();
     dp[..dl].copy_from_slice(dst_abs);
     // Dest inside src (or equal) → the walk would copy what it just created, forever.
-    if dp[..dl] == sp[..sl] || (dl > sl && dp[..sl] == sp[..sl] && dp[sl] == b'/') {
+    if is_within(&dp[..dl], &sp[..sl]) {
         term::println(ctx, "copy: cannot copy into itself");
         return Err(ShellError::Unknown);
     }
@@ -29253,7 +29254,7 @@ fn cmd_move(ctx: &ShellCtx, cwd: &Cwd, src: &str, dst: &str) -> Result<(), Shell
     let dl = dpath.len();
     dp[..dl].copy_from_slice(dpath);
     // Guard against moving a directory into itself or its own subtree (would orphan it).
-    if dp[..dl] == sp[..sl] || (dl > sl && dp[..sl] == sp[..sl] && dp[sl] == b'/') {
+    if is_within(&dp[..dl], &sp[..sl]) {
         term::println(ctx, "move: cannot move into itself");
         return Err(ShellError::Unknown);
     }
@@ -29508,12 +29509,27 @@ fn cmd_tree(ctx: &ShellCtx, cwd: &Cwd, arg: &str, out: &mut Out) -> Result<(), S
     Ok(())
 }
 
-/// Last path component (`/a/b/c` → `c`); the whole path if it has no `/`.
+/// Last path component (`/a/b/c` → `c`, `disc:c` → `c`); the whole path if it has neither.
 fn basename(path: &[u8]) -> &[u8] {
-    match path.iter().rposition(|&b| b == b'/') {
+    match name_after(path) {
         Some(i) => &path[i + 1..],
         None => path,
     }
+}
+
+/// Is `path` a drive alone, its top folder, as `disc:`?
+fn is_drive_top(path: &[u8]) -> bool {
+    path.iter().position(|b| matches!(b, b'/' | b':')) == path.len().checked_sub(1) && path.ends_with(b":")
+}
+
+/// Is `path` the folder `dir`, or in it?
+fn is_within(path: &[u8], dir: &[u8]) -> bool {
+    path.strip_prefix(dir).is_some_and(|rest| rest.is_empty() || rest[0] == b'/' || is_drive_top(dir))
+}
+
+/// Where the last component begins is after this: the last `/`, or with none the `:` of the drive.
+fn name_after(path: &[u8]) -> Option<usize> {
+    path.iter().rposition(|&b| b == b'/').or_else(|| path.iter().position(|&b| b == b':'))
 }
 
 /// Bounded DFS stack for `tree`: each slot carries a path, whether it is a directory, and its
@@ -29584,7 +29600,8 @@ fn join_path(dir: &[u8], name: &[u8], out: &mut [u8; PATH_MAX]) -> Option<usize>
     if dir.len() > PATH_MAX { return None; }
     out[..dir.len()].copy_from_slice(dir);
     let mut len = dir.len();
-    if len == 0 || out[len - 1] != b'/' {
+    // Nothing between a drive and a name at its top, `disc:` and `a`.
+    if len == 0 || out[len - 1] != b'/' && !is_drive_top(dir) {
         if len >= PATH_MAX { return None; }
         out[len] = b'/';
         len += 1;
@@ -30321,7 +30338,7 @@ fn drives_list_disk(ctx: &ShellCtx) -> Result<(), ShellError> {
 fn drives_use(ctx: &ShellCtx, sel: &str) -> Result<(), ShellError> {
     let drive = if is_drive_name(sel) { sel } else { match drive_labelled(ctx, sel) { Some(d) => d, None => return Err(ShellError::Unknown) } };
     if matches!(drive, "disc" | "1") {
-        term::println(ctx, "drives: a disc is only read, and the system writes to the drive it uses - to look at it, `cd disc://`");
+        term::println(ctx, "drives: a disc is only read, and the system writes to the drive it uses - to look at it, `cd disc:`");
         return Err(ShellError::Unknown);
     }
     let mut b = [0u8; LABEL_MAX];
@@ -30334,7 +30351,7 @@ fn drives_use(ctx: &ShellCtx, sel: &str) -> Result<(), ShellError> {
     Ok(())
 }
 
-/// Can `label` be a drive's? What could not be written before `://` again would be a label nobody can use.
+/// Can `label` be a drive's? What could not be written before `:` again would be a label nobody can use.
 fn label_ok(ctx: &ShellCtx, label: &str) -> bool {
     let ok = label.len() <= LABEL_MAX && label.bytes().all(|c| (0x20..0x7F).contains(&c) && !matches!(c, b'/' | b':'));
     if !ok { term::println_fmt(ctx, format_args!("drives: a label is up to {} plain characters, without `/` or `:`", LABEL_MAX)); }

@@ -16,7 +16,7 @@ the word for you, once, and does not run anything (`FOREIGN_HINTS` in `services/
 and (for files) the size. With no argument it lists the **current directory** (`17_cd.md`);
 with a path it lists that directory. `dir` is read-only: it never changes the disk.
 
-A path can begin with a drive: `disc://` is what is on the CD or DVD, by name, and `1://` the same by its number in `drives`. `dir`, `read`, `copy` and `cd` take
+A path can begin with a drive: `disc:` is what is on the CD or DVD, by name, and `1:` the same by its number in `drives`. `dir`, `read`, `copy` and `cd` take
 one (`15_drives.md`, 3).
 
 ### Why `dir` and not `ls`, and not `list`
@@ -92,7 +92,7 @@ usage:
   dir version               print the version
   dir help                  print this message
 
-<path> = <drive>://<path> | /abs | rel   (see docs/drives.md 3)
+<path> = <drive>:<path> | /abs | rel   (see docs/drives.md 3)
 ```
 
 The name column is as wide as the longest name in the listing, and never narrower than 20. A name is at most 38 characters, so a
@@ -190,7 +190,7 @@ This is the structured replacement for the old plan to bolt name/size sorting on
 
 ## 3. Addressing & current location
 
-`<path>` is the standard file address: a `<drive>://<path>` on any present drive, a
+`<path>` is the standard file address: a `<drive>:<path>` on any present drive, a
 `/absolute` path on the current drive, or a `relative` path from the current directory.
 The current location is one drive+directory pointer moved by `cd` (`17_cd.md`).
 
