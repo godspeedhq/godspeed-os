@@ -57,6 +57,17 @@ read /sc/data.json | from json | sort n | assert contains x
 read /sc/data.json | from json | sort reverse n | assert contains z
 
 # ===== plain text given columns, and words changed (utilities/69_fields.md) =====
+# ===== repeats dropped (utilities/73_unique.md) =====
+echo ''
+echo '===== repeats dropped ====='
+echo 'b' | write /sc/rep.txt
+echo 'a' | write append /sc/rep.txt
+echo 'b' | write append /sc/rep.txt
+read /sc/rep.txt | unique | count | assert contains "2 lines"
+read /sc/rep.txt | unique count | where line=b | to json | assert contains '"count":2'
+unique /sc/rep.txt | count | assert contains "2 lines"
+delete /sc/rep.txt
+
 echo ''
 echo '===== plain text given columns, and words changed ====='
 echo '[2026-01-02 03:04:05] ehci: port 1: up' | write /sc/log.txt

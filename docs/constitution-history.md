@@ -171,6 +171,12 @@ rule in the same change, with its date added to that section's History line.
 > without the other: the narrowing rule of 4.4, a third time. Added to the rule: a new device brings such a mechanism facts and
 > never behaviour. That is what keeps one call that serves many devices from growing into a driver framework.
 
+> **Amendment 2027-01-01 (backlog/267): InspectKernel query 32, the PCI device the serial console is on.** On a machine with
+> no COM1 the kernel takes a serial port on PCI for its own log, before any service exists, and nothing said so but a line of
+> that log. `hardware` therefore called the device undriven. Query 32 answers which one, or -1, gated by `INTROSPECT` like 8.
+> A read of a fact the kernel holds and nobody else can: the device's class does not tell, since a machine with a COM1 leaves
+> such a port alone. No responsibility, no authority and no `unsafe` line is added (18.5).
+
 ## 6.1 TCB Members
 
 > **Amendment 2026-06-12 (H1): DMA-capable drivers are no longer an unconditional TCB

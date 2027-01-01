@@ -114,6 +114,12 @@ impl List {
         self.dev.iter().flatten()
     }
 
+    /// Whether something is in a socket here that was not in `before`. A hub is not something: what is behind it is. A device switched off is
+    /// still in its socket, and the network chip on the board was never out of one.
+    pub fn gained(&self, before: &List) -> bool {
+        self.iter().any(|d| d.kind != HUB && d.kind != SOLDERED && before.get(d.port, d.vid, d.pid).is_none())
+    }
+
     /// The message for `host` (`usbdev::HOST_*`) in `out`, and its length.
     pub fn encode(&self, host: u8, out: &mut [u8; LEN_MAX]) -> usize {
         out[..HEAD].copy_from_slice(&[MARKER, LIST, host, 0]);
@@ -180,6 +186,21 @@ mod tests {
 
     fn dev(port: u16, kind: u8) -> Dev {
         Dev { port, kind, state: ON, vid: 0x0bda, pid: 0x8176 }
+    }
+
+    #[test]
+    fn a_device_is_gained_once_and_a_hub_or_a_switch_is_not_one() {
+        let at = |port, kind, state| Dev { port, kind, state, vid: 1, pid: 2 };
+        let (none, mut one) = (List::new(), List::new());
+        let _ = one.set(at(3, STORAGE, ON));
+        assert!(one.gained(&none) && !none.gained(&one) && !one.gained(&one));
+        let mut off = one;
+        off.set_state(3, OFF);
+        assert!(!off.gained(&one) && !one.gained(&off));
+        let mut hub = one;
+        let _ = hub.set(at(1, HUB, ON));
+        let _ = hub.set(at(2, SOLDERED, ON));
+        assert!(!hub.gained(&one));
     }
 
     #[test]

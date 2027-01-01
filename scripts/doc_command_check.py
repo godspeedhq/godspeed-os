@@ -170,7 +170,8 @@ def main():
                         # Strip trailing punctuation the capture swept up: a prompt quoted INSIDE
                         # prose ends `drives flash`, and the comma is not part of the subcommand.
                         sub = sub.rstrip('`,.;:)]"')
-                        if not sub:
+                        # A bare command and its pipe (`hardware | count`): the `|` ends it, and is no word of its.
+                        if not sub or sub == "|":
                             continue
                         if cmd not in subs or is_argument(sub):
                             continue

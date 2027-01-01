@@ -837,6 +837,7 @@ gs record method Table::fn to_grid(&self,_:&mut impl RecordSink)
 gs record method Table::fn to_json(&self,_:&mut impl RecordSink)
 gs record method Table::fn to_toml(&self,_:&mut impl RecordSink)
 gs record method Table::fn to_yaml(&self,_:&mut impl RecordSink)
+gs record method Table::fn unique(&mut self,_:bool)->bool
 gs record struct Table
 gs record trait RecordSink
 gs record trait-item RecordSink::fn put(&mut self,_:&[u8])
@@ -1123,6 +1124,10 @@ record services/shell/src/main.rs:build_hw_compare change
 record services/shell/src/main.rs:build_hw_compare device
 record services/shell/src/main.rs:build_hw_compare now
 record services/shell/src/main.rs:build_hw_compare was
+record services/shell/src/main.rs:build_hw_drivers devices
+record services/shell/src/main.rs:build_hw_drivers driver
+record services/shell/src/main.rs:build_hw_drivers from
+record services/shell/src/main.rs:build_hw_drivers state
 record services/shell/src/main.rs:build_hw_events detail
 record services/shell/src/main.rs:build_hw_events device
 record services/shell/src/main.rs:build_hw_events event
@@ -1218,6 +1223,8 @@ record services/shell/src/main.rs:build_wifi_table network
 record services/shell/src/main.rs:build_wifi_table note
 record services/shell/src/main.rs:build_wifi_table security
 record services/shell/src/main.rs:build_wifi_table signal
+record services/shell/src/main.rs:count_lines count
+record services/shell/src/main.rs:count_lines line
 record services/shell/src/main.rs:trace_blocked awaiting
 record services/shell/src/main.rs:trace_blocked blocked
 record services/shell/src/main.rs:trace_blocked held_by
@@ -1313,6 +1320,7 @@ util name tcp
 util name to
 util name trace
 util name tree
+util name unique
 util name upload
 util name uptime
 util name version
@@ -1391,6 +1399,7 @@ util sub gpio read
 util sub hardware compare
 util sub hardware cpu
 util sub hardware display
+util sub hardware drivers
 util sub hardware events
 util sub hardware firmware
 util sub hardware interrupts
@@ -1445,6 +1454,7 @@ util sub trace chain
 util sub trace deps
 util sub trace endpoint
 util sub trace endpoints
+util sub unique count
 util sub wifi forget
 util sub wifi hardware
 util sub wifi info

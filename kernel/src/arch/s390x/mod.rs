@@ -430,6 +430,9 @@ pub mod rtc {
 }
 
 // ---------------------------------------------------------------------------
+/// The PCI device the kernel keeps for its serial console: none, it is on no bus here.
+pub fn serial_console_bdf() -> Option<u32> { None }
+
 /// Is there an ethernet controller SOLDERED TO THE SOC - one on no bus the kernel can walk?
 /// See the x86 original for why this is not a second source for `pci::nic()`.
 pub fn soc_nic() -> u32 { crate::task::soc_nic::NONE }

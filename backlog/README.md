@@ -136,12 +136,15 @@ stays in CLAUDE.md and is not a backlog item.
 - [261](fixed/261-a-driver-for-a-device-the-machine-has-not-got.md) A driver for a device the machine has not got fails with `InvalidArgument`: FIXED
 - [262](262-one-utility-many-drivers.md) One utility cannot ask whichever driver the machine has: OPEN
 - [264](fixed/264-a-terminals-answer-is-taken-for-keys.md) A terminal's answer is taken for keys: FIXED
-- [265](265-a-full-screen-view-draws-for-every-key.md) A full-screen view draws a page for every key waiting: OPEN
-- [266](266-scrolling-by-a-line-sends-a-page.md) Scrolling by a line sends a whole page: OPEN
+- [265](fixed/265-a-full-screen-view-draws-for-every-key.md) A full-screen view draws a page for every key waiting: FIXED
+- [266](fixed/266-scrolling-by-a-line-sends-a-page.md) Scrolling by a line sends a whole page: FIXED
 - [267](267-hardware-says-no-driver-for-the-kernels-own-serial-port.md) `hardware` says no driver for the serial port the kernel uses: OPEN
-- [268](268-hardware-answers-who-drives-it-in-the-state-column.md) `hardware` says who drives a device in the wrong column, and has no list of drivers: OPEN
-- [269](269-no-way-to-drop-repeats.md) No way to drop repeats from a list (`unique`): OPEN
+- [268](fixed/268-hardware-answers-who-drives-it-in-the-state-column.md) `hardware` says who drives a device in the wrong column, and has no list of drivers: FIXED
+- [269](fixed/269-no-way-to-drop-repeats.md) No way to drop repeats from a list (`unique`): FIXED
 - [270](270-two-cores-stopped-during-a-chaos-run-in-qemu.md) Two cores stopped during a chaos run, in QEMU, once: OPEN
+- [271](271-a-usb-stick-makes-no-sound.md) A USB stick, a keyboard and a mouse make no sound when they are plugged in: OPEN
+- [272](272-x201-the-docks-dvd-writer.md) X201: the dock's DVD writer is not looked for: OPEN
+- [273](273-x201-the-card-reader-does-not-show-itself.md) X201: the card reader does not show itself: OPEN
 - [263](fixed/263-a-dying-driver-could-take-the-stick-bus-back.md) T630: a driver being killed could take the memory sticks' bus back: FIXED
 - [204](fixed/204-x201-a-package-that-needs-a-usb-driver-was-not-started-at-boot.md) X201: a package that needs a USB device's driver was not started at boot: FIXED
 - [206](fixed/206-a-small-register-window-began-at-its-page.md) a register window smaller than a page began at the start of the page

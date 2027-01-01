@@ -1445,6 +1445,7 @@ fn file_here(before: &[u8], piped: bool) -> Option<&'static [&'static str]> {
         (b"fmt", 1) if a[0] == b"check" => Some(&[]),
         (b"sort", 0) if !piped => Some(&["reverse"]),
         (b"sort", 1) if !piped && a[0] == b"reverse" => Some(&[]),
+        (b"unique", 0) if !piped => Some(&[]),
         (b"fcap", 0) => Some(&["reuse", "gsreuse", "abandon"]),
         (b"copy" | b"move", 0 | 1) => Some(&[]),
         (b"cd" | b"mkdir" | b"delete" | b"seal" | b"upload", 0) => Some(&[]),
@@ -1557,7 +1558,7 @@ const SUBCMD_FIRST: &[(&str, &[&str])] = &[
     ("audio",   &["status", "info", "hardware", "outputs", "output", "volume", "mute", "unmute", "on", "off", "tone", "play", "debug", "system"]),
     // The sections that are built; a device name is the other first word, and it is the machine's.
     ("hardware", &["cpu", "memory", "pci", "soc", "display", "usb", "interrupts", "report", "why",
-                   "problems", "tree", "firmware", "compare", "events", "status", "inventory"]),
+                   "problems", "tree", "firmware", "compare", "events", "status", "inventory", "drivers"]),
     ("churn",    &["verify", "tear", "reset"]),
     // `dir` is in BOTH tables (here and `SUBCMD_TRAILING`), because `bytes` may come before or after
     // the path. A first-position token that matches no keyword falls through to PATH completion,
@@ -1566,6 +1567,7 @@ const SUBCMD_FIRST: &[(&str, &[&str])] = &[
     ("chaos",   &["kill-storm", "flood-storm", "mem-pressure", "spawn-storm", "max-carnage", "link-flap"]),
     ("write",   &["append", "prepend"]),
     ("sort",    &["reverse"]),
+    ("unique",  &["count"]),
     ("match",   &["except"]),
     ("to",      &["json", "yaml", "toml", "grid"]),
     ("from",    &["json"]),
@@ -2957,6 +2959,7 @@ fn execute(ctx: &ShellCtx, line: &[u8], cwd: &mut Cwd, prev: Result<(), ShellErr
         "match"   => cmd_match(ctx, cwd, &args, argc),
         "count"   => cmd_count(ctx, cwd, &args, argc),
         "sort"    => cmd_sort(ctx, cwd, &args, argc),
+        "unique"  => cmd_unique(ctx, cwd, &args, argc),
         "first"   => cmd_take(ctx, cwd, &args, argc, false),
         "last"    => cmd_take(ctx, cwd, &args, argc, true),
         other => {
@@ -6302,6 +6305,7 @@ const FOREIGN_HINTS: &[(&str, &str)] = &[
     ("sed",   "replace"),
     ("awk",   "fields"),
     ("cut",   "fields"),
+    ("uniq",  "unique"),
     ("wc",    "count"),
     ("head",  "first"),
     ("tail",  "last"),
@@ -6368,7 +6372,7 @@ const UTILS: &[&str] = &[
     // exactly `<util> version` / `<util> help` / `<util> <sub> help`, so `events log 5` and
     // `events ipc` still reach their own dispatch untouched.
     "events", "trace", "docs", "scrollback",
-    "mkdir", "copy", "move", "rename", "delete", "seal", "churn", "find", "tree", "match", "count", "sort",
+    "mkdir", "copy", "move", "rename", "delete", "seal", "churn", "find", "tree", "match", "count", "sort", "unique",
     "wifi",
     "audio",
     "remote",
@@ -6750,6 +6754,7 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
             ("hardware interrupts", "how each PCI device interrupts, and the service that drives it", "hardware interrupts"),
             ("hardware why <device>", "why a device is handled as it is: who drives it, and the reason recorded", "hardware why 00:12.0"),
             ("hardware report", "everything, for a bug report", "hardware report | write /hw.txt"),
+            ("hardware drivers", "who drives the devices: a line for each driver, its state, where it came from and its devices", "hardware drivers | where from=package"),
             ("hardware inventory", "what this machine has, for a program to read: each device's ID and its driver", "hardware inventory | to json | write /machine.json"),
             ("hardware problems", "what is wrong now: severity, device, problem, detail", "hardware problems | where severity=error"),
             ("hardware tree", "every device by how it connects - behind its bridge, under its USB host", "hardware tree"),
@@ -6942,6 +6947,12 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
             ("<producer> | sort", "sort piped lines", "find *.txt | sort"),
             ("sort <path>", "sort a file's lines", "sort /names.txt"),
             ("sort reverse [path]", "sort descending", "read /names.txt | sort reverse"),
+        ], true),
+        "unique" => help_block(ctx, "unique", "drop the repeats, wherever they are, and keep the first of each", &[
+            ("<records> | unique", "two records are the same when every column is; `select` first says which count", "hardware | select section | unique"),
+            ("<records> | unique count", "...and how many there were of each, in a column `count`", "hardware | select section | unique count"),
+            ("<text> | unique", "the same for lines", "read /names.txt | unique"),
+            ("unique <path>", "a file's lines", "unique /names.txt"),
         ], true),
         "first" => help_block(ctx, "first", "keep the first N lines (default 10)", &[
             ("<producer> | first [N]", "first N piped lines", "find *.txt | first 5"),
@@ -7341,6 +7352,10 @@ fn sub_help(ctx: &ShellCtx, util: &str, sub: &str) -> bool {
             ("hardware inventory | where <column>=<text>", "records: bus at id class manufacturer kind driver state", "hardware inventory | where driver=none"),
             ("hardware inventory | to json | write <path>", "keep it, to carry to another machine; `to toml` and `to yaml` too", "hardware inventory | to json | write /machine.json"),
         ], false),
+        ("hardware", "drivers") => help_block(ctx, "hardware drivers", "who drives this machine's devices, a line for each driver", &[
+            ("hardware drivers", "the driver, its state, where it came from, and the devices it drives", "hardware drivers"),
+            ("hardware drivers | where <column>=<text>", "records: driver state from devices; from is `built in`, `package` or `kernel`", "hardware drivers | where from=package"),
+        ], false),
         ("hardware", "problems") => help_block(ctx, "hardware problems", "what is wrong now, from what each owner answers", &[
             ("hardware problems", "errors, warnings and notices; IOMMU faults and interrupt counts are not checked - the kernel does not report them", "hardware problems"),
             ("hardware problems | where severity=error", "records: severity, device, problem, detail", "hardware problems | where severity=error"),
@@ -7495,6 +7510,10 @@ fn sub_help(ctx: &ShellCtx, util: &str, sub: &str) -> bool {
         ], false),
         ("sort", "reverse") => help_block(ctx, "sort reverse", "order the lines descending", &[
             ("sort reverse [path]", "sort Z->A / high->low", "read /names.txt | sort reverse"),
+        ], false),
+        ("unique", "count") => help_block(ctx, "unique count", "how many there were of each", &[
+            ("<records> | unique count", "a column `count` beside the rest", "hardware | select section | unique count"),
+            ("<text> | unique count", "a table of `line` and `count`", "read /names.txt | unique count | sort reverse count"),
         ], false),
         ("drives", "flash") => help_block(ctx, "drives flash", "format a drive as GSFS (ERASES it; asks y/N)", &[
             ("drives flash", "format the only drive, no label", "drives flash"),
@@ -7680,6 +7699,7 @@ static HELP: &[HelpRow] = &[
     Row("<prod> | replace \"<old>\" \"<new>\"", "put one text in place of another"),
     Row("count [path]", "count lines/words/bytes (also: <prod> | count)"),
     Row("sort [reverse] [path]", "order lines (also: <prod> | sort)"),
+    Row("unique [path]", "drop repeated lines (also: <prod> | unique)"),
     Row("first / last [N] [path]", "keep first/last N lines (also: <prod> |)"),
     Row("seal <path> [yes]", "freeze a file's bytes forever - there is no unseal"),
     Row("churn <seconds>", "hammer the filesystem so a power cut lands somewhere"),
@@ -7697,6 +7717,7 @@ static HELP: &[HelpRow] = &[
     Row("status | where mem>0", "filter the task table by field (= != > < >= <=, contains)"),
     Row("status | select name state", "keep only some columns"),
     Row("status | sort [reverse] mem", "order rows by a column"),
+    Row("hardware | select kind | unique [count]", "drop the repeats, or say how many of each"),
     Row("status | to json, yaml, toml", "render the table (default: a grid)"),
     Row("read /log | fields \"name: text\"", "make records of plain text, from a drawing of its line"),
     Row("read /x.json | from json", "parse text INTO records - the other direction"),
@@ -8115,7 +8136,7 @@ fn contains_ci(hay: &[u8], needle: &[u8]) -> bool {
 }
 
 /// What `hardware` calls a device nobody drives. The DRIVER column says who drives it and the STATE column what it does, and each word is an
-/// answer to its own column's question (`backlog/268`).
+/// answer to its own column's question (`backlog/fixed/268`).
 const NO_DRIVER: &str = "none";
 const NOT_IN_USE: &str = "not in use";
 /// ...and a bridge, which is the bus itself: the firmware set it up, and there is nothing for a driver to do. Whether it is well is not asked.
@@ -8125,7 +8146,7 @@ const SET_BY_FIRMWARE: &str = "set by firmware";
 enum HelpKey { Up, Down, PageUp, PageDown, Top, End }
 
 /// A key already pressed, which a full-screen view takes BEFORE it draws. Drawn for each, a page is 155 ms on the T630, and `q` waited
-/// behind twenty of them (`backlog/265`). Keys cost nothing next to that, so the last page is drawn as soon as no more are waiting.
+/// behind twenty of them (`backlog/fixed/265`). Keys cost nothing next to that, so the last page is drawn as soon as no more are waiting.
 fn key_waiting(ctx: &ShellCtx, shown: bool) -> Option<u8> { if shown { ctx.try_console_read() } else { None } }
 
 /// Where the status line is, whatever the screen's height: past the last row is the last row.
@@ -8135,7 +8156,7 @@ const STATUS_ROW: &str = "\x1b[999;1H";
 /// cursor now is. `None` when the page is best drawn whole: it is the first, or most of it changes. The page is `body` rows from row `first`,
 /// with the status line under it, which is the caller's to draw again at [`STATUS_ROW`].
 ///
-/// A page is some 2000 bytes, and a serial line takes 155 ms over them. A line is 60 (`backlog/266`).
+/// A page is some 2000 bytes, and a serial line takes 155 ms over them. A line is 60 (`backlog/fixed/266`).
 fn page_shift(ctx: &ShellCtx, first: usize, body: usize, drawn: Option<usize>, top: usize) -> Option<core::ops::Range<usize>> {
     let from = drawn?;
     let by = from.abs_diff(top);
@@ -10196,7 +10217,8 @@ fn hw_gather(ctx: &ShellCtx, f: &mut HwFacts) {
                         r.takes = HwText::of(format_args!("{}", drv_name[k].as_str()));
                     }
                     // The IOMMU is the kernel's own (AMD-Vi, CLAUDE.md 6.4): it is driven, by no service.
-                    None if d.class == 0x080600 && ARCH == "x86_64" => {
+                    // ...and so is the serial port of a machine with no COM1: the kernel's log goes out by it.
+                    None if (d.class == 0x080600 && ARCH == "x86_64") || ctx.inspect_serial_console() == Some(d.bdf) => {
                         r.driver = HwText::of(format_args!("kernel"));
                         r.state = "in use";
                     }
@@ -10406,6 +10428,7 @@ fn hardware_views(ctx: &ShellCtx, cwd: &Cwd, arg: &str, out: &mut Out) -> Result
             return Err(ShellError::Unknown);
         }
         ("report", "report") => { hw_report(ctx, out, &f); return Ok(()); }
+        ("drivers", "drivers") => { hw_grid(ctx, out, &build_hw_drivers(ctx, &f), "none"); return Ok(()); }
         ("inventory", "inventory") => { hw_grid(ctx, out, &build_hw_inventory(ctx, &f), "none"); return Ok(()); }
         ("why", _) if first != last => {
             let name = arg["why".len()..].trim();
@@ -11013,6 +11036,32 @@ fn build_hw_inventory(ctx: &ShellCtx, f: &HwFacts) -> Table {
     t
 }
 
+/// `hardware drivers`: a row for each driver that has a device here, with its devices. Made of the same rows as the other views, so they cannot
+/// disagree. An installed package whose device is not here, or that is not running, is `godspeed list`'s to say.
+#[inline(never)]
+fn build_hw_drivers(ctx: &ShellCtx, f: &HwFacts) -> Table {
+    let mut t = Table::new(&["driver", "state", "from", "devices"]);
+    let rows = &f.rows[..f.n];
+    if !f.drivers_known { term::println(ctx, "hardware drivers: the supervisor did not answer, so only the kernel's are known"); }
+    for (i, r) in rows.iter().enumerate() {
+        let name = r.driver.as_str();
+        if matches!(name, "" | NO_DRIVER | NOT_NEEDED) || rows[..i].iter().any(|b| b.driver.as_str() == name) { continue; }
+        let its = rows.iter().filter(|b| b.driver.as_str() == name);
+        let mut devices = HwText::<160>::EMPTY;
+        for d in its.clone() {
+            let sep = if devices.as_str().is_empty() { "" } else { ", " };
+            devices = HwText::of(format_args!("{}{}{}", devices.as_str(), sep, d.device.as_str()));
+        }
+        let kernel = name == "kernel";
+        let state = if kernel || its.clone().any(|b| b.state == "running") { "running" } else { r.state };
+        let from = if kernel { "kernel" } else if r.packaged { "package" } else { "built in" };
+        let row = [t.intern(name.as_bytes()), t.intern(state.as_bytes()), t.intern(from.as_bytes()), t.intern(devices.as_str().as_bytes())];
+        t.add_row(&row);
+    }
+    if t.overflow() { term::println(ctx, "hardware drivers: more than a table holds - the list is not all of them"); }
+    t
+}
+
 /// Print a record table as a grid through `out`, so a view reads the same at the prompt, inside
 /// `hardware report` and in a capture. An empty table prints `empty` instead, indented as rows are.
 fn hw_grid(ctx: &ShellCtx, out: &mut Out, t: &Table, empty: &str) {
@@ -11476,7 +11525,7 @@ fn build_hardware_table(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Option<Table> {
     match arg.trim() {
         "interrupts" => return build_hw_interrupts_table(ctx),
         "firmware" => return Some(hw_firmware_records(ctx)),
-        a @ ("problems" | "tree" | "events" | "inventory") => {
+        a @ ("problems" | "tree" | "events" | "inventory" | "drivers") => {
             let mut f = HwFacts {
                 rows: [HwRow::EMPTY; HW_ROWS], n: 0, cores: 0, total_frames: 0, free_frames: 0,
                 pci_bus: false, usb_host: false, drivers_known: false, dropped: 0,
@@ -11484,6 +11533,7 @@ fn build_hardware_table(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Option<Table> {
             hw_gather(ctx, &mut f);
             return match a {
                 "problems" => Some(build_hw_problems(ctx, &f)),
+                "drivers" => Some(build_hw_drivers(ctx, &f)),
                 "tree" => Some(build_hw_tree(ctx, &f)),
                 "inventory" => Some(build_hw_inventory(ctx, &f)),
                 _ => match build_hw_events(ctx, &f) {
@@ -17286,7 +17336,7 @@ fn pipe_produce(ctx: &ShellCtx, cwd: &Cwd, stage: &str, s: &mut Stream) -> Resul
     // `hardware` and `hardware <sections>` are a table; one device is labelled lines.
     let hardware_records = c0 == "hardware" && {
         let a = split_first(stage).1.trim();
-        a.is_empty() || matches!(a, "status" | "interrupts" | "problems" | "tree" | "firmware" | "events" | "inventory")
+        a.is_empty() || matches!(a, "status" | "interrupts" | "problems" | "tree" | "firmware" | "events" | "inventory" | "drivers")
             || a.starts_with("compare ") || hw_sections(a).is_some()
     };
     // `events log boot` is text, not records: the boot record is 32 KiB and a table's string arena
@@ -17725,6 +17775,32 @@ fn pipe_transform(ctx: &ShellCtx, stage: &str, cmd: &str, s: &mut Stream) -> boo
             }
             Stream::Bytes(_) => byte_filter(ctx, stage, s),
         },
+        // unique is dual: rows of a Table, lines of Bytes. Counted lines are a table of them
+        "unique" => {
+            let mut sa = [""; MAX_ARGS];
+            let sc = tokenize(stage, &mut sa);
+            let counted = sc == 2 && sa[1] == "count";
+            if sc > 2 || (sc == 2 && !counted) {
+                term::println(ctx, "usage: ... | unique [count]   (which columns count is what `select` before it keeps)");
+                return false;
+            }
+            match s {
+                Stream::Table(t) => {
+                    if !t.unique(counted) {
+                        term::println(ctx, "unique: no room for a column 'count', or there is one already - `select` the others first");
+                        return false;
+                    }
+                    true
+                }
+                Stream::Bytes(_) if !counted => byte_filter(ctx, stage, s),
+                Stream::Bytes(c) => {
+                    let (t, short) = count_lines(c.bytes());
+                    if short { term::println(ctx, "unique: more different lines than a table holds - the rest are left out"); }
+                    *s = Stream::Table(t);
+                    true
+                }
+            }
+        }
         // count is dual: ROW count on a Table (a bare number), the line/word/byte summary on Bytes
         "count" => match s {
             Stream::Table(t) => {
@@ -22444,7 +22520,7 @@ fn is_tapped(cmdline: &str) -> bool {
         "shutdown" | "reboot" => sub == "status",
         "gpio" => sub == "read",
         "fmt" => sub == "check",
-        "match" | "count" | "sort" | "first" | "last" => !sub.is_empty(),
+        "match" | "count" | "sort" | "unique" | "first" | "last" => !sub.is_empty(),
         _ => false,
     }
 }
@@ -22485,6 +22561,7 @@ fn tapped_report(ctx: &ShellCtx, cwd: &Cwd, cmdline: &str) -> bool {
         "match" => cmd_match(ctx, cwd, &args, argc),
         "count" => cmd_count(ctx, cwd, &args, argc),
         "sort" => cmd_sort(ctx, cwd, &args, argc),
+        "unique" => cmd_unique(ctx, cwd, &args, argc),
         "first" => cmd_take(ctx, cwd, &args, argc, false),
         "last" => cmd_take(ctx, cwd, &args, argc, true),
         _ => Err(ShellError::Unknown),
@@ -29505,6 +29582,7 @@ fn run_filter_builtin(ctx: &ShellCtx, stage: &str, input: &[u8], out: &mut Out) 
             write_sorted(ctx, input, reverse, out);
             true
         }
+        "unique" => { write_unique(ctx, input, out); true }
         "first" | "last" => {
             let mut targs = [""; MAX_ARGS];
             let tac = tokenize(stage, &mut targs);
@@ -29652,6 +29730,58 @@ fn cmd_sort(ctx: &ShellCtx, cwd: &Cwd, args: &[&str], argc: usize) -> Result<(),
         Err(()) => return Err(ShellError::FileNotFound),
     };
     write_sorted(ctx, &fbuf[..n_read], reverse, &mut Out::Console);
+    Ok(())
+}
+
+// ── unique - drop the repeats (utilities/73_unique.md) ────────────────────────────
+
+/// The lines of `input` that are not blank and are the first of their kind, each with where the input after it begins. It looks back at what
+/// was read and keeps no list, so it has no bound of its own: a pipe or a file is 16 KiB at most.
+fn first_of_each(input: &[u8]) -> impl Iterator<Item = (&[u8], usize)> {
+    let mut at = 0usize;
+    input.split(|&b| b == b'\n').filter_map(move |line| {
+        let from = at;
+        at += line.len() + 1;
+        let seen = line.is_empty() || input[..from].split(|&b| b == b'\n').any(|l| l == line);
+        (!seen).then_some((line, at.min(input.len())))
+    })
+}
+
+fn write_unique(ctx: &ShellCtx, input: &[u8], out: &mut Out) {
+    for (line, _) in first_of_each(input) {
+        out.put_bytes(ctx, line);
+        out.put(ctx, "\n");
+    }
+}
+
+/// Each line and how many there are of it. `true` with it when they are not all there.
+#[inline(never)]
+fn count_lines(input: &[u8]) -> (Table, bool) {
+    let mut t = Table::new(&["line", "count"]);
+    for (line, rest) in first_of_each(input) {
+        let more = input[rest..].split(|&b| b == b'\n').filter(|l| *l == line).count();
+        let v = t.intern(line);
+        if t.overflow() { break; }
+        t.add_row(&[v, Value::Int(1 + more as u64)]);
+    }
+    let short = t.overflow();
+    (t, short)
+}
+
+/// `unique <path>` - a file's lines without the repeats.
+fn cmd_unique(ctx: &ShellCtx, cwd: &Cwd, args: &[&str], argc: usize) -> Result<(), ShellError> {
+    if argc != 2 || args[1] == "count" {
+        term::println(ctx, "unique: usage: <records or text> | unique [count], or unique <path>");
+        return Err(ShellError::Unknown);
+    }
+    let mut buf = [0u8; PATH_MAX];
+    let abspath = match resolve_or_err(ctx, cwd, args[1], &mut buf) { Some(p) => p, None => return Err(ShellError::Unknown) };
+    let mut fbuf = [0u8; FILTER_READ_MAX];
+    let n = match filter_read(ctx, "unique", abspath, &mut fbuf) {
+        Ok(n) => n,
+        Err(()) => return Err(ShellError::FileNotFound),
+    };
+    write_unique(ctx, &fbuf[..n], &mut Out::Console);
     Ok(())
 }
 

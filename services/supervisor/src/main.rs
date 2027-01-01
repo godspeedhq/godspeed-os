@@ -2489,14 +2489,14 @@ struct UsbState {
     /// A host has reported at least once. Until then `present` is only this supervisor's starting value,
     /// and "absent" must not be told to anyone (`tell_radio_of_dongle`).
     heard: bool,
-    /// Boot is over ("supervisor: ready"). A device a host reports before then was already plugged in,
-    /// not arriving, so it makes no plug sound.
-    ready: bool,
+    /// When each host's first list came, in seconds of uptime; `None` until it does, and again once the host has died. What is there in the
+    /// [`USB_SETTLE_SECS`] after it was plugged in before, and makes no sound (`plug_sound`).
+    since: [Option<i64>; usbdev::HOSTS],
     /// Whether each host (`usbdev::HOST_*`) last reported a USB DISK bound (`usbdev::STORAGE`). False until a host
     /// says otherwise, as `by_host` is.
     storage: [bool; usbdev::HOSTS],
-    /// Every device on each host's sockets, as it last said (`devlist`). For `hardware usb` alone: nothing is started,
-    /// stopped or granted from it.
+    /// Every device on each host's sockets, as it last said (`devlist`). For `hardware usb` and the plug sounds: nothing is
+    /// started, stopped or granted from it.
     devices: [devlist::List; usbdev::HOSTS],
     /// A storage driver was started, or a disk report weighed, while `hw-enumerator` could not say whether this
     /// machine has the driver's PCI disk controller ([`pci_class_absent`] gave `None`). While set, the main loop
@@ -2517,7 +2517,7 @@ const _: () = assert!(BUILTIN.len() <= BUILTIN_MAX, "UsbState::given must have a
 impl UsbState {
     const fn new() -> Self {
         UsbState { present: [false; USB_MATCH_MAX], by_host: installed::NO_USB, reported: [false; usbdev::HOSTS],
-                   heard: false, ready: false, storage: [false; usbdev::HOSTS],
+                   heard: false, since: [None; usbdev::HOSTS], storage: [false; usbdev::HOSTS],
                    devices: [devlist::List::new(); usbdev::HOSTS],
                    storage_unsure: core::cell::Cell::new(false),
                    given: [const { core::cell::Cell::new(None) }; BUILTIN_MAX],
@@ -2676,7 +2676,6 @@ fn usb_report(ctx: &ServiceContext, map: &mut NameCapMap, usb: &mut UsbState, ev
             match ctx.kill(m.driver) {
                 Ok(()) => {
                     events.note(ctx, supcmd::EV_DETACHED, m.driver, m.vid, m.pid);
-                    if usb.ready { usb_sound(ctx, map, godspeed_audio::wire::SOUND_UNPLUGGED); }
                     ctx.log_fmt(format_args!(
                         "supervisor: {} stopped - its USB device {:04x}:{:04x} is not attached", m.driver, m.vid, m.pid))
                 }
@@ -2736,7 +2735,6 @@ fn usb_arrived(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, event
         r.vid, r.pid, r.gen, m.driver));
     if spawn_wired(ctx, map, m.driver, m.peers()) {
         events.note(ctx, supcmd::EV_ATTACHED, m.driver, m.vid, m.pid);
-        if usb.ready { usb_sound(ctx, map, godspeed_audio::wire::SOUND_PLUGGED); }
     } else {
         events.note(ctx, supcmd::EV_START_FAILED, m.driver, m.vid, m.pid);
         ctx.log_fmt(format_args!("supervisor: {} could not be started for its device", m.driver));
@@ -2791,9 +2789,7 @@ fn storage_report(ctx: &ServiceContext, usb: &mut UsbState, present: bool, host:
 /// A USB device arrived or left: the system sound for it (`docs/audio.md`, "System sounds"), to this
 /// board's audio driver through the cap the name map holds for it. Sent with no reply capability, by
 /// `try_send`, and never waited for - the supervisor is the last thing that may block on a sound. No
-/// audio driver, a full queue, or sounds switched off all mean no sound. Only the USB devices this
-/// supervisor starts a driver for reach here: a keyboard is bound inside its host and is not reported, and a disk's
-/// report (`usbdev::STORAGE`) restarts `block-driver` rather than starting a driver, so neither makes a sound.
+/// audio driver, a full queue, or sounds switched off all mean no sound.
 fn usb_sound(ctx: &ServiceContext, map: &NameCapMap, kind: u8) {
     use godspeed_audio::wire;
     let msg = Message::from_bytes(&[wire::TAGGED, 0, wire::OP_SOUND, kind]);
@@ -2803,6 +2799,24 @@ fn usb_sound(ctx: &ServiceContext, map: &NameCapMap, kind: u8) {
             return;
         }
     }
+}
+
+/// How long after a host's first list what turns up was there all along: a dock's hub gives its sockets power when it is set up, and a stick in
+/// one took 4 s to appear (`ehci` waits 8 before it says anything on the screen, and the list's first is a little after its start).
+const USB_SETTLE_SECS: i64 = 10;
+
+/// What is in a host's sockets changed: the sound of it, for any device and not only one this supervisor starts a driver for. Worked out from the
+/// whole lists, so a lost one costs its sound and nothing else. A host restarting makes none (`UsbState::since`).
+fn plug_sound(ctx: &ServiceContext, map: &NameCapMap, usb: &mut UsbState, host: u8, now: &devlist::List) {
+    let h = host as usize;
+    let (Some(before), Some(since)) = (usb.devices.get(h), usb.since.get_mut(h)) else { return };
+    let uptime = gs::task::uptime_secs(ctx);
+    if uptime - *since.get_or_insert(uptime) < USB_SETTLE_SECS { return; }
+    let (kind, what) = if now.gained(before) { (godspeed_audio::wire::SOUND_PLUGGED, "plugged in") }
+        else if before.gained(now) { (godspeed_audio::wire::SOUND_UNPLUGGED, "pulled out") }
+        else { return };
+    ctx.log_fmt(format_args!("supervisor: a USB device was {} ({})", what, usbdev::host_name(host).unwrap_or("?")));
+    usb_sound(ctx, map, kind);
 }
 
 /// TELL THE ONBOARD RADIO WHETHER THE DONGLE IS ATTACHED (`godspeed_wifi::wire::NOTE_USB_RADIO`, 0x2D -
@@ -3466,7 +3480,6 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     let mut told_radio: Option<(u32, bool)> = None;
 
     ctx.log("supervisor: ready");
-    usb.ready = true;
     // The packages installed on this machine, started from the disk once everything they could name is up. A
     // respawned supervisor adopts the ones still running rather than starting a second (`installed.rs`).
     let mut inst = installed::Installed::new(&ctx);
@@ -3589,6 +3602,7 @@ fn handle_message(ctx: &ServiceContext, name_map: &mut NameCapMap, usb: &mut Usb
     }
     // ...and the list of what is on its sockets (`devlist`), kept for `hardware usb`.
     if let Some((host, list)) = devlist::decode(msg.payload_bytes()) {
+        plug_sound(ctx, name_map, usb, host, &list);
         if let Some(kept) = usb.devices.get_mut(host as usize) { *kept = list; }
         return;
     }
@@ -3599,6 +3613,9 @@ fn handle_message(ctx: &ServiceContext, name_map: &mut NameCapMap, usb: &mut Usb
     let p = msg.payload_bytes();
     let (nb, how) = match p.iter().position(|&b| b == 0) { Some(z) => (&p[..z], &p[z + 1..]), None => (p, &p[p.len()..]) };
     let name = core::str::from_utf8(nb).unwrap_or("");
+    for (h, since) in usb.since.iter_mut().enumerate() {
+        if usbdev::host_name(h as u8) == Some(name) { *since = None; }
+    }
     if !name.is_empty() && (is_watched(name) || inst.has(name)) { events.note_death(ctx, name, how); }
     // An installed package's death is that module's: it restarts it from the disk, a bounded number of times.
     if !name.is_empty() && inst.has(name) { inst.on_death(ctx, name, &How(how), how.first() == Some(&death::EXITED)); return; }

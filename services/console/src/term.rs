@@ -709,7 +709,7 @@ fn execute_csi(s: &mut Fb, final_byte: u8) {
             _ => erase_line_to_eol(s),
         },
         // IL / DL - blank lines put in at the cursor's row, or lines taken out of it, and what is below moves. A page that is scrolled by
-        // a line is then a line drawn and not a page, which on a serial line is 6 ms and not 155 (`backlog/266`).
+        // a line is then a line drawn and not a page, which on a serial line is 6 ms and not 155 (`backlog/fixed/266`).
         b'L' => shift_rows(s, n1, false),
         b'M' => shift_rows(s, n1, true),
         // SGR - only the two the shell and full-screen apps actually emit: reverse video for a

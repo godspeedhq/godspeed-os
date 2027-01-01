@@ -629,7 +629,7 @@ pub fn run(image_path: &Path, smp: u32) {
     let more = collect_until(&buf, &mut cursor, FRAME_END, Duration::from_secs(2));
     check!(moved.contains("[up/down] line") && more.is_none(), "scrollback: a terminal's answer draws nothing, and the press after it is drawn once");
     check!(moved.contains("\x1b[1L") && moved.len() < 600, "scrollback: a page moved by a line is a line drawn, not a page");
-    // KEYS FIRST, THEN THE PAGE (`backlog/265`). Sent at once, thirty presses were thirty pages, and a `q` after them waited for all.
+    // KEYS FIRST, THEN THE PAGE (`backlog/fixed/265`). Sent at once, thirty presses were thirty pages, and a `q` after them waited for all.
     send(&mut write_half, &b"\x1b[A".repeat(30));
     let mut pages = 0;
     while collect_until(&buf, &mut cursor, FRAME_END, Duration::from_secs(2)).is_some() { pages += 1; }
@@ -1229,6 +1229,24 @@ pub fn run(image_path: &Path, smp: u32) {
         }
     }
     // hardware step 3 (utilities/58_hardware.md): problems, tree, firmware - still no kernel change.
+    for (line, want, lacks, what) in [
+        ("hardware drivers", &["driver", "from", "kernel", "nic-driver", "built in", "00:03.0"][..], "not needed", "hardware drivers: a line for each, where it came from and its devices"),
+        ("hardware drivers | select driver | unique count | where count>1 | count", &["0"][..], "driver ", "hardware drivers: no driver is there twice"),
+        ("hardware | select section | unique", &["cpu", "memory", "pci"][..], "core 0", "unique: records, by the columns that are left"),
+        ("hardware | where section=memory | select section | unique count", &["count", "memory", "1"][..], "pci", "unique count: a column says how many"),
+        ("hardware | select section | unique | where section=pci | count", &["1"][..], "13", "unique: it is a table still, and the repeats are gone"),
+        ("echo one | unique word", &["usage: ... | unique [count]"][..], "one\r\n", "unique: a word it does not know is refused"),
+        ("unique", &["unique: usage:"][..], "\u{0}", "unique: with nothing to read it says how it is used"),
+    ] {
+        send(&mut write_half, format!("{line}\r").as_bytes());
+        match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(20)) {
+            Some(r) => {
+                let said = r.split_once(line).map_or(r.as_str(), |(_, after)| after);
+                check!(want.iter().all(|w| said.contains(w)) && !said.contains(lacks), what);
+            }
+            None => { println!("shell-test: FAIL - timed out after `{line}`"); fail += 1; }
+        }
+    }
     send(&mut write_half, b"hardware problems\r");
     match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(15)) {
         Some(r) => check!(r.contains("problem(s):") && r.contains("not checked: IOMMU faults"),
@@ -4414,7 +4432,7 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
     // capture date (non-empty, real).
     let _ = run!(b"write /c2.gsh 'let d = $(date) ; echo when:$d'\r", 10);
     match run!(b"run /c2.gsh\r", 14) {
-        Some(r) => check!(r.contains("when:") && r.contains("2026"), "gsh: $(date) captures the date stamp"),
+        Some(r) => check!(r.split("when:").skip(1).any(|t| t.lines().next().unwrap_or("").split(|c: char| !c.is_ascii_digit()).any(|y| y.len() == 4 && y.starts_with("20"))), "gsh: $(date) captures the date stamp"),
         None => { println!("files-test: FAIL - gsh capture date timeout"); fail += 1; }
     }
     // capture $(read <file>) - a bare producer, and the file-staging idiom for a pipeline (run the
@@ -13885,6 +13903,14 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
                && moved.contains("supervisor: USB device 46f4:0001 attached on ehci"),
            "unplugged and plugged into another root port, the stick is found there, bound and reported again");
     check!(moved.contains("USB: storage connected, and nothing here drives it (ehci)"), "and the screen says that nothing drives it");
+    // The sounds are for every device, and nothing drives this one (`backlog/271`).
+    let _ = collect_until(&buf, &mut cursor, b"a USB device was plugged in (ehci)", Duration::from_secs(10));
+    let log = String::from_utf8_lossy(&buf.lock().unwrap()).to_string();
+    let moved = log.rfind("ehci: root port 1 is empty").map(|i| &log[i..]).unwrap_or("");
+    check!(log.contains("a USB device was pulled out (ehci)") && moved.contains("a USB device was plugged in (ehci)"),
+           "and each, with no driver, is asked its sound");
+    let first = log.find("USB: USB device removed (xhci)").map_or("", |i| &log[..i]);
+    check!(!first.is_empty() && !first.contains("a USB device was"), "what was there at boot makes none");
 
     // A DEVICE NOT BOUND MUST NOT SIT ON ADDRESS 0 (the T630 card, 2026-10-25): its boot stick, mass storage and never
     // bound, was left at the default address, and the WiFi dongle plugged in beside it was read as the stick. Here a

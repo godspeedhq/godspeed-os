@@ -63,7 +63,6 @@ it prints `sort: a path is required (or pipe input: <producer> | sort)`.
 
 ## 5. Later (separate so it can grow)
 
-- `sort unique` - drop duplicate lines (needs a stable or post-pass dedupe).
 - `sort number` - numeric order rather than lexicographic.
 - A larger / streaming sort once true pipe streaming lands (the 1024-line bound is the
   store-and-forward limit, not a fundamental one).

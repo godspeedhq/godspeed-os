@@ -296,6 +296,35 @@ impl Table {
         true
     }
 
+    /// Keep the first of each row, in the order they came. With `counted`, a last column `count` says how many of each there were.
+    /// Two rows are the same when every cell is: a number and the same digits as text are not. Returns `false` (table unchanged)
+    /// when there is no room for that column, or there is one of that name.
+    pub fn unique(&mut self, counted: bool) -> bool {
+        const COUNT: &str = "count";
+        if counted && (self.ncols >= REC_MAX_COLS || self.col_index(COUNT).is_some()) { return false; }
+        let nc = self.ncols;
+        let mut times = [0u64; REC_MAX_ROWS];
+        let mut keep = 0usize;
+        for r in 0..self.nrows {
+            let same = |k: &usize| (0..nc).all(|c| match (self.rows[*k][c], self.rows[r][c]) {
+                (Value::Str { .. }, Value::Str { .. }) => self.cell_str(self.rows[*k][c]) == self.cell_str(self.rows[r][c]),
+                (Value::Int(a), Value::Int(b)) => a == b,
+                (Value::Signed(a), Value::Signed(b)) => a == b,
+                (Value::Empty, Value::Empty) => true,
+                _ => false,
+            });
+            if let Some(k) = (0..keep).find(same) { times[k] += 1; continue; }
+            self.rows[keep] = self.rows[r];
+            times[keep] = 1;
+            keep += 1;
+        }
+        self.nrows = keep;
+        if counted && self.add_col(COUNT.as_bytes()).is_some() {
+            for (row, n) in self.rows[..keep].iter_mut().zip(times) { row[nc] = Value::Int(n); }
+        }
+        true
+    }
+
     /// A cell as a number: an `Int` directly, or a `Str` of ASCII digits; `None` otherwise (a
     /// non-numeric or empty cell - the caller turns that into a loud [`AggErr::NonNumeric`]).
     fn cell_num(&self, v: Value) -> Option<u64> {
@@ -902,6 +931,27 @@ mod tests {
         let row = [t.intern(b"no"), t.intern(b"plain text"), Value::Empty];
         t.add_row(&row);
         t
+    }
+
+    #[test]
+    fn unique_keeps_the_first_of_each_and_counts_them() {
+        let mut t = Table::new(&["kind", "n"]);
+        for (k, n) in [("pci", 1), ("usb", 1), ("pci", 1), ("pci", 2), ("usb", 1), ("pci", 1)] {
+            let k = t.intern(k.as_bytes());
+            t.add_row(&[k, Value::Int(n)]);
+        }
+        let d = t.intern(b"1");
+        let k = t.intern(b"usb");
+        t.add_row(&[k, d]); // the text, not the number
+        assert!(t.unique(true));
+        let got: [(&[u8], Option<u64>, Option<u64>); 4] = core::array::from_fn(|r| (t.cell_bytes(r, 0), t.cell_int(r, 1), t.cell_int(r, 2)));
+        assert_eq!(t.nrows(), 4);
+        let want: [(&[u8], Option<u64>, Option<u64>); 4] =
+            [(b"pci", Some(1), Some(3)), (b"usb", Some(1), Some(2)), (b"pci", Some(2), Some(1)), (b"usb", Some(1), Some(1))];
+        assert_eq!(got, want);
+        // A second count would be a second column of the name.
+        assert!(!t.unique(true));
+        assert!(t.unique(false) && t.nrows() == 4);
     }
 
     #[test]

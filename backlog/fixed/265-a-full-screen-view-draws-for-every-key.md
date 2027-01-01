@@ -1,6 +1,6 @@
 # 265. A full-screen view draws a page for every key waiting
 
-**Status: OPEN - 2027-01-01.** Found on the T630 in `scrollback`, with `backlog/fixed/264` out of the way. Down pressed quickly went on scrolling after the last
+**Status: FIXED 2027-01-01.** Seen on the T630. Found on the T630 in `scrollback`, with `backlog/fixed/264` out of the way. Down pressed quickly went on scrolling after the last
 press, and `q` was not obeyed until it had finished:
 
 ```

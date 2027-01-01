@@ -1288,10 +1288,10 @@ fn ehci_intx_candidates(legacy: u8) -> impl Iterator<Item = u8> {
     })
 }
 
-/// The I/O port of the first serial port on PCI (class 07h, subclass 00h, registers in I/O space), with its I/O
+/// The I/O port and the BDF of the first serial port on PCI (class 07h, subclass 00h, registers in I/O space), with its I/O
 /// decoding switched on. For the kernel's own console on a machine without COM1, so it runs before anything
 /// is logged and says nothing itself (`serial_report` in `mod.rs` does).
-pub(super) fn serial_port() -> Option<u16> {
+pub(super) fn serial_port() -> Option<(u16, u32)> {
     for bus in 0u8..=255 {
         for dev in 0u8..32 {
             for func in 0u8..8 {
@@ -1308,7 +1308,7 @@ pub(super) fn serial_port() -> Option<u16> {
                     // The upper half is the status register, whose bits are cleared by writing them: write 0s.
                     config_write32(bus, dev, func, 0x04, (cmd & 0xFFFF) | 1);
                 }
-                return Some(base as u16);
+                return Some((base as u16, (bus as u32) << 8 | (dev as u32) << 3 | func as u32));
             }
         }
     }

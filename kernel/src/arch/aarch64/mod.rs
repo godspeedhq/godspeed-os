@@ -3244,6 +3244,9 @@ pub fn soc() -> u32 {
     if cfg!(feature = "pi4") { crate::task::soc::BCM2711 } else { crate::task::soc::NONE }
 }
 
+/// The PCI device the kernel keeps for its serial console: none, it is on no bus here.
+pub fn serial_console_bdf() -> Option<u32> { None }
+
 pub fn soc_nic() -> u32 {
     if GENET_PRESENT.load(core::sync::atomic::Ordering::Acquire) { crate::task::soc_nic::GENET }
     else { crate::task::soc_nic::NONE }

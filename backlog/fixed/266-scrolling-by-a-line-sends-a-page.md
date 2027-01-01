@@ -1,6 +1,6 @@
 # 266. Scrolling by a line sends a whole page
 
-**Status: OPEN - 2027-01-01.** `scrollback`, `help` and `paginate` drew their page again for every move, one line or forty. What is drawn on a board's screen
+**Status: FIXED 2027-01-01.** Seen on the T630. `scrollback`, `help` and `paginate` drew their page again for every move, one line or forty. What is drawn on a board's screen
 goes to its serial line too, and the program waits for that.
 
 | Machine | A page | Takes | Bytes a ms |

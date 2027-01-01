@@ -2936,6 +2936,9 @@ pub fn soc() -> u32 { SOC.load(core::sync::atomic::Ordering::Acquire) }
 /// Set once, at boot, from the device tree (`soc`).
 static SOC: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(crate::task::soc::NONE);
 
+/// The PCI device the kernel keeps for its serial console: none, it is on no bus here.
+pub fn serial_console_bdf() -> Option<u32> { None }
+
 pub fn soc_nic() -> u32 {
     if net::window() != 0 {
         crate::task::soc_nic::DWMAC

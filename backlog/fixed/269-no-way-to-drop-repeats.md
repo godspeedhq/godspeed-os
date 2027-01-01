@@ -1,8 +1,7 @@
 # 269. No way to drop repeats from a list
 
-**Status: OPEN - 2027-01-01.** `hardware | select section` prints `pci` once for each PCI device. To ask which sections there are, or how many, there is nothing.
+**Status: FIXED 2027-01-01.** Seen on the T630. `hardware | select section` prints `pci` once for each PCI device. To ask which sections there are, or how many, there is nothing.
 
-<!-- doc-command-ok: a mockup of a utility that is not built -->
 ```
 gsh> hardware | select section | unique | count
 4

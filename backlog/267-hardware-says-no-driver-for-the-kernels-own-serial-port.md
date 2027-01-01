@@ -14,3 +14,8 @@ devices without a driver, and it was on this project's list of drivers still to 
 
 **To be decided:** how it is known. The kernel does not say which port it took, except in its boot log, and a log is for people to read. The device's class is not
 enough: on a machine with a COM1 the kernel uses that, and such a port has nobody. So the kernel has to answer, in `InspectKernel`.
+
+## Built 2027-01-01
+
+InspectKernel query 32 answers the PCI device the console is on, or -1 (`CLAUDE.md` 4.4). In QEMU, with no COM1 and a serial port on PCI, `hardware` shows that device as `kernel` and `in use`,
+and a machine with a COM1 shows nothing new. To be seen on the laptop.

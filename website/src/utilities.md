@@ -68,6 +68,7 @@ fails.
 | [`match`](utilities/match.md) | keep the lines that match (the grep-equivalent) |
 | [`count`](utilities/count.md) | how many lines, words, and bytes |
 | [`sort`](utilities/sort.md) | order the lines |
+| [`unique`](utilities/unique.md) | drop the repeats, and say how many there were |
 | [`first` / `last`](utilities/first-last.md) | keep the first or last N lines |
 | [`where` / `select` / `to` / `from`](utilities/records.md) | typed record pipelines |
 | [`fields`](utilities/fields.md) | make records of plain text, from a drawing of its line |

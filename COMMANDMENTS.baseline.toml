@@ -325,7 +325,7 @@ service_configs = [
 # need not be 0..count (backlog/90 D17). The supervisor names the core of every spawn since the kernel stopped
 # placing a spawn by its own round-robin (backlog/fixed/130), and must be able to name one that exists. A read of a fact
 # the kernel holds; gated like 8. CLAUDE.md 9.2, amendment 2026-12-14.
-introspect_queries = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 26, 27, 28, 29, 30, 31]
+introspect_queries = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]
 #
 # The queries answered WITHOUT INTROSPECT - the `matches!` list beside the gate in handle_inspect_kernel,
 # whose comment gives each one's reason. Pinned separately (backlog/90 E2) because moving a query onto

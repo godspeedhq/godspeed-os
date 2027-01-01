@@ -622,6 +622,14 @@ const COM1: u16 = 0x3F8;
 /// (`serial_init`): on a laptop with Intel AMT that is Serial-over-LAN, its only serial port.
 static SERIAL_BASE: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(COM1);
 
+/// The PCI function that port is on, packed as `pci::PciDevice::bdf` is; all ones while it is COM1, which is on no bus.
+static SERIAL_BDF: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(u32::MAX);
+
+/// The PCI device the kernel keeps for its own serial console, if that is where it is.
+pub fn serial_console_bdf() -> Option<u32> {
+    Some(SERIAL_BDF.load(core::sync::atomic::Ordering::Relaxed)).filter(|b| *b != u32::MAX)
+}
+
 /// The serial console's first I/O port.
 #[inline]
 pub(super) fn serial_base() -> u16 {
@@ -656,7 +664,10 @@ pub unsafe fn serial_init() {
         };
         if base != COM1 || status != NO_UART { return; }
         match pci::serial_port() {
-            Some(found) => base = found,
+            Some((found, bdf)) => {
+                base = found;
+                SERIAL_BDF.store(bdf, core::sync::atomic::Ordering::Relaxed);
+            }
             None => return,
         }
         SERIAL_BASE.store(base, core::sync::atomic::Ordering::Relaxed);

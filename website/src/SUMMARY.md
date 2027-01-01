@@ -54,6 +54,7 @@
   - [`match`](utilities/match.md)
   - [`count`](utilities/count.md)
   - [`sort`](utilities/sort.md)
+  - [`unique`](utilities/unique.md)
   - [`first` / `last`](utilities/first-last.md)
   - [`records`](utilities/records.md)
   - [`fields`](utilities/fields.md)

@@ -96,6 +96,7 @@ everything plugged in, whoever drives it (`backlog/fixed/168`).
 | `hardware interrupts` | report, pipes | each PCI device's interrupt route - MSI vector and target APIC, MSI-X, or legacy line - and its driver; records `device`, `route`, `driver` |
 | `hardware why <device>` | report, pipes as lines | who drives it, why that service, and the reason the supervisor records beside its spawn row |
 | `hardware report` | report, pipes as lines | everything, for a bug report: the overview, problems, interrupts, firmware, events, every driven device in full, the cores |
+| `hardware drivers` | records | a line for each driver that has a device here: `driver`, `state`, `from` (`built in`, `package` or `kernel`), `devices` |
 | `hardware inventory` | records | what this machine has, for a program to read (section 2b) |
 | `hardware problems` | report, pipes | what is wrong now; records `severity`, `device`, `problem`, `detail` |
 | `hardware tree` | report, pipes | every device by how it connects; records `device`, `parent`, `kind`, `driver` |

@@ -3131,9 +3131,15 @@ impl ServiceContext {
         if ret < 0 { None } else { Some(ret as u32) }
     }
 
-    /// The one call site the two core queries (8 and 31) share, so the second added no `unsafe` (18.5's floor).
+    /// The PCI device the kernel keeps for its own serial console, as `bus << 8 | device << 3 | function`; `None` when that console is on no bus,
+    /// as COM1 is, or when refused. Wraps InspectKernel query 32.
+    pub fn inspect_serial_console(&self) -> Option<u32> {
+        u32::try_from(Self::inspect_cores(32, 0)).ok()
+    }
+
+    /// The one call site the queries of integers alone (8, 31 and 32) share, so the later ones added no `unsafe` (18.5's floor).
     fn inspect_cores(query: u64, arg1: u64) -> i64 {
-        // SAFETY: syscall(13) = InspectKernel with integers only, no pointer: query 8 or 31.
+        // SAFETY: syscall(13) = InspectKernel with integers only, no pointer: query 8, 31 or 32.
         unsafe { raw_syscall(13, query, arg1, 0) }
     }
 
