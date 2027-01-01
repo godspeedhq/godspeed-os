@@ -143,7 +143,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [270](270-two-cores-stopped-during-a-chaos-run-in-qemu.md) Two cores stopped during a chaos run, in QEMU, once: OPEN
 - [271](271-a-usb-stick-makes-no-sound.md) A USB stick, a keyboard and a mouse make no sound when they are plugged in: OPEN
 - [273](273-x201-the-card-reader-does-not-show-itself.md) X201: the card reader does not show itself: OPEN
-- [274](274-about-sbom-leaves-out-installed-drivers.md) `about sbom` leaves out what was installed: OPEN
+- [274](fixed/274-about-sbom-leaves-out-installed-drivers.md) `about sbom` leaves out what was installed: FIXED 2027-01-01
 - [276](276-a-stick-from-another-system-cannot-be-read.md) A stick from Windows, a Mac or a camera cannot be read, and is called "not formatted": OPEN
 - [277](277-x201-the-movement-sensor.md) X201: the movement sensor: OPEN, designed
 - [263](fixed/263-a-dying-driver-could-take-the-stick-bus-back.md) T630: a driver being killed could take the memory sticks' bus back: FIXED

@@ -63,6 +63,8 @@ QUIT = "\x1d"  # Ctrl+]
 LINE_MAX = 512
 KEYS = {"q": b"q", "enter": b"\r", "esc": b"\x1b", "ctrl-c": b"\x03", "pgup": b"\x1b[5~", "pgdn": b"\x1b[6~",
         "up": b"\x1b[A", "down": b"\x1b[B", "home": b"\x1b[H", "end": b"\x1b[F"}
+# They bring back a line typed before, by anybody, which the check of a sent line never sees.
+RECALLS = ("up", "down")
 
 # The commands that change or remove a file they are given.
 CHANGES = r"\b(delete|move|rename|write|copy|edit|fmt|seal)"
@@ -381,6 +383,7 @@ class Console:
         self.log = Log(args.log, self.say)
         self.lock = threading.Lock()
         self.tx = collections.deque()      # one byte each, or a ("mark", note)
+        self.after_esc = False             # an Esc was the last thing sent: `[A` after it would be the Up key
         self.half_typed = False            # the operator has touched the line since the last Enter
         self.listeners = []
         self.up = False
@@ -560,6 +563,8 @@ class Console:
                 if name not in KEYS:
                     return answer(ok=False, why=f"the keys are {', '.join(KEYS)}")
                 data, note, why = KEYS[name], f"sent key {name}", None
+                if name in RECALLS and not self.args.allow_danger:
+                    why = "it can put an earlier command on the line, which Enter would run unchecked; open the window with --allow-danger to permit it"
             elif req.get("op") == "send":
                 line = str(req.get("text", ""))
                 data, note = line.encode("ascii", "ignore") + b"\r", f"sent: {line}"
@@ -574,7 +579,10 @@ class Console:
                     why = f"{self.args.port} is not open"
                 if why is None and self.half_typed and data.endswith(b"\r"):
                     why = "the operator has a line half typed"
+                if why is None and self.after_esc and data[:1] in (b"[", b"O") and not self.args.allow_danger:
+                    why = "an Esc was the last thing sent, and the board would take the two together as one key"
                 if why is None:
+                    self.after_esc = data == KEYS["esc"]
                     self.listeners.append(q)
                     self.tx.append(("mark", note))
                     self.tx.extend(data)

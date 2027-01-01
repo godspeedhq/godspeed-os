@@ -555,7 +555,9 @@ The same service, rule and syscall. The kernel's answer is `kernel/src/arch/x86_
 | Intel: the Wyse's (Gemini Lake) | the lowest ratio it lists | the highest it lists with turbo | its ratio register, from bit 8 |
 | AMD: the T630's (GX-420GI) | the last of the states its firmware listed | the fastest allowed now | the number of the state |
 
-Every core has a setting of its own. Each writes its own on its next timer tick, so none is interrupted for it. The processor keeps itself inside its limits of heat and
+Every core has a setting of its own. Each writes its own on its next timer tick, so none is interrupted for it. A sleeping core ticks once a second, and until it does it can hold the
+whole processor at the speed it last asked for: after a burst of work the X201 stays at 2659 MHz for up to a second before it is down at 1196. So `power` says the slower speed 1.2 s
+after it asked for it. The processor keeps itself inside its limits of heat and
 power whatever is asked. Any other processor answers "no control", and so does one whose counter changes its rate with the speed, since the kernel tells the time by it.
 
 The X201's firmware had left its register at one step over the base. The highest ratio the processor lists, asked for instead, ran no faster than the base. Measured with

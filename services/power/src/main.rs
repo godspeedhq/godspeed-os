@@ -172,6 +172,10 @@ impl Leases {
     }
 }
 
+/// How long after the governor slows the processor its speed is read and said. A PC's sleeping core hears of it at its next tick, which is up to a
+/// second away, and until then it can hold the whole processor at the speed it was last set to.
+const SLOWED_MS: u64 = 1200;
+
 /// Set the clock, and say what it is once it is there: every core asks for its own at its next tick, so a reading taken with the request is of before.
 fn set(ctx: &ServiceContext, fast: bool) -> Option<u32> {
     ctx.cpu_clock(fast)?;
@@ -385,6 +389,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     let mut gov = Governor { fast: false, next: 0, primed: false, off: !control, active: [0; GOV_CORES], at: 0 };
     // What the clock was last set to, so it is changed - and said - only when the answer changes.
     let mut clock_fast = false;
+    // The load the governor slowed down for, and when to say so (`SLOWED_MS`).
+    let mut slowed: Option<(u64, u64)> = None;
     if control {
         ctx.log_fmt(format_args!(
             "power: governor on - every {} ms, the cores' work together over {}% of one core's puts the clock at its maximum, until it is {}% or less, looked at every {} s",
@@ -426,14 +432,25 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                         match set(&ctx, want) {
                             Some(hz) => {
                                 clock_fast = want;
-                                ctx.log_fmt(format_args!(
-                                    "power: processor clock -> {} ({} MHz) - the governor: the cores did {}% of one core's work",
-                                    if want { "maximum" } else { "minimum" }, hz / 1_000_000, load));
+                                slowed = (!want).then(|| (load, now.wrapping_add(cycles(&ctx, SLOWED_MS))));
+                                if want {
+                                    ctx.log_fmt(format_args!(
+                                        "power: processor clock -> maximum ({} MHz) - the governor: the cores did {}% of one core's work", hz / 1_000_000, load));
+                                }
                             }
                             None => ctx.log("power: the governor's clock change was refused - the clock is where it was"),
                         }
                     }
                 }
+            }
+        }
+
+        if let Some((load, _)) = slowed.filter(|&(_, due)| now >= due) {
+            slowed = None;
+            // Nothing is changed by asking again for what it is set to; the answer is what it runs at.
+            if let Some(hz) = (!clock_fast).then(|| ctx.cpu_clock(false)).flatten() {
+                ctx.log_fmt(format_args!(
+                    "power: processor clock -> minimum ({} MHz) - the governor: the cores did {}% of one core's work", hz / 1_000_000, load));
             }
         }
 

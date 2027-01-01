@@ -30188,7 +30188,7 @@ fn disc_here(ctx: &ShellCtx) -> Option<DiscHere> {
             // A data disc's name is in its block 16 (ISO 9660). One made on Windows often leaves that blank and has its name in a block after it, in
             // two bytes a letter (Joliet). Any other disc has none this can read.
             let mut b = [0u8; gs::fs::DISC_BLOCK];
-            let (mut block, mut tries) = (16, 50);
+            let (mut block, mut tries) = (16, 250); // 5 s: a drive at rest has to spin up before the first of them
             while block < 20 && tries > 0 {
                 match fs.read_disc(d.which, block, &mut b) {
                     Ok(false) => { tries -= 1; gs::task::sleep_ms(ctx, 20); }
