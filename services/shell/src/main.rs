@@ -10688,7 +10688,7 @@ fn hw_device(ctx: &ShellCtx, out: &mut Out, r: &HwRow) {
     } else if r.pci.is_some() {
         out.line(ctx, "config     hw-enumerator did not answer - the live configuration is not shown");
     }
-    if matches!(r.section, "pci" | "soc" | "display" | "usb") && name != "-" && name != "kernel" {
+    if matches!(r.section, "pci" | "soc" | "display" | "usb") && !matches!(name, "-" | "none") && name != "kernel" {
         hw_authority(ctx, out, r, name);
     }
     if r.section != "cpu" && r.section != "memory" {

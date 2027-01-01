@@ -23,7 +23,7 @@ Each adds facts to `arch/x86_64/device_port.rs` and a kind to the contract schem
 **Decided 2026-12-31: the temperature is read whole.** The system call already returned 64 bits, and only a type inside the kernel cut its answer to a byte. That type is wider now. Four reads of
 a byte could each be of a different moment.
 
-The security processor 00:08.0 is `backlog/not_required/237`.
+The security processor 00:08.0 is `backlog/fixed/237`.
 
 ## The temperature, on the T630, 2026-12-31
 

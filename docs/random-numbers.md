@@ -80,7 +80,13 @@ chip keeps.
 **A driver of this kind is trusted with the whole chip.** The page it is given takes every command, and the chip holds keys and a record of how the machine started. The
 operator approves that when the package is installed, as for any driver.
 
-## 6. Not built, and why
+## 6. The generator inside an AMD processor
+
+AMD puts a security processor of its own inside its processors, and that has a generator too. On the HP T630 (00:08.0, `1022:1578`) a package reads it and offers 128 bytes every
+five minutes (`backlog/fixed/237`). It is a PCI device like any other, so the kernel has no kind for it. The T630's processor also has the generator that the kernel asks, which
+is counted; this one, being offered, is not.
+
+## 7. Not built, and why
 
 - **A seed kept in a file**, mixed in at the next start. Anybody who may use `fs` could read it, and two machines started from one copied image would share it.
 - **Events from outside**, when a key was pressed or a frame came in. Somebody on the same network can see some of them, and timing alone was enough on the machines measured.

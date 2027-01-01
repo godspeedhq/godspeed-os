@@ -146,6 +146,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [274](fixed/274-about-sbom-leaves-out-installed-drivers.md) `about sbom` leaves out what was installed: FIXED 2027-01-01
 - [276](276-a-stick-from-another-system-cannot-be-read.md) A stick from Windows, a Mac or a camera cannot be read, and is called "not formatted": OPEN
 - [277](277-x201-the-movement-sensor.md) X201: the movement sensor: OPEN, designed
+- [237](fixed/237-t630-security-processor.md) T630: the security processor: FIXED 2027-01-01
 - [279](fixed/279-the-pi-2-image-no-longer-fits.md) The Pi 2's image no longer fits below the services: CLOSED
 - [278](fixed/278-riscv64-a-pci-drivers-registers-began-four-bytes-in.md) RISC-V: a PCI driver's registers began four bytes in: FIXED 2027-01-01
 - [263](fixed/263-a-dying-driver-could-take-the-stick-bus-back.md) T630: a driver being killed could take the memory sticks' bus back: FIXED
@@ -251,4 +252,4 @@ Each file's name says what it was.
 [15](not_required/15-nic-rx-coverage.md) [27](not_required/27-silent-clock-fallback.md)
 [30](not_required/30-chaos-flood-storm-xhci-flakes-under-host-load.md) [39](not_required/39-a-reset-that-is-a-spin-loop-on-two-more-arch-paths.md)
 [74](not_required/74-on-every-board-image-the-last-services-spawned-get-no-reply-mailbox.md) [91](not_required/91-a-driver-is-replaced-cold-and-a-hot-handover-for-drivers-is-designed-not-built.md)
-[237](not_required/237-t630-security-processor.md) [100](not_required/100-drivers-that-still-poll-where-the-hardware-has-an-interrupt.md) [92](not_required/92-an-app-cannot-be-backgrounded-and-so-cannot-be-told-of-a-newer-version.md)
+[100](not_required/100-drivers-that-still-poll-where-the-hardware-has-an-interrupt.md) [92](not_required/92-an-app-cannot-be-backgrounded-and-so-cannot-be-told-of-a-newer-version.md)
