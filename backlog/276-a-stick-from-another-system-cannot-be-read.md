@@ -29,7 +29,7 @@ force it, and would have erased one that is ext from its first block to its last
   capability to that stick alone, so the worst it can do is die, and the machine's own disk is not in its reach.
 - **The commands are those there are.** `dir`, `read` and `copy` take a path on another drive, and `disc` is no longer a command. Decided 2027-01-01, and built for the disc (`gs::fs::served_by`, `resolve_path` in the shell):
   - Each drive has a **name**, given by what it is and not by what is in it: `disc` for the CD or DVD drive, `usb`, `usb2` for sticks. `drives` shows it, and so does its number.
-  - A path may start with either: `disc:/path/` or `1:/path/`. One that does not is on the machine's own disk, as today.
+  - A path may start with either: `disc://path/` or `1://path/`. One that does not is on the machine's own disk, as today.
   - The label somebody gave a disc is shown and is not an address: it can be blank, hold spaces, or be another's too.
   - The path is only text. What lets a program reach a disc is a capability to the service that reads it, asked for in its contract like any other peer: the shell has it, `fs` is not asked, and the
     `copier` behind `background copy` has not got it yet.

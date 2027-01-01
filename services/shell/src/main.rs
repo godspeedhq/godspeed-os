@@ -2971,6 +2971,7 @@ fn execute(ctx: &ShellCtx, line: &[u8], cwd: &mut Cwd, prev: Result<(), ShellErr
             if let Some((task, app)) = installed_utility(ctx, other) {
                 let rest = s[other.len()..].trim();
                 let task = core::str::from_utf8(task.as_bytes()).unwrap_or("");
+                if installed_says(ctx, task, rest, out) { return Ok(()); }
                 return if app { run_app(ctx, task, rest) } else { run_utility(ctx, task, rest, out) };
             }
             if let Some(src) = library_script(other) {
@@ -6844,7 +6845,7 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
         "dir" => help_block(ctx, "dir", "list a directory (records when piped)", &[
             ("dir", "list the current directory", "dir"),
             ("dir <path>", "list the directory at <path>", "dir /docs"),
-            ("dir disc:/<path>", "what is on the CD or DVD in the drive (read and copy take it too)", "dir disc:/"),
+            ("dir disc://<path>", "what is on the CD or DVD in the drive (read and copy take it too)", "dir disc://"),
             ("dir bytes", "sizes as an exact byte count, not KiB/MiB/GiB", "dir bytes /docs"),
             ("dir [path] | <verb>", "piped: emits records name/type/size", "dir | where size>0"),
             ("dir | select ... / sort ...", "project / order the listing", "dir | sort reverse size"),
@@ -17461,13 +17462,14 @@ fn pipe_produce(ctx: &ShellCtx, cwd: &Cwd, stage: &str, s: &mut Stream) -> Resul
     } else if let Some((task, app)) = installed_utility(ctx, c0) {
         // An INSTALLED UTILITY starts a pipe as any producer does: what it writes is the stream. A failure goes to
         // the console and stops the pipe, as a built-in producer's does. An APP owns the screen, so it has no stream.
-        if app {
+        let task = core::str::from_utf8(task.as_bytes()).unwrap_or("");
+        let rest = split_first(stage).1;
+        if installed_says(ctx, task, rest, &mut Out::Capture(&mut *cap)) {
+            // All of it said already.
+        } else if app {
             term::println_fmt(ctx, format_args!("pipe: '{}' is an app - it has the screen while it runs, so it cannot start a pipe", c0));
             return Err(ShellError::Unknown);
-        }
-        let ran = run_utility(ctx, core::str::from_utf8(task.as_bytes()).unwrap_or(""), split_first(stage).1,
-                              &mut Out::Capture(&mut *cap));
-        if ran.is_err() {
+        } else if run_utility(ctx, task, rest, &mut Out::Capture(&mut *cap)).is_err() {
             Out::Console.put_bytes(ctx, cap.bytes());
             return Err(ShellError::Unknown);
         }
@@ -22461,6 +22463,26 @@ fn run_app(ctx: &ShellCtx, task: &str, args: &str) -> Result<(), ShellError> {
     Ok(())
 }
 
+/// What every command answers and an installed one need not write for itself (`utilities/0_conventions.md`, rules 5 and 6): `version`, which is
+/// answered here, and the name and version above its `help`, which goes on to the program. Is there nothing left to run?
+#[inline(never)]
+fn installed_says(ctx: &ShellCtx, task: &str, args: &str, out: &mut Out) -> bool {
+    let version = args == "version";
+    if !version && args != "help" { return false; }
+    let short = task.rsplit('/').next().unwrap_or(task);
+    let mut buf = [0u8; SBOM_PACKAGES];
+    let listed = sbom_packages(ctx, &mut buf).map_or(0, |(len, _)| len);
+    let row = core::str::from_utf8(&buf[..listed]).unwrap_or("").lines().find_map(|l| l.strip_prefix(task)?.strip_prefix('|'));
+    let mut f = row.unwrap_or("").split('|');
+    let (v, licence) = (f.next().unwrap_or(""), f.next().unwrap_or(""));
+    if !v.is_empty() { out.line_fmt(ctx, format_args!("{} {}", short, v)); }
+    if version {
+        if v.is_empty() { out.line_fmt(ctx, format_args!("{}: its version could not be read (see: godspeed list installed)", short)); }
+        else { out.line_fmt(ctx, format_args!("{}, an installed package, licence {}", task, if licence.is_empty() { "not stated" } else { licence })); }
+    }
+    version
+}
+
 /// Run the installed utility `task` with `args`, as `ask` runs: started by the supervisor wired to send to this
 /// shell, handed its arguments, its output read until its end byte and written to `out` - the console, or the
 /// next stage of a pipe - and its status said when it is not 0.
@@ -24397,10 +24419,10 @@ impl Cwd {
 /// in `out`. Handles absolute (`/a`), relative (`a/b`), `.` and `..`. Returns the length,
 /// or None if it would overflow `out`.
 fn resolve_path(cwd: &str, input: &str, out: &mut [u8; PATH_MAX]) -> Option<usize> {
-    // A path can begin with a drive, by its name or by its number in `drives` (`disc:/a`, `1:/a`, `0:/a`), and is then absolute. With no drive
+    // A path can begin with a drive, by its name or by its number in `drives` (`disc://a`, `1://a`, `0://a`), and is then absolute. With no drive
     // named, a path from `/` is on this machine's own disk, and any other goes on from where you are, which may be on a disc.
-    let on_disc = ["disc:", "1:"].into_iter().find_map(|d| input.strip_prefix(d)).filter(|r| r.is_empty() || r.starts_with('/'));
-    let on_own = input.strip_prefix("0:").filter(|r| r.is_empty() || r.starts_with('/'));
+    let on_disc = ["disc://", "1://"].into_iter().find_map(|d| input.strip_prefix(d));
+    let on_own = input.strip_prefix("0://");
     let (input, absolute) = match on_disc.or(on_own) { Some(r) => (r, true), None => (input, input.starts_with('/')) };
     let cwd_rest = cwd.strip_prefix(gs::fs::DISC);
     let root: &[u8] = if on_disc.is_some() || !absolute && cwd_rest.is_some() { gs::fs::DISC.as_bytes() } else { b"/" };
@@ -24447,6 +24469,13 @@ fn pop_comp(out: &mut [u8; PATH_MAX], len: &mut usize, root: usize) {
 
 /// Resolve `input` against `cwd`; on overflow print an error and return None.
 fn resolve_or_err<'a>(ctx: &ShellCtx, cwd: &Cwd, input: &str, out: &'a mut [u8; PATH_MAX]) -> Option<&'a [u8]> {
+    // A drive is written one way. Another is answered with that way and not taken, as a word from another system is.
+    if let Some((drive, rest)) = ["disc", "1", "0"].into_iter().find_map(|d| Some((d, input.strip_prefix(d)?.strip_prefix(':')?))) {
+        if !rest.starts_with("//") {
+            term::println_fmt(ctx, format_args!("a path on a drive is written with `://` - try `{}://{}`", drive, rest.trim_start_matches('/')));
+            return None;
+        }
+    }
     match resolve_path(cwd.as_str(), input, out) {
         Some(n) if gs::fs::served_by(&out[..n]) != "fs" && !disc_can_be_read(ctx) => None,
         Some(n) => Some(&out[..n]),

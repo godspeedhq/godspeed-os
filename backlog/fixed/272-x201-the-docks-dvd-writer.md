@@ -19,7 +19,7 @@ the files on a disc does not, and can be a package.
 - `block-driver` finds a CD or DVD drive on another port and gives it memory of its own (`services/block-driver/src/optical.rs`). It never waits for the drive: a question is answered at once, with "ask again" while the drive is busy, so the disk beside it is not held up.
 - `fs` passes the two questions on and knows nothing of what is on a disc. Programs ask with `gs::fs::Fs::disc` and `read_disc`.
 - `drives` shows it as drive 1 with the kind of disc, and `hardware status` has a row for it. `drives flash 1` is refused; before, it meant "erase drive 0 and name it 1".
-- The files of a data disc (ISO 9660 and Joliet) are read by a package, `godspeed/disc`, a service that answers for paths on the disc: `dir disc:/`, `read`, `copy`, `cd` and `tree` take one (`backlog/276`).
+- The files of a data disc (ISO 9660 and Joliet) are read by a package, `godspeed/disc`, a service that answers for paths on the disc: `dir disc://`, `read`, `copy`, `cd` and `tree` take one (`backlog/276`).
 
 ## Seen on the X201, 2027-01-01
 

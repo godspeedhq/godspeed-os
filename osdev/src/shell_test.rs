@@ -2608,6 +2608,11 @@ pub fn run_drives(image_path: &Path, persist_path: &str, smp: u32) {
         }
         None    => { println!("drives-test: FAIL - timed out after `drives`  [x2]"); fail += 2; }
     }
+    send(&mut write_half, b"dir disc:/a ; dir 1:\r");
+    match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(10)) {
+        Some(r) => check!(r.contains("try `disc://a`") && r.contains("try `1://`"), "a drive's path written with one slash is answered with the one way it is written"),
+        None    => { println!("drives-test: FAIL - timed out after `dir disc:/a`"); fail += 1; }
+    }
     send(&mut write_half, b"drives flash 1\r");
     match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(10)) {
         Some(r) => check!(!r.contains("[y/N]"), "flash: drive 1, the disc, is refused before any question"),
@@ -15845,6 +15850,10 @@ pub fn run_self_hosted_registry(image_path: &Path, persist_path: &str, smp: u32,
         check!(fetched.contains("godspeed/hello-utility 0.9.0") && fetched.contains("fetched"),
                "`godspeed fetch` verifies the release through the whole chain and fetches it");
         let inst = run!(b"godspeed install godspeed/hello-utility yes\r", 180);
+        let (v, h) = (run!(b"hello-utility version\r", 60), run!(b"hello-utility help\r", 60));
+        check!(v.contains("hello-utility 0.9.0") && v.contains("godspeed/hello-utility, an installed package, licence") && !v.contains("hello, version"),
+               "an installed utility says its version without a word of its own (backlog/281)");
+        check!(h.contains("hello-utility 0.9.0"), "and its help begins with it");
         check!(inst.contains("a utility: type `hello-utility") && !inst.contains("operator trusts"),
                "it installs as any registry's package: the registry's namespaces vouch for its key, no `trust add`");
         let ran = run!(b"hello-utility Ada\r", 60);

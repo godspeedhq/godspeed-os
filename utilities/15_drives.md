@@ -97,16 +97,18 @@ The label is the disc's own, and `-` where it has none. Every subcommand refuses
 **Its files are reached by a path that begins with the drive** (2027-01-01, `backlog/276`), by name or by number:
 
 ```
-gsh> dir disc:/
-gsh> read disc:/Autorun.inf
-gsh> copy disc:/setup.exe /users/default/setup.exe
-gsh> cd 1:/
+gsh> dir disc://
+gsh> read disc://Autorun.inf
+gsh> copy disc://setup.exe /users/default/setup.exe
+gsh> cd 1://
 ```
 
 - The name is the drive's and not the disc's, so it is the same whatever is in it. A disc's own label is shown and is no address: it can be blank, or another's too.
-- A path that names no drive is on this machine's own disk, as always; after `cd disc:/` a relative one is on the disc.
-- Nothing on a disc can be changed: `delete disc:/x` says so.
+- A path that names no drive is on this machine's own disk, as always; after `cd disc://` a relative one is on the disc.
+- Nothing on a disc can be changed: `delete disc://x` says so.
 - How files are laid out on a disc is known to a package, `godspeed/disc`, and not to `fs`. Without it, such a path says which package to install.
+- It is written with `//`, as a web address is, so a drive is never mistaken for a folder. Every drive but the machine's own disk is
+  written so, and no other way: `disc:/x` answers with `disc://x`.
 - A file of your own that is called `disc:` is `./disc:`.
 
 ### 3.1 There is no `mount` (and why)

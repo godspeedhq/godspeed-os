@@ -51,6 +51,8 @@ Each utility has its own numbered doc in this folder (`1_observe.md`,
    concern (completion, history - future), not a reason to abbreviate vocabulary.
 5. **Every utility has a version, reported by `<util> version`.** Per utility, not
    per subcommand - subcommands evolve with their parent and inherit its version.
+   **An installed utility has nothing to write for this** (2027-01-01): the shell answers `<util> version` from what the package manager
+   checked, and prints the name and version above its `help`, which the program answers. So `version` is no word of its own.
 6. **`help` output carries the version header.** Line 1 of any help/usage output is
    `<util> <version>`, so the version is always one keystroke away.
 7. **Utilities report raw facts; they do not editorialize.** Health verdicts,

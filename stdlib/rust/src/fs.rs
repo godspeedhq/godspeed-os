@@ -202,8 +202,8 @@ pub const PATH_MAX: usize = 120;
 /// sizing its own buffer benefits from knowing the natural stride.
 pub const IO_CHUNK: usize = 7 * 508;
 
-/// The start of a path on the CD or DVD in the drive: `disc:/readme.txt`. Every other path is on this machine's own disk and starts with `/`.
-pub const DISC: &str = "disc:/";
+/// The start of a path on the CD or DVD in the drive: `disc://readme.txt`. Every other path is on this machine's own disk and starts with `/`.
+pub const DISC: &str = "disc://";
 
 /// Which service answers for `path`: `fs`, or for a path on a disc ([`DISC`]) the package that reads discs.
 ///
