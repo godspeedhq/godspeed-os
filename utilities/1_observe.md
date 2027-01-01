@@ -43,7 +43,7 @@ math, no `--`.
 
 Piped, **`observe now`** is a record producer (`docs/records.md`,
 `utilities/31_records.md`): it emits the task roster plus the metric `status` omits -
-**`ticks`**, each task's cumulative `run_ticks` (timer ticks spent running since boot).
+**`ticks`**, each task's cumulative `run_ticks` (the processor counter's ticks it has run for since it started).
 That column is what distinguishes `observe` (how busy) from `status` (who's alive):
 
 ```
@@ -202,7 +202,7 @@ All present today in `sdk/rust/src/service_context.rs`:
 
 - `task_stat(slot) -> TaskStat` - per-task: `valid, state, core, mem_used,
   mem_limit, name, restart_count, queue_depth, run_ticks, uptime_secs`.
-- `inspect_core_count()`, `inspect_core_active_ticks(c)`, `inspect_core_total_ticks(c)`.
+- `inspect_core_count()`, `inspect_core_active_ticks(c)`.
 - `inspect_kernel_free_frames()`, `inspect_kernel_total_frames()`.
 - `gs::task::uptime_secs`, and `gs::driver::wait::ticks` / `ticks_per_10ms` for the
   elapsed-time base of the CPU shares.

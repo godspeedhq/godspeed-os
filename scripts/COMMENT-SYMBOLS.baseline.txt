@@ -696,3 +696,10 @@ sdhci_set_bus_width                # Linux sdhci.c - where that bit is written; 
 QH_XACTERR_MAX                     # Linux drivers/usb/host/ehci.h - how often a transfer is picked up where it stopped, `pick_up`'s PICK_UPS, cited by ehci - external, 26.14
 QTD_STS_XACT                       # Linux drivers/usb/host/ehci.h - the token bit for a transaction the device did not answer properly, cited by ehci - external, 26.14
 qtd_copy_status                    # Linux drivers/usb/host/ehci-q.c - which token bits make a transfer a failure, cited by ehci - external, 26.14
+
+# Added 2027-01-01 for the processor speed of a PC (kernel/src/arch/x86_64/speed.rs): Linux 6.12 functions, external, 26.14
+core_get_min_pstate                # Linux intel_pstate.c
+core_get_turbo_pstate              # Linux intel_pstate.c
+core_get_val                       # Linux intel_pstate.c
+decode_pstates                     # Linux cpupower amd.c
+get_cof                            # Linux cpupower amd.c

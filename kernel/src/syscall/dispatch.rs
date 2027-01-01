@@ -2364,7 +2364,7 @@ fn handle_inspect_kernel(query_id: u64, arg1: u64, arg2: u64) -> i64 {
         31 => crate::smp::core::nth_ready(arg1 as u32).map_or(-1, |c| c as i64),
         // 32: the PCI device the kernel took for its own serial console (11.4), as bus << 8 | device << 3 | function, or -1 when it is on no bus.
         // Only the kernel knows: it looked before anything ran, and the device's class does not say, since a machine with a COM1 leaves such a
-        // port alone. `hardware` shows the device as the kernel's with it (backlog/267). Gated like 8.
+        // port alone. `hardware` shows the device as the kernel's with it (backlog/fixed/267). Gated like 8.
         32 => crate::arch::imp::serial_console_bdf().map_or(-1, |b| b as i64),
         // 24/25: the two facts the blocked-chain walk needs (`utilities/46_trace.md`). Both EXPOSE
         // state the kernel already keeps for correctness - 24 is the endpoint a task owns (already
@@ -2907,15 +2907,15 @@ fn handle_device_port(op: u64, val: u64) -> i64 {
     }
 }
 
-/// CpuClock (55): `arg0` = 0 for the platform's minimum Arm clock, 1 for its maximum. Gated by
+/// CpuClock (55): `arg0` = 0 for the processor's minimum clock, 1 for its maximum. Gated by
 /// `CPU_CLOCK_RESOURCE` + WRITE. Returns the rate the cores read back afterwards, in Hz, -1 where this
-/// machine gives the OS no control over its clock (every port but the Pi 4 today), or `CapNotHeld` (-2)
+/// machine gives the OS no control over its clock (all but the Pi 4 and the PCs `arch/x86_64/speed.rs` knows), or `CapNotHeld` (-2)
 /// without the capability.
 ///
 /// MECHANISM, NOT A SEVENTH RESPONSIBILITY: the kernel already owns the firmware mailbox - the SD power,
-/// the GPIO expander, the radio's power cut - and this is one more request on it. Only two rates are on
-/// offer, the firmware's own minimum and maximum, so the caller cannot ask for a value the firmware did
-/// not choose. When to be fast and for how long is the `power` service's (26.10).
+/// the GPIO expander, the radio's power cut - and this is one more request on it; on a PC it is a register only ring 0
+/// can write. Only two rates are on offer, the platform's own minimum and maximum, so the caller cannot ask for a value the
+/// platform did not choose. When to be fast and for how long is the `power` service's (26.10).
 fn handle_cpu_clock(max: u64) -> i64 {
     if !scheduler::current_task_holds_resource(crate::capability::CPU_CLOCK_RESOURCE, Rights::WRITE) {
         crate::kprintln!("cpu-clock: refused - caller does not hold CPU_CLOCK");

@@ -107,6 +107,14 @@ def ask_to_reboot():
               flush=True)
 
 
+def restart():
+    """Off and on by the machine's AMT: for one that has crashed, and so cannot be asked."""
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "board_console.py"), "restart"],
+                       capture_output=True, text=True, errors="replace")
+    if r.returncode:
+        sys.exit("x86_netboot: " + (r.stderr or r.stdout).strip())
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--mac", help="the machine's network card, e.g. 02:00:00:00:00:01; asked of the machine if left out")
@@ -115,7 +123,13 @@ def main():
     ap.add_argument("--secs", type=int, default=300, help="how long to wait for the machine")
     ap.add_argument("--no-serial", action="store_true", help="end once the kernel is sent; do not look for `gsh>`")
     ap.add_argument("--name", help="which open console is this machine's, when there are two (`board_console.py --name`)")
+    ap.add_argument("--restart", action="store_true", help="switch a machine with Intel AMT off and on, even one that has crashed")
+    ap.add_argument("--kernel", help="another kernel to send than build/kernel-x86.elf, e.g. the last one that worked")
     a = ap.parse_args()
+    if a.kernel:
+        FILES[KERNEL] = (os.path.abspath(a.kernel),)
+    if a.restart and not a.mac:
+        sys.exit("x86_netboot: --restart needs --mac, since the machine may not answer")
     if a.name:
         os.environ["GODSPEED_BOARD"] = a.name     # read by every `board_console.py` started from here
     if find(KERNEL) is None:
@@ -148,7 +162,9 @@ def main():
         s.close()
     dhcp, boot, tftp = bind(ip, 67), bind(ip, 4011), bind(ip, 69)
     print("x86_netboot: at %s, for %s, for %d s.%s" % (ip, a.mac, a.secs, " Switch it on now." if a.power else ""), flush=True)
-    if not a.power:
+    if a.restart:
+        restart()
+    elif not a.power:
         # ASKED WHILE THIS ANSWERS, and its reply is not waited for. A machine whose console is Intel AMT restarts before its last
         # words have left, so waiting to read "rebooting" answered nobody for a minute and then gave up (backlog/fixed/179).
         threading.Thread(target=ask_to_reboot, daemon=True).start()

@@ -251,6 +251,9 @@ const OP_READ_BLOCKS: u8 = 7;
 const READ_RUN_MAX: usize = 7;
 /// The most blocks one request reads when they come beside the reply (CLAUDE.md 8.5): 32 KiB, what one disk command moves, and the stack it costs here.
 const READ_BESIDE: usize = 64;
+const BLK_DISC: u8 = 8;
+const BLK_DISC_READ: u8 = 9;
+const BLK_BUSY: u8 = 4; // on a disc's read: ask again
 const BLK_OK: u8 = 0;
 const BLK_ERR: u8 = 1;        // the driver's STATUS_ERR - it answered, and said the operation failed
 const BLK_LOST: u8 = 3;        // on a flush: writes the USB host had said were done may not be on the disk
@@ -314,6 +317,12 @@ const OP_QUIESCE: u8 = 32;
 /// chunks and asks again after: the same number means every chunk is on the disk, another means write the file
 /// again (`gs::fs::Fs::mark`, `settle`).
 const OP_SETTLE: u8 = 33;
+/// The disc in a CD or DVD drive, passed on to `block-driver`, which has it beside the disk (`backlog/fixed/272`). `fs` knows nothing of what is on it; it is
+/// asked because it is the one service `block-driver` takes requests from. Read only, and answered with no volume mounted.
+/// [op, 0] -> [FS_OK, and what `block-driver`'s OP_DISC answers]
+const OP_DISC: u8 = 34;
+/// [op, 0, which:u32, block:u32] -> [FS_OK, 1, 2048 bytes], or [FS_OK, 0] to ask again
+const OP_DISC_READ: u8 = 35;
 /// How long a quiesce refuses writes. The power-off follows within about three seconds (`power` starts its tidy-up
 /// three out); ten is the margin, and a cancelled shutdown ends it at once (`[op, 0, 1]`).
 const QUIESCE_SECS: i64 = 10;
@@ -1740,6 +1749,10 @@ fn serve_once(ctx: &ServiceContext, vol: &mut Option<Fs>, capacity: u64, unreada
                 }
                 None => send(&[nofs]),
             }
+            return;
+        }
+        OP_DISC | OP_DISC_READ => {
+            disc_request(ctx, p, &mut send);
             return;
         }
         OP_DRIVES_INFO => {
@@ -5538,6 +5551,28 @@ fn block_rpc(ctx: &ServiceContext, req: &[u8]) -> Option<BlockReply> {
     let mut buf = [0u8; BLK_REPLY_MAX];
     buf[..n].copy_from_slice(&rbuf[..n]);
     Some(BlockReply { buf, len: n - 1 })
+}
+
+/// Pass a question about the disc to `block-driver` (`OP_DISC`, `OP_DISC_READ`) and its answer back.
+#[inline(never)]
+fn disc_request(ctx: &ServiceContext, p: &[u8], send: &mut dyn FnMut(&[u8])) {
+    let mut ask = [BLK_DISC_READ; 9];
+    let ask = match (p[0] & 0x7F, p.get(2..10)) {
+        (OP_DISC, _) => { ask[0] = BLK_DISC; &ask[..1] }
+        (_, Some(at)) => { ask[1..].copy_from_slice(at); &ask[..] }
+        _ => { send(&[FS_ERR]); return; }
+    };
+    let mut r = [0u8; BLK_CALL_MAX];
+    let Some(n) = block_rpc_into(ctx, ask, &mut r) else { send(&[FS_UNAVAIL]); return; };
+    match (r[1], ask.len()) {
+        // [tag, status, ...] becomes [FS_OK, ...].
+        (BLK_OK, 1) if n > 2 => { r[1] = FS_OK; send(&r[1..n]); }
+        // A backend with no such drive.
+        (_, 1) => send(&[FS_OK, 0]),
+        (BLK_OK, _) if n > 2 => { (r[0], r[1]) = (FS_OK, 1); send(&r[..n]); }
+        (BLK_BUSY, _) => send(&[FS_OK, 0]),
+        _ => send(&[FS_ERR]),
+    }
 }
 
 /// `block_rpc`'s exchange, into a buffer the CALLER owns: the reply's length, tag included at `rbuf[0]`,

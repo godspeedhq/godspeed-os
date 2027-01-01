@@ -525,12 +525,15 @@ nothing in it knew to ask for speed, nor should it have to.
   otherwise (`cpumask_setall`). Whether the Pi 4's device tree carries one was not checked; the driver
   adds its steps at run time.
 
-**What this does, and where it differs.** Every 100 ms the busiest core's share of busy timer ticks
-(InspectKernel queries 6 and 7, the counters `observe` shows) is read. Over 50% puts the clock at its
-maximum, and the next look is 50 samples, 5 s, away; at or under 50%, the minimum, and the next look
-is 100 ms away. The kernel offers only the two ends (15.6), and for a load at or under half the step
-`ondemand` would pick is nearer the minimum, so on this board the rule is the same. Busy ticks count
-only time a task ran, so time spent blocked waiting on a device is idle, as `io_is_busy` 0 makes it.
+**What this does, and where it differs.** Every 100 ms the time each core was busy (InspectKernel query 6,
+the counter `observe` shows) is read and the shares are ADDED. Over 80% of one core puts the clock at its
+maximum, and the next look is 50 samples, 5 s, away; at 30% or less it goes to the minimum, and the next look
+is 100 ms away. Added, and not the busiest core's as in `ondemand`, because one job here is a chain of services on
+several cores, each waiting for the next: a machine working flat out may have no core over half busy. On the
+T630 the busiest core's share left `generate` at 12.2 MiB/s where the sum gives 15.5 (2027-01-01). Two numbers, and not one,
+because the kernel offers only the two ends (15.6) and the same work is up to 2.5 times the share at the slower one: with one
+number a small load moved the clock up and down for ever. Busy time is only
+time a task ran, so time spent blocked waiting on a device is idle, as `io_is_busy` 0 makes it.
 Not copied: `ondemand`'s case for a core that was idle for two intervals and has just woken, which
 reuses its previous load so a burst starts fast. A burst here waits for the next 100 ms look.
 
@@ -542,3 +545,25 @@ answered with `hz` 0, as one that joins an open lease is.
 in `COMMANDMENTS.baseline.toml` (operator approved, 2026-10-21). It reads; it cannot act on anything it
 reads. On a board with no clock control the governor never starts.
 
+### 15.8 On a PC (2027-01-01, `backlog/fixed/174`)
+
+The same service, rule and syscall. The kernel's answer is `kernel/src/arch/x86_64/speed.rs`:
+
+| Processor | Slowest | Fastest | Asked by |
+|---|---|---|---|
+| Intel: the X201's (Arrandale) | the lowest ratio it lists | one step over the base, which is its turbo | its ratio register, from bit 0 |
+| Intel: the Wyse's (Gemini Lake) | the lowest ratio it lists | the highest it lists with turbo | its ratio register, from bit 8 |
+| AMD: the T630's (GX-420GI) | the last of the states its firmware listed | the fastest allowed now | the number of the state |
+
+Every core has a setting of its own. Each writes its own on its next timer tick, so none is interrupted for it. The processor keeps itself inside its limits of heat and
+power whatever is asked. Any other processor answers "no control", and so does one whose counter changes its rate with the speed, since the kernel tells the time by it.
+
+The X201's firmware had left its register at one step over the base. The highest ratio the processor lists, asked for instead, ran no faster than the base. Measured with
+`generate 200MiB random seed 7`, which the processor limits:
+
+| | Before, at the speed the firmware chose | With the governor | At the slowest |
+|---|---|---|---|
+| X201 | 28.8 MiB/s | 28.7 MiB/s (26.5 with the highest ratio) | 14.5 MiB/s |
+| T630 | 16.0 MiB/s | 16.0 MiB/s | 12.1 MiB/s |
+
+Both rest at their slowest, 1196 and 1000 MHz. A short job loses the time until the next look, at most 100 ms at the slower speed. The Wyse has not been run with it.

@@ -234,6 +234,7 @@ pub(crate) fn ms_ticks(ctx: &ServiceContext, ms: u64) -> u64 {
 // compiled everywhere: it was a board fact set by `build.rs` from the instruction set, and the
 // grant is now the supervisor's, from this service's contract and what the USB hosts report.
 mod ahci;
+mod optical;
 mod usbdisk;
 // The client for a USB host's disk - `dwc2` or `xhci`, whichever this service was given. The wire format is
 // identical, so only the name differs.
@@ -283,6 +284,11 @@ const READ_RUN_MAX: usize = 7;
 const READ_BESIDE_MAX: usize = gs::attach::MAX / 512;
 /// The blocks read from the device at a time for that, and so the stack it costs: what one AHCI command moves.
 const READ_PIECE: usize = 64;
+// The disc in a CD or DVD drive beside the disk (`optical.rs`), which only AHCI can have; the other backends answer `STATUS_ERR`.
+// [OP_DISC] -> [STATUS_OK, state:u8 (0 no drive, 1 no disc, 2 ready, 3 failed, 4 ask again), which:u32, blocks:u32, block size:u32, why: 3 x u8, name: 24, kind of disc:u16 (MMC profile)]
+// [OP_DISC_READ, which:u32, block:u32] -> [STATUS_OK, 2048 bytes], or [STATUS_BUSY] to ask again.
+const OP_DISC: u8 = 8;
+const OP_DISC_READ: u8 = 9;
 const STATUS_OK: u8 = 0;
 const STATUS_ERR: u8 = 1;
 // A flush that reached NO device: the USB host service did not answer, or had no disk bound. `fs`
@@ -292,6 +298,8 @@ const STATUS_ERR: u8 = 1;
 const STATUS_UNREACHABLE: u8 = 2;
 // A flush answered by a USB host that may have lost writes it had said were done (`xhciblk::Flush::Lost`).
 const STATUS_LOST: u8 = 3;
+/// The disc drive is still at it: ask again (`OP_DISC_READ`).
+const STATUS_BUSY: u8 = 4;
 
 /// Drive the AHCI controller directly, through the BAR the kernel granted this service.
 fn backend_run(ctx: &ServiceContext, m: &godspeed::driver::Registers) -> ! { ahci::run(ctx, m) }

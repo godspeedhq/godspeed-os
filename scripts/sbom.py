@@ -19,7 +19,7 @@ keeps this one's:
 itself in the image), `font`, `firmware`, `bootloader`.
 
 What it does not list: the test programs a QEMU image adds, and packages installed on the machine, which
-`godspeed list installed` names.
+`about sbom` adds from `godspeed list installed`.
 """
 import json
 import os

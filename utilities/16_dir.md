@@ -16,6 +16,9 @@ the word for you, once, and does not run anything (`FOREIGN_HINTS` in `services/
 and (for files) the size. With no argument it lists the **current directory** (`17_cd.md`);
 with a path it lists that directory. `dir` is read-only: it never changes the disk.
 
+A path can begin with a drive: `disc:/` is what is on the CD or DVD, by name, and `1:/` the same by its number in `drives`. `dir`, `read`, `copy` and `cd` take
+one (`15_drives.md`, 3).
+
 ### Why `dir` and not `ls`, and not `list`
 
 **`ls` is an abbreviation of "list", chosen for a teletype.** It came to Unix from Multics, and the

@@ -67,6 +67,22 @@ pub fn task_name(slot: usize) -> TaskName { TASK_NAMES.get(slot) }
 /// The name of the task this core is running, or `""` when it runs none.
 pub fn current_task_name() -> TaskName { TASK_NAMES.get(current_task_slot()) }
 
+/// Charge the counter ticks since this core was last here to the task it has run since then, or to nobody when it was idle.
+///
+/// Called by the core itself, with interrupts off, at every switch and every timer tick, so the time is COUNTED and not sampled. It was one count for
+/// whoever a timer tick found, and a tick that came due inside the kernel was taken after it: work that ends in a wait, which is what a service does
+/// with a message, was found idle (`backlog/fixed/275`).
+#[inline]
+fn charge_time(cid: usize) {
+    let now = crate::arch::imp::read_cycle_counter();
+    let since = CORE_CHARGED_TO.get(cid).0.swap(now, Ordering::Relaxed);
+    let task = CORE_CURRENT.get(cid).load(Ordering::Relaxed);
+    if since == 0 || task >= MAX_TASKS { return; }
+    let ran = now.saturating_sub(since);
+    CORE_ACTIVE_TICKS.get(cid).0.fetch_add(ran, Ordering::Relaxed);
+    TASK_RUN_TICKS[task].fetch_add(ran, Ordering::Relaxed);
+}
+
 /// Is core `cid` still using `slot` - either running it, or not yet finished leaving it?
 ///
 /// The kill path's spin-wait asks this before reclaiming a task's stack and page tables. It used to
@@ -91,6 +107,7 @@ fn core_still_using(cid: usize, slot: usize) -> bool {
 /// killer's wait ignores it.
 #[inline]
 fn core_release_current(cid: usize, to: usize) {
+    charge_time(cid);
     let leaving = CORE_CURRENT.get(cid).load(Ordering::Relaxed);
     #[cfg(feature = "wake-trace")]
     wake_trace::note_run(to);
@@ -109,6 +126,7 @@ fn core_release_current(cid: usize, to: usize) {
 /// published, since `prev` is the task this core is on either way.
 #[inline]
 fn core_abort_claim(cid: usize, prev: usize) {
+    charge_time(cid);
     #[cfg(feature = "wake-trace")]
     wake_trace::note_run(IDLE);
     CORE_LEAVING.get(cid).0.store(prev as u64, Ordering::SeqCst);
@@ -915,7 +933,7 @@ static mut TASK_ALLOC_BYTES:   [u64; MAX_TASKS] = [0u64; MAX_TASKS];
 static mut TASK_LIMIT_BYTES:   [u64; MAX_TASKS] = [0u64; MAX_TASKS];
 /// Next virtual address available for dynamic allocation in each task's space.
 static mut TASK_NEXT_ALLOC_VA: [u64; MAX_TASKS] = [0u64; MAX_TASKS];
-/// Timer ticks each task spent as the running task on its core.
+/// Counter ticks each task has run for (`charge_time`).
 static TASK_RUN_TICKS: [AtomicU64; MAX_TASKS] =
     [const { AtomicU64::new(0) }; MAX_TASKS];
 
@@ -931,9 +949,11 @@ static CORE_CURRENT: PerCore<AtomicUsize> = PerCore::new();
 #[repr(align(64))]
 struct CachePaddedU64(AtomicU64);
 
-/// Timer ticks each core spent running a user task (not idle).
+/// Counter ticks each core spent on a task (not idle): `charge_time`.
 static CORE_ACTIVE_TICKS: PerCore<CachePaddedU64> = PerCore::new();
-/// Total timer ticks seen on each core.
+/// The counter when each core's time was last charged; 0 before the first.
+static CORE_CHARGED_TO: PerCore<CachePaddedU64> = PerCore::new();
+/// The scheduler quanta each core has had: a timer tick or a yield. A count, not a time.
 static CORE_TOTAL_TICKS: PerCore<CachePaddedU64> = PerCore::new();
 /// TSC at each core's last scheduler tick - the cross-core LIVENESS heartbeat. A core stamps this every
 /// tick; every OTHER core checks it each tick and, if a core has made no progress for far longer than a
@@ -1184,6 +1204,7 @@ pub fn init_arenas(n: usize) {
     CORE_CURRENT.init_with(n, |_| AtomicUsize::new(IDLE));
     ENTRY_NOT_A_TICK.init_with(n, |_| AtomicBool::new(false));
     CORE_ACTIVE_TICKS.init_with(n, |_| CachePaddedU64(AtomicU64::new(0)));
+    CORE_CHARGED_TO.init_with(n, |_| CachePaddedU64(AtomicU64::new(0)));
     CORE_TOTAL_TICKS.init_with(n, |_| CachePaddedU64(AtomicU64::new(0)));
     CORE_LAST_TICK_TSC.init_with(n, |_| CachePaddedU64(AtomicU64::new(0)));
     CORE_IRQS_AT_STAMP.init_with(n, |_| CachePaddedU64(AtomicU64::new(0)));
@@ -1450,6 +1471,7 @@ pub fn enqueue(
 /// running the scheduler pick loop for a different task; violating this mis-attributes syscalls, not
 /// memory-unsafe.
 pub fn set_current_task(core_id: u32, slot: usize) {
+    charge_time(core_id as usize);
     CORE_CURRENT.get(core_id as usize).store(slot, Ordering::SeqCst);
 }
 
@@ -1827,13 +1849,13 @@ pub fn task_stat(slot: usize) -> TaskStatRaw {
     }
 }
 
-/// Total timer ticks the given core spent running a user task (not idle).
+/// Counter ticks the given core has spent on a task (not idle), as of its last switch or timer tick.
 pub fn core_active_ticks(core: usize) -> u64 {
     if core >= num_cores() { return 0; }
     CORE_ACTIVE_TICKS.get(core).0.load(Ordering::Relaxed)
 }
 
-/// Total timer ticks seen on the given core since boot.
+/// The scheduler quanta of the given core since boot: a timer tick or a yield. A count, not a time.
 pub fn core_total_ticks(core: usize) -> u64 {
     if core >= num_cores() { return 0; }
     CORE_TOTAL_TICKS.get(core).0.load(Ordering::Relaxed)
@@ -2293,13 +2315,8 @@ pub extern "C" fn timer_tick_from_irq(_interrupted_rip: u64, _interrupted_cs: u6
         // (The per-core "hb:" tick heartbeat that lived here was a diagnostic for the Wyse wedge hunt;
         // removed now that the wedge is fixed and the cross-core LIVENESS WATCHDOG above is the permanent
         // progress defense. It printed every ~2 s forever - idle console spam with no remaining purpose.)
-        if prev < MAX_TASKS && TASK_VALID[prev].load(Ordering::Acquire) {
-            CORE_ACTIVE_TICKS.get(cid).0.fetch_add(1, Ordering::Relaxed);
-            // Credit the running task this quantum - the per-task CPU% source for `observe`
-            // (a task's run_ticks delta as a share of its core's total-tick delta). Idle quanta
-            // aren't credited (prev fails the valid check), so a blocked service reads ~0%.
-            TASK_RUN_TICKS[prev].fetch_add(1, Ordering::Relaxed);
-        }
+        // The time up to here, so a task that runs for long is counted while it does and not only when it stops.
+        charge_time(cid);
 
         // Not in `run()` yet: nothing to come back to, so no switch. The loop picks whatever is Ready as its
         // first act, so a wake that lands here is not lost. See `CORE_CAN_IDLE`.
@@ -2549,13 +2566,8 @@ pub fn yield_current() {
         // (timer_tick_from_irq) never mistakes a heavily-yielding core (one making progress via syscalls
         // rather than timer preemption) for a stalled one.
         CORE_LAST_TICK_TSC.get(cid).0.store(crate::arch::imp::read_cycle_counter(), Ordering::Relaxed);
-        if prev < MAX_TASKS && TASK_VALID[prev].load(Ordering::Acquire) {
-            CORE_ACTIVE_TICKS.get(cid).0.fetch_add(1, Ordering::Relaxed);
-            // Credit the running task this quantum - the per-task CPU% source for `observe`
-            // (a task's run_ticks delta as a share of its core's total-tick delta). Idle quanta
-            // aren't credited (prev fails the valid check), so a blocked service reads ~0%.
-            TASK_RUN_TICKS[prev].fetch_add(1, Ordering::Relaxed);
-        }
+        // The time up to here, so a task that runs for long is counted while it does and not only when it stops.
+        charge_time(cid);
 
         // CAS: preserve Dead if a cross-core kill races with this transition.
         if prev < MAX_TASKS && TASK_VALID[prev].load(Ordering::Acquire) {

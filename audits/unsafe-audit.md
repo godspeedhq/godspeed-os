@@ -2916,6 +2916,7 @@ CI script: `scripts/unsafe_check.py` - parses the table between the markers.
 | arch/x86_64/interrupts.rs | 30 | permitted |
 | arch/x86_64/ioapic.rs | 9 | permitted |
 | arch/x86_64/device_port.rs | 4 | permitted |
+| arch/x86_64/speed.rs | 2 | permitted |
 | arch/x86_64/acpi.rs | 5 | permitted |
 | arch/x86_64/iommu.rs | 79 | permitted |
 | arch/x86_64/mod.rs | 37 | permitted |
@@ -4167,3 +4168,12 @@ backlog/fixed/183. A repaint took 253 ms on a laptop whose BIOS sets no write-co
 | Block | Why it is sound |
 |---|---|
 | `enable_write_combining`: `rdmsr` and `wrmsr` of `IA32_PAT` (1) | Every x86-64 CPU has the register and this is ring 0. It changes entry 6 alone, to a defined type, on each core before that core runs a task, and nothing maps with entry 6 before then |
+
+## `arch/x86_64/speed.rs` new, 2 (2027-01-01): the processor's speed on a PC
+
+backlog/fixed/174. Two model-specific register accesses, each in a private function.
+
+| Block | Why it is sound |
+|---|---|
+| `read`: `rdmsr` (1) | Ring 0, and only of the registers named as constants, on a processor `kind` has matched by maker, family and model. It touches no memory. |
+| `ask`: `wrmsr` (1) | Ring 0, to the one register that asks for a speed. The value is a ratio or a state the processor itself lists; the processor sets the voltage. It touches no memory. |

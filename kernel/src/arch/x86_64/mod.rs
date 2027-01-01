@@ -46,6 +46,7 @@ pub mod interrupts;
 pub mod page_tables;
 pub mod pci;
 pub mod rtc;
+pub mod speed;
 pub mod syscall_entry;
 
 use limine::request::{
@@ -376,10 +377,9 @@ pub fn hw_random() -> Option<u32> {
 pub fn device_power_control(_kind: u32) -> bool { false }
 pub fn device_power(_kind: u32, _on: bool) -> bool { false }
 
-/// The Arm cores' clock (`CpuClock`, syscall 55): no control on this port. The one board with it is the
-/// Pi 4 (`arch/aarch64`), whose firmware takes a rate request over the mailbox. `None` is the honest
-/// answer; the syscall reports it as "no control over its clock".
-pub fn cpu_clock(_max: bool) -> Option<u32> { None }
+/// The processor's clock (`CpuClock`, syscall 55): its own slowest or fastest, on the processors `speed` knows. `None` on any other, which the
+/// syscall reports as "no control over its clock".
+pub fn cpu_clock(max: bool) -> Option<u32> { speed::set(max) }
 
 /// The SD/EMMC controller's base clock in Hz, or 0 where the platform does not report one
 /// (the block driver then refuses to guess a divider). Only the Pi's ARM port learns this,
@@ -421,6 +421,7 @@ static IRQ_DEBUG: crate::smp::percpu::PerCore<IrqDebug> = crate::smp::percpu::Pe
 
 /// Allocate the IRQ diagnostic arena for `n` cores. Once, at boot, from `syscall_entry::init_percore_arenas`.
 pub fn init_irq_debug_arena(n: usize) {
+    speed::init(n);
     IRQ_DEBUG.init_with(n, |_| IrqDebug {
         count: core::sync::atomic::AtomicU32::new(0),
         last_vec: core::sync::atomic::AtomicU32::new(0),
@@ -446,6 +447,7 @@ pub fn note_irq(vector: u32) {
     // path's re-arm reads so it never restarts a countdown that is starving (`boot::TIMER`).
     if vector == 32 {
         boot::note_timer_fired(cid);
+        speed::on_tick();
         // The core table's write watch, armed on this core's first tick once it is ready (backlog/fixed/134).
         boot::arm_core_state_watch(cid);
         // And who writes physical page 0, where the Wyse carved that table (backlog/fixed/134).

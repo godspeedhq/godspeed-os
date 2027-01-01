@@ -10,8 +10,8 @@
 
 `about` answers **what is this system?** - a one-shot identity card: what the OS is,
 which build, how many cores it is running on, and who made it. `about sbom` answers **what
-is it made of?** - a software bill of materials: every component of the running image, and
-under which licence. How the machine is doing (battery, fan, disk) is `hardware status`
+is it made of?** - a software bill of materials: every component of the running image, every
+package installed on it, and under which licence. How the machine is doing (battery, fan, disk) is `hardware status`
 (`58_hardware.md` 2a).
 
 ## 2. Invocation
@@ -19,7 +19,7 @@ under which licence. How the machine is doing (battery, fan, disk) is `hardware 
 | Command | Meaning |
 |---|---|
 | `about` | Print the identity block and return. |
-| `about sbom` | One row a component: name, version, licence, kind. Records in a pipe. |
+| `about sbom` | One row a component, the installed packages last: name, version, licence, kind. Records in a pipe. |
 | `about sbom <name>` | The components of that name, each with its copyright notice. |
 
 ## 3. Output
@@ -71,6 +71,9 @@ and notices with the same functions that make a release's licence bundle
 make. The shell's build keeps only its own architecture's rows, and those of `remote` only in an
 image that holds it.
 
+The installed packages are `godspeed list installed` (`61_godspeed.md`), whose `kind` and `licence` come from each signed manifest.
+When it does not answer (no disk), the image's components are still listed and the console says what is missing.
+
 ## 5. Capabilities
 
 - **`INTROSPECT`** (READ) - for the core count (query 8); the shell holds it.
@@ -80,8 +83,8 @@ image that holds it.
 
 - **Not the full licence texts.** They are over 500 KB. They are in the release's licence bundle,
   beside `sbom.spdx.json`, the same list for other tools; the machine shows the notice.
-- **Not what was installed since.** Packages are `godspeed list installed`
-  (`61_godspeed.md`): the image is one thing, and what the operator added to it another.
+- **Not what is inside a package.** An installed package is one row, with the licence its manifest
+  states; the crates linked into it are not listed, because a package does not say them.
 - **Not a test image's extra programs.** An image built for a test suite also holds probes,
   which are not listed.
 - **No version/build metadata sprawl** in bare `about`: it is an identity card. Per-utility versions are reported by each utility's own `version`

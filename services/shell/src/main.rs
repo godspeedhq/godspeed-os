@@ -6571,7 +6571,7 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
         ], true),
         "about" => help_block(ctx, "about", "system identity + credits", &[
             ("about", "name, version + arch, core count, creator", "about"),
-            ("about sbom", "every component of this image: name version licence kind (records in a pipe)", "about sbom | where licence contains GPL"),
+            ("about sbom", "every component of this image and every installed package: name version licence kind (records in a pipe)", "about sbom | where licence contains GPL"),
             ("about sbom <name>", "one component, with its copyright notice", "about sbom aes"),
         ], true),
         "version" => help_block(ctx, "version", "the GodspeedOS version + architecture + build stamp", &[
@@ -6844,6 +6844,7 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
         "dir" => help_block(ctx, "dir", "list a directory (records when piped)", &[
             ("dir", "list the current directory", "dir"),
             ("dir <path>", "list the directory at <path>", "dir /docs"),
+            ("dir disc:/<path>", "what is on the CD or DVD in the drive (read and copy take it too)", "dir disc:/"),
             ("dir bytes", "sizes as an exact byte count, not KiB/MiB/GiB", "dir bytes /docs"),
             ("dir [path] | <verb>", "piped: emits records name/type/size", "dir | where size>0"),
             ("dir | select ... / sort ...", "project / order the listing", "dir | sort reverse size"),
@@ -7394,7 +7395,7 @@ fn sub_help(ctx: &ShellCtx, util: &str, sub: &str) -> bool {
             ("", "an installed driver is asked when its contract says `machine_facts = true`; one that does not answer is named", ""),
         ], true),
         ("about", "sbom") => help_block(ctx, "about sbom", "what this image is made of, and under which licences", &[
-            ("about sbom", "one row a component: name version licence kind", "about sbom | paginate"),
+            ("about sbom", "one row a component, the installed packages last: name version licence kind", "about sbom | where kind=driver"),
             ("about sbom <name>", "one component, with its copyright notice", "about sbom aes"),
             ("", "kinds: kernel service library crate build font firmware bootloader - `build` ran in the compiler only", ""),
             ("", "the full licence texts are in the release's licences folder; installed packages: `godspeed list installed`", ""),
@@ -8826,12 +8827,39 @@ fn sbom_rows() -> impl Iterator<Item = [&'static str; 5]> {
     })
 }
 
+/// The installed packages a line each, `name|version|licence|kind`, in `buf`, and how many there are; `None` when the package manager did
+/// not say, which has been said. In a frame of its own, so that its table has gone before the caller makes one.
+#[inline(never)]
+fn sbom_packages(ctx: &ShellCtx, buf: &mut [u8; SBOM_PACKAGES]) -> Option<(usize, usize)> {
+    use core::fmt::Write;
+    let mut t = Table::new(&[]);
+    if !godspeed_fill(ctx, "list installed", None, &mut t) { return None; }
+    let cell = |r: usize, c: usize| core::str::from_utf8(t.cell_bytes(r, c)).unwrap_or("");
+    if t.ncols() != 5 || t.nrows() == 0 {
+        term::println(ctx, "about: the installed packages could not be listed, so only the image's components are here (see: godspeed list installed)");
+        return None;
+    }
+    // The last row is the command's status.
+    let all = t.nrows() - 1;
+    let (mut w, mut n) = (BarW { b: &mut buf[..], n: 0 }, 0usize);
+    for r in 0..all {
+        let at = w.n;
+        let _ = writeln!(w, "{}|{}|{}|{}", cell(r, 0), cell(r, 1), cell(r, 4), cell(r, 3));
+        if w.n == w.b.len() { w.n = at; break; } // full: this one may be cut
+        n += 1;
+    }
+    if n < all { term::println_fmt(ctx, format_args!("about: {} more installed package(s) than fit here (see: godspeed list installed)", all - n)); }
+    Some((w.n, n))
+}
+const SBOM_PACKAGES: usize = 3072;
+
 /// `about sbom`: every component. `about sbom <name>`: those of that name, with their notices.
 #[inline(never)]
 fn about_sbom(ctx: &ShellCtx, name: &str, out: &mut Out) -> Result<(), ShellError> {
     if name.is_empty() {
-        build_sbom_table().to_grid(&mut OutSink { ctx, out });
-        out.line_fmt(ctx, format_args!("{} components - `about sbom <name>` shows one's copyright notice", sbom_rows().count()));
+        let (t, installed) = build_sbom_table(ctx);
+        t.to_grid(&mut OutSink { ctx, out });
+        out.line_fmt(ctx, format_args!("{} components in the image, {} package(s) installed - `about sbom <name>` shows one", sbom_rows().count(), installed));
         return Ok(());
     }
     let mut found = false;
@@ -8841,6 +8869,19 @@ fn about_sbom(ctx: &ShellCtx, name: &str, out: &mut Out) -> Result<(), ShellErro
         out.line_fmt(ctx, format_args!("  kind     {}", kind));
         out.line_fmt(ctx, format_args!("  licence  {}", licence));
         out.line_fmt(ctx, format_args!("  notice   {}", notice));
+    }
+    if name.contains('/') {
+        let mut buf = [0u8; SBOM_PACKAGES];
+        let Some((len, _)) = sbom_packages(ctx, &mut buf) else { return Err(ShellError::Unknown) };
+        for l in core::str::from_utf8(&buf[..len]).unwrap_or("").lines() {
+            let mut f = l.split('|');
+            let (Some(n), Some(version), Some(licence), Some(kind)) = (f.next(), f.next(), f.next(), f.next()) else { continue };
+            if n != name { continue; }
+            found = true;
+            out.line_fmt(ctx, format_args!("{} {}", n, version));
+            out.line_fmt(ctx, format_args!("  kind     {}, an installed package", kind));
+            out.line_fmt(ctx, format_args!("  licence  {}", if licence.is_empty() { "its package states none" } else { licence }));
+        }
     }
     if found { return Ok(()); }
     term::println_fmt(ctx, format_args!("about: this image has no component '{}' (try: about sbom | where name contains {})", name, name));
@@ -8920,6 +8961,14 @@ fn in_use_rows(ctx: &ShellCtx, t: &mut Table, part: Value, failed: &mut bool) {
             else { row("disk", "fs", format_args!("{} of {}", Mib(u64_le(&p[18..26]) / 2048), Mib(u64_le(&p[10..18]) / 2048))) }
         }
         _ => { silent("fs"); row("disk", "", format_args!("N/A")) }
+    }
+
+    if let Some(d) = disc_here(ctx) {
+        match d.mib {
+            Some(0) => row("disc drive", "fs", format_args!("{}, under 1 MiB", d.status)),
+            Some(mib) => row("disc drive", "fs", format_args!("{} of {}", d.status, Mib(mib))),
+            None => row("disc drive", "fs", format_args!("{}", d.status)),
+        }
     }
 
     if !task_running(ctx, "nic-driver") { row("network", "", format_args!("N/A")) }
@@ -9109,9 +9158,12 @@ fn machine_ask(ctx: &ShellCtx, from: String8L, failed: &mut bool) -> Option<Told
     None
 }
 
-/// `about sbom` in a pipe: `name`, `version`, `licence`, `kind`. A version nobody states is empty.
+/// `about sbom` in a pipe: `name`, `version`, `licence`, `kind`; the image's components and then the installed packages, and how many of
+/// those. A version or a licence nobody states is empty.
 #[inline(never)]
-fn build_sbom_table() -> Table {
+fn build_sbom_table(ctx: &ShellCtx) -> (Table, usize) {
+    let mut buf = [0u8; SBOM_PACKAGES];
+    let (len, installed) = sbom_packages(ctx, &mut buf).unwrap_or((0, 0));
     let mut t = Table::new(&["name", "version", "licence", "kind"]);
     // The licences and kinds repeat, so each is kept once: the table's strings have 4 KiB between them.
     let mut kept = [("", Value::Empty); 32];
@@ -9128,7 +9180,13 @@ fn build_sbom_table() -> Table {
         let version = if version == "-" { Value::Empty } else { t.intern(version.as_bytes()) };
         t.add_row(&[name, version, licence, kind]);
     }
-    t
+    for l in core::str::from_utf8(&buf[..len]).unwrap_or("").lines() {
+        let mut f = [Value::Empty; 4];
+        for (v, s) in f.iter_mut().zip(l.split('|')) { if !s.is_empty() { *v = t.intern(s.as_bytes()); } }
+        t.add_row(&f);
+    }
+    if t.overflow() { term::println(ctx, "about: there are more components than fit in one list, and the last are cut (see: godspeed list installed)"); }
+    (t, installed)
 }
 
 /// The architecture this build targets, named the way the project names it (`docs/multi-arch.md`)
@@ -10833,14 +10891,13 @@ fn hw_cpu_debug(ctx: &ShellCtx, out: &mut Out) {
     out.line_fmt(ctx, format_args!("cores      {} ready", CoreCount(cores)));
     for core in 0..cores {
         let label = HwText::<8>::of(format_args!("core {}", core));
-        let (Some(active), Some(total)) = (ctx.inspect_core_active_ticks(core), ctx.inspect_core_total_ticks(core)) else {
+        let (Some(active), Some(quanta)) = (ctx.inspect_core_active_ticks(core), ctx.inspect_core_total_ticks(core)) else {
             out.line_fmt(ctx, format_args!("{:<10} unknown - the kernel did not answer (this needs INTROSPECT)", label.as_str()));
             continue;
         };
-        let busy = if total > 0 { active * 100 / total } else { 0 };
-        // QUANTA, not time: the kernel counts a timer tick AND every yield, so a core whose tasks yield
-        // a lot counts faster. The ratio is what it is for - how much of its scheduling went to a task.
-        out.line_fmt(ctx, format_args!("{:<10} {} scheduler quanta, {} given to a task ({}%)", label.as_str(), total, active, busy));
+        // The busy time is counted by the processor's own counter; the quanta are a timer tick or a yield each, so they are not a time.
+        let ms = active.saturating_mul(10) / gs::driver::wait::ticks_per_10ms(ctx).max(1);
+        out.line_fmt(ctx, format_args!("{:<10} busy for {}.{:03} s since it started, {} scheduler quanta", label.as_str(), ms / 1000, ms % 1000, quanta));
     }
     out.line(ctx, "quanta     timer ticks and yields together, so a count is not a time");
     out.line(ctx, "not shown  each core's timer mode and interrupt count - the kernel does not report them");
@@ -16916,7 +16973,7 @@ fn cmd_gpio(ctx: &ShellCtx, verb: &str, pin_s: &str) -> Result<(), ShellError> {
 }
 
 /// `observe now` as a record producer: the task roster plus the metric `status` omits - `ticks`,
-/// each task's cumulative `run_ticks` (timer ticks it has spent running since boot). That column
+/// each task's cumulative `run_ticks` (the processor counter's ticks it has run for since it started). That column
 /// is what distinguishes `observe` (how busy) from `status` (who's alive): `observe now | sort
 /// reverse ticks` is the native "top". It is a *snapshot*-honest value - cumulative ticks, not an
 /// instantaneous % (a rate needs two samples, which only the live view has; observe's per-task
@@ -17115,6 +17172,7 @@ fn build_drives_table(ctx: &ShellCtx) -> Option<Table> {
     // one-line message to say "none" - an empty one is the answer.
     let mut t = Table::new(&["index", "label", "status", "size_mib", "free_mib"]);
     if u64_le(&p[2..10]) == 0 {
+        drives_disc_row(ctx, &mut t);
         return Some(t);
     }
     let mib = u64_le(&p[2..10]) / 2048;
@@ -17132,7 +17190,15 @@ fn build_drives_table(ctx: &ShellCtx) -> Option<Table> {
         let status = t.intern(b"raw");
         t.add_row(&[Value::Int(0), label, status, Value::Int(mib), Value::Empty]);
     }
+    drives_disc_row(ctx, &mut t);
     Some(t)
+}
+
+/// The CD or DVD drive's row of `drives`, where there is one.
+fn drives_disc_row(ctx: &ShellCtx, t: &mut Table) {
+    let Some(d) = disc_here(ctx) else { return };
+    let row = [Value::Int(1), t.intern(d.label().as_bytes()), t.intern(d.status.as_bytes()), d.mib.map_or(Value::Empty, Value::Int), Value::Empty];
+    t.add_row(&row);
 }
 
 /// `find` as a record producer: one row per match - `name`, `type` (`file`/`dir`), and the
@@ -17232,7 +17298,7 @@ fn pipe_table(ctx: &ShellCtx, cwd: &Cwd, c0: &str, arg: &str, net_list_records: 
         "uptime"  => table_of(|| build_uptime_table(ctx)),
         // One that did not answer is said on the console; the rows that are known flow on.
         "hardware" if arg.trim() == "status" => build_hardware_status_table(ctx, &mut false),
-        "about"   => table_of(|| build_sbom_table()),
+        "about"   => table_of(|| build_sbom_table(ctx).0),
         "random"  => build_random_table(ctx),
         "jobs"    => table_of(|| build_jobs_table(ctx)),
         "generate" => generate::table(ctx, cwd, arg),
@@ -24326,10 +24392,18 @@ impl Cwd {
 /// in `out`. Handles absolute (`/a`), relative (`a/b`), `.` and `..`. Returns the length,
 /// or None if it would overflow `out`.
 fn resolve_path(cwd: &str, input: &str, out: &mut [u8; PATH_MAX]) -> Option<usize> {
-    out[0] = b'/';
-    let mut len = 1usize;
+    // A path can begin with a drive, by its name or by its number in `drives` (`disc:/a`, `1:/a`, `0:/a`), and is then absolute. With no drive
+    // named, a path from `/` is on this machine's own disk, and any other goes on from where you are, which may be on a disc.
+    let on_disc = ["disc:", "1:"].into_iter().find_map(|d| input.strip_prefix(d)).filter(|r| r.is_empty() || r.starts_with('/'));
+    let on_own = input.strip_prefix("0:").filter(|r| r.is_empty() || r.starts_with('/'));
+    let (input, absolute) = match on_disc.or(on_own) { Some(r) => (r, true), None => (input, input.starts_with('/')) };
+    let cwd_rest = cwd.strip_prefix(gs::fs::DISC);
+    let root: &[u8] = if on_disc.is_some() || !absolute && cwd_rest.is_some() { gs::fs::DISC.as_bytes() } else { b"/" };
+    let cwd = cwd_rest.unwrap_or(cwd);
+    out[..root.len()].copy_from_slice(root);
+    let mut len = root.len();
     // Seed with the current directory unless the input is absolute.
-    if !input.starts_with('/') {
+    if !absolute {
         for comp in cwd.split('/').filter(|c| !c.is_empty()) {
             push_comp(out, &mut len, comp)?;
         }
@@ -24337,7 +24411,7 @@ fn resolve_path(cwd: &str, input: &str, out: &mut [u8; PATH_MAX]) -> Option<usiz
     for comp in input.split('/').filter(|c| !c.is_empty()) {
         match comp {
             "." => {}
-            ".." => pop_comp(out, &mut len),
+            ".." => pop_comp(out, &mut len, root.len()),
             _ => push_comp(out, &mut len, comp)?,
         }
     }
@@ -24355,23 +24429,42 @@ fn push_comp(out: &mut [u8; PATH_MAX], len: &mut usize, comp: &str) -> Option<()
     Some(())
 }
 
-/// Remove the last path component (the `..` case), never going above root "/".
-fn pop_comp(out: &mut [u8; PATH_MAX], len: &mut usize) {
+/// Remove the last path component (the `..` case), never going above the root, which is the first `root` bytes.
+fn pop_comp(out: &mut [u8; PATH_MAX], len: &mut usize, root: usize) {
     // Find the last '/' in out[..len]; truncate there (or to root).
     let mut i = *len;
-    while i > 1 {
+    while i > root {
         i -= 1;
-        if out[i] == b'/' { *len = i.max(1); return; }
+        if out[i] == b'/' { *len = i.max(root); return; }
     }
-    *len = 1; // back to root
+    *len = root; // back to root
 }
 
 /// Resolve `input` against `cwd`; on overflow print an error and return None.
 fn resolve_or_err<'a>(ctx: &ShellCtx, cwd: &Cwd, input: &str, out: &'a mut [u8; PATH_MAX]) -> Option<&'a [u8]> {
     match resolve_path(cwd.as_str(), input, out) {
+        Some(n) if gs::fs::served_by(&out[..n]) != "fs" && !disc_can_be_read(ctx) => None,
         Some(n) => Some(&out[..n]),
         None => { term::println(ctx, "path too long"); None }
     }
+}
+
+/// Is there a disc whose files can be read? Asked before a command is let near a path on it, so that each of them says the same of an empty drive.
+#[inline(never)]
+fn disc_can_be_read(ctx: &ShellCtx) -> bool {
+    let notice = || say_quit(ctx);
+    let keep = |b: u8| ctx.keep_key(b);
+    let mut g = ctx.fs_waiting(&notice, &keep);
+    let r = g.stat(gs::fs::DISC);
+    ctx.fs_tag.set(g.tag());
+    match r {
+        Ok(_) => return true,
+        Err(gs::Error::Cancelled) => term::println(ctx, "stopped"),
+        Err(gs::Error::Unreachable) => term::println(ctx, "disc: the package that reads discs is not running - `godspeed install godspeed/disc`, or `status` if it is installed"),
+        Err(_) if !g.reason().is_empty() => term::println_fmt(ctx, format_args!("disc: {}", g.reason())),
+        Err(e) => term::println_fmt(ctx, format_args!("disc: no answer: {}", e.as_str())),
+    }
+    false
 }
 
 /// Ask the `time` service a question. One reacquire-and-retry, for the reason `block-driver` learned
@@ -24782,7 +24875,8 @@ fn fs_request(ctx: &ShellCtx, op: u8, path: &[u8], data: &[u8]) -> Option<Messag
     // discarding an overtaken one. Still ABORTABLE, so `q` remains an EARLY exit while `fs` is merely
     // slow - it is no longer the only exit.
     // With the `[q] quit` notice (`backlog/fixed/84` S6); `q` before it is typing ahead, kept for the prompt.
-    let first = ask_with_quit_notice(ctx, "fs", &msg, secs);
+    let peer = gs::fs::served_by(path);
+    let first = ask_with_quit_notice(ctx, peer, &msg, secs);
     if matches!(first, ReqOutcome::Aborted) {
         return None; // the user pressed q - that is an answer, not a failure to retry
     }
@@ -24820,7 +24914,7 @@ fn fs_request(ctx: &ShellCtx, op: u8, path: &[u8], data: &[u8]) -> Option<Messag
     // "reacquiring" without "reacquired" = this call; neither = the send never returned; both = the
     // retry below.
     ctx.print("  [diag] fs send failed - reacquiring by name\r\n");
-    let got = gs::cap::reacquire(ctx, "fs");
+    let got = gs::cap::reacquire(ctx, peer);
     ctx.print(if got { "  [diag] reacquired fs - retrying\r\n" } else { "  [diag] reacquire FAILED\r\n" });
     if got {
         drain_stale_fs_replies(ctx);
@@ -24831,7 +24925,7 @@ fn fs_request(ctx: &ShellCtx, op: u8, path: &[u8], data: &[u8]) -> Option<Messag
         req2[0] = tag2;
         let msg2 = Message::from_bytes(&req2[..3 + pl + dn]);
         // Same rule on the retry: never wait out an hour for a reply that was never sent.
-        let second = ask_with_quit_notice(ctx, "fs", &msg2, secs);
+        let second = ask_with_quit_notice(ctx, peer, &msg2, secs);
         if matches!(second, ReqOutcome::Aborted) {
             return None;
         }
@@ -28131,6 +28225,10 @@ fn cmd_background(ctx: &ShellCtx, cwd: &Cwd, args: &[&str], argc: usize) -> Resu
         dlocal[..dlen].copy_from_slice(dst);
     }
 
+    if [&slocal[..slen], &dlocal[..dlen]].into_iter().any(|p| gs::fs::served_by(p) != "fs") {
+        term::println_fmt(ctx, format_args!("background: a job cannot reach a disc yet - type `{}` without `background`", args[1]));
+        return Err(ShellError::Unknown);
+    }
     let secs: u64 = if kind == KIND_CHURN { args[2].parse().unwrap_or(30) } else { 0 };
     match start_job(ctx, kind, &slocal[..slen], &dlocal[..dlen], secs, true) {
         Ok(id) => {
@@ -28316,7 +28414,9 @@ fn copy_typed(ctx: &ShellCtx, cwd: &Cwd, src: &str, dst: &str) -> Result<(), She
     let mut sbuf = [0u8; PATH_MAX];
     let mut dbuf = [0u8; PATH_MAX];
     if let (Some(sl), Some(dl)) = (resolve_path(cwd.as_str(), src, &mut sbuf), resolve_path(cwd.as_str(), dst, &mut dbuf)) {
-        if stat_kind(ctx, &sbuf[..sl]) == Some(false) && !ctx.quit.get() {
+        // The copier may send to `fs` and to nobody else, so what is on a disc is copied here.
+        let ours = [&sbuf[..sl], &dbuf[..dl]].into_iter().all(|p| gs::fs::served_by(p) == "fs");
+        if ours && stat_kind(ctx, &sbuf[..sl]) == Some(false) && !ctx.quit.get() {
             if let Some(r) = run_typed_as_job(ctx, KIND_COPY, &sbuf[..sl], &dbuf[..dl]) { return r; }
         }
     }
@@ -29320,7 +29420,7 @@ fn cmd_tree(ctx: &ShellCtx, cwd: &Cwd, arg: &str, out: &mut Out) -> Result<(), S
     }
     if deep {
         term::println_fmt(ctx, format_args!(
-            "tree: stopped early - a LIMIT was reached (path length, {} levels of depth, or a directory larger than {} listing pages), not the end of the tree. Something is nested very deeply, or a directory contains itself.", TREE_MAX_DEPTH, DIR_PAGE_MAX));
+            "tree: stopped early - a LIMIT was reached, not the end of the tree: {} names of one folder, {} levels of depth, or the length of a path. `dir` lists a whole folder.", TREE_FANOUT, TREE_MAX_DEPTH));
     }
     if stack.overflow {
         term::println_fmt(ctx, format_args!(
@@ -29971,6 +30071,8 @@ fn cmd_drives(ctx: &ShellCtx, args: &[&str], argc: usize) -> Result<(), ShellErr
 fn split_drive_value<'a>(args: &[&'a str], argc: usize) -> (&'a str, &'a str) {
     match argc {
         n if n >= 4 => (args[2], args[3]),
+        // A number alone is a drive and never a name: `drives flash 1` must not erase drive 0 and call it `1`.
+        3 if args[2].bytes().all(|b| b.is_ascii_digit()) => (args[2], ""),
         3           => ("", args[2]),
         _           => ("", ""),
     }
@@ -29987,7 +30089,11 @@ fn drive_sel_ok(ctx: &ShellCtx, sel: &str) -> bool {
         return true;
     }
     if sel.bytes().all(|b| b.is_ascii_digit()) {
-        term::println_fmt(ctx, format_args!("drives: no drive {} - only drive 0 is attached", sel));
+        if sel == "1" && disc_here(ctx).is_some() {
+            term::println(ctx, "drives: drive 1 is the CD or DVD drive, which is only read; nothing was done");
+        } else {
+            term::println_fmt(ctx, format_args!("drives: no drive {} - only drive 0 is attached", sel));
+        }
         return false;
     }
     let mut lbuf = [0u8; LABEL_MAX];
@@ -30038,6 +30144,80 @@ fn drive0_label(ctx: &ShellCtx, out: &mut [u8; LABEL_MAX]) -> Option<Option<usiz
 
 /// `drives` - list the attached drive (single-drive in step 3; index 0).
 fn drives_list(ctx: &ShellCtx) -> Result<(), ShellError> {
+    let r = drives_list_disk(ctx);
+    if let Some(d) = disc_here(ctx) {
+        match d.mib {
+            Some(0) => term::println_fmt(ctx, format_args!("  1  {:<11}  {:<7}  under 1 MiB   read only", d.label(), d.status)),
+            Some(mib) => term::println_fmt(ctx, format_args!("  1  {:<11}  {:<7}  {} MiB   read only", d.label(), d.status, mib)),
+            None => term::println_fmt(ctx, format_args!("  1  {:<11}  {}", "-", d.status)),
+        }
+    }
+    r
+}
+
+/// The CD or DVD drive beside the disk, as `drives` and `hardware status` show it.
+struct DiscHere {
+    /// The kind of disc by the drive's own word, or what there is instead of one.
+    status: &'static str,
+    mib: Option<u64>,
+    label: [u8; 32],
+}
+impl DiscHere {
+    fn label(&self) -> &str {
+        match core::str::from_utf8(&self.label).map(str::trim) { Ok(l) if !l.is_empty() => l, _ => "-" }
+    }
+}
+
+/// `None` where there is no such drive. A drive can take half a minute to get a disc ready; this waits a second for it, and then says so.
+#[inline(never)]
+fn disc_here(ctx: &ShellCtx) -> Option<DiscHere> {
+    use gs::fs::DiscState;
+    let mut fs = ctx.fs();
+    let mut d = fs.disc().ok()?;
+    for _ in 0..10 {
+        if d.state != DiscState::Busy { break; }
+        gs::task::sleep_ms(ctx, 100);
+        d = fs.disc().ok()?;
+    }
+    let mut here = DiscHere { status: "", mib: None, label: [b' '; 32] };
+    here.status = match d.state {
+        DiscState::NoDrive => return None,
+        DiscState::Empty => "empty",
+        DiscState::Ready { blocks, block_size } => {
+            here.mib = Some((blocks as u64 * block_size as u64) >> 20);
+            // A data disc's name is in its block 16 (ISO 9660). One made on Windows often leaves that blank and has its name in a block after it, in
+            // two bytes a letter (Joliet). Any other disc has none this can read.
+            let mut b = [0u8; gs::fs::DISC_BLOCK];
+            let (mut block, mut tries) = (16, 50);
+            while block < 20 && tries > 0 {
+                match fs.read_disc(d.which, block, &mut b) {
+                    Ok(false) => { tries -= 1; gs::task::sleep_ms(ctx, 20); }
+                    Ok(true) => {
+                        let plain = |c: u8| (0x20..0x7F).contains(&c);
+                        match b[0] {
+                            _ if b[1..6] != *b"CD001" => break,
+                            1 if b[40..72].iter().all(|&c| plain(c)) => here.label.copy_from_slice(&b[40..72]),
+                            2 if b[88..90] == *b"%/" => for (to, c) in here.label.iter_mut().zip(b[40..72].chunks_exact(2)) {
+                                *to = match c { [0, 0] => b' ', [0, l] if plain(*l) => *l, _ => b'?' };
+                            },
+                            255 => break,
+                            _ => {}
+                        }
+                        if here.label() != "-" { break; }
+                        block += 1;
+                    }
+                    Err(_) => break,
+                }
+            }
+            if d.kind().is_empty() { "a disc" } else { d.kind() }
+        }
+        DiscState::Failed { .. } => "a disc it cannot use",
+        _ => "getting a disc ready",
+    };
+    Some(here)
+}
+
+fn drives_list_disk(ctx: &ShellCtx) -> Result<(), ShellError> {
     drain_stale_fs_replies(ctx);   // start from a clean channel (see the fn; `fs_raw` drains again, harmlessly)
     let reply = match fs_raw(ctx, &[OP_DRIVES_INFO], FS_ANSWER_SECS) {
         Some(r) => r,

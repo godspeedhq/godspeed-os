@@ -779,7 +779,7 @@ MUTANTS = [
     ("a record column added", "services/shell/src/main.rs", 'Table::new(&["name", "type", "size", "sealed"])',
      'Table::new(&["name", "type", "size", "sealed", "owner"])', "grow"),
     ("a godspeed report column renamed", "services/godspeed-pm/src/install.rs",
-     'r.columns(&["package", "version", "state"]);', 'r.columns(&["package", "ver", "state"]);', "break"),
+     'r.columns(&["package", "version", "state", "kind", "licence"]);', 'r.columns(&["package", "ver", "state", "kind", "licence"]);', "break"),
     ("a utility removed", "services/shell/src/main.rs", '"cd", "pwd", "home",', '"cd", "home",', "break"),
     ("a subcommand removed", "services/shell/src/main.rs", '"dns", "stats", "arp"', '"dns", "arp"', "break"),
     ("a contract key made required", "contracts/schema/service.schema.json", '"required": ["name"',

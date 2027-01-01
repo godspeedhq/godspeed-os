@@ -696,6 +696,8 @@ DEVICE_PORT        = 21
 "x86_64/page_tables.rs"       = "mmu"
 "x86_64/pci.rs"               = "discovery"
 "x86_64/rtc.rs"               = "clock"
+# The processor's own clock: its slowest or its fastest, on the core that is asked. When is `power`'s (CLAUDE.md 12.3).
+"x86_64/speed.rs"             = "clock"
 "x86_64/syscall_entry.rs"     = "syscall-entry"
 
 # Every expansion of what the kernel does for userspace arrives as a syscall, so this list IS the

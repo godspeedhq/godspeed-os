@@ -209,6 +209,7 @@ temperature
 in use
   memory              24 MiB of 7953 MiB  [--------------------]
   disk                200 MiB of 447 GiB  [--------------------]
+  disc drive          CD-ROM of 11 MiB
   network             up via the cable
   sound               speaker, volume 80  [################----]
   running for         1 h 18 min
@@ -217,6 +218,8 @@ in use
 gsh> hardware status | where name=battery | select value
 100%, full
 ```
+
+A CD or DVD drive has a row only where there is one. It can take half a minute to get a new disc ready; `hardware status` waits a second for it and then says so.
 
 - **A bar** (`gs::io::Bar`) stands beside a value that says how much and of how much. A fan's speed, a voltage and a temperature name no most, so they have none, and neither has a muted sound.
   It is for the screen only: in a pipe or a file there are the values.

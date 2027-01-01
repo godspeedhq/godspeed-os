@@ -1092,7 +1092,7 @@ pub const DRIVER_MMIO_VA: u32 = 0x6000_0000;
 pub fn device_power_control(_kind: u32) -> bool { false }
 pub fn device_power(_kind: u32, _on: bool) -> bool { false }
 
-/// The Arm cores' clock (`CpuClock`, syscall 55): no control on this port. The one board with it is the
+/// The Arm cores' clock (`CpuClock`, syscall 55): no control on this port. The one Arm board with it is the
 /// Pi 4 (`arch/aarch64`), whose firmware takes a rate request over the mailbox. `None` is the honest
 /// answer; the syscall reports it as "no control over its clock".
 pub fn cpu_clock(_max: bool) -> Option<u32> { None }

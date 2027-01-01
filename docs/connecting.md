@@ -51,6 +51,9 @@ All serial lines are 115200 8N1; the console sets that itself.
   network (`download serial`, `utilities/65_download.md`). The whole route, from package to running driver, is in
   `docs/driver-library.md`, "Trying your driver on a real machine".
 - `python scripts/board_console.py status` says which port is open and how long the machine has been quiet.
+- `python scripts/board_console.py restart` switches a machine with Intel AMT off and on, even one whose kernel has crashed. It needs
+  `--allow-danger`. `python scripts/x86_netboot.py --name x201 --mac <address> --restart` does it while offering a kernel, and
+  `--kernel <file>` offers another than the one just built, such as the last one that worked.
 
 **The ThinkPad's console asks for the AMT password.** It is not shown, logged or saved. The session drops when the laptop
 restarts and is opened again by itself. After a refused password, close the window and open it again. The laptop allows one session

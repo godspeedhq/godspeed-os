@@ -48,7 +48,6 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // Per-core tick baselines for delta-based CPU%.
     // Stack allocation - not global mutable state (§3.9).
     let mut prev_core_active = [0u64; MAX_CORES as usize];
-    let mut prev_core_total  = [0u64; MAX_CORES as usize];
     // Wall-clock baseline for the CPU percentages - see `print_state`.
     let mut prev_tsc: u64 = 0;
     // Per-TASK run-tick baseline for per-task CPU% - each task's share of its core (not the core's
@@ -62,7 +61,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         // self-exit in v1; the shell kills any parked instance before the next
         // `observe now`, so at most one lingers. PARK (not yield) so the parked
         // instance does not peg its core until it is killed.
-        print_state(&ctx, &mut prev_core_active, &mut prev_core_total, &mut prev_task_ticks, &mut prev_tsc, false);
+        print_state(&ctx, &mut prev_core_active, &mut prev_task_ticks, &mut prev_tsc, false);
         gs::ipc::park(&ctx);
     }
 
@@ -71,7 +70,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         // hide the cursor, suppress keystroke echo and repaint in place about once a
         // second. The SHELL owns `q`: it kills this task and restores the console
         // (see `run_live`), which never returns - the park below is unreachable.
-        run_live(&ctx, &mut prev_core_active, &mut prev_core_total, &mut prev_task_ticks, &mut prev_tsc);
+        run_live(&ctx, &mut prev_core_active, &mut prev_task_ticks, &mut prev_tsc);
         gs::ipc::park(&ctx);
     }
 
@@ -85,7 +84,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         tick += 1;
         if tick < YIELD_INTERVAL { continue; }
         tick = 0;
-        print_state(&ctx, &mut prev_core_active, &mut prev_core_total, &mut prev_task_ticks, &mut prev_tsc, false);
+        print_state(&ctx, &mut prev_core_active, &mut prev_task_ticks, &mut prev_tsc, false);
     }
 }
 
@@ -93,7 +92,6 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
 fn run_live(
     ctx:              &ServiceContext,
     prev_core_active: &mut [u64; MAX_CORES as usize],
-    prev_core_total:  &mut [u64; MAX_CORES as usize],
     prev_task_ticks:  &mut [u64; MAX_SLOTS as usize],
     prev_tsc:         &mut u64,
 ) {
@@ -104,7 +102,7 @@ fn run_live(
 
     // Home + paint the first frame immediately.
     gs::io::print(ctx, "\x1b[H");
-    print_state(ctx, prev_core_active, prev_core_total, prev_task_ticks, prev_tsc, true);
+    print_state(ctx, prev_core_active, prev_task_ticks, prev_tsc, true);
 
     // Pace repaints by the monotonic WALL CLOCK (~1 s), not a raw TSC-cycle delta. The cycle approach
     // assumed read_tsc() ran at ~2 GHz; on ARM read_tsc() is the generic timer (1 MHz on the Pi 2), so
@@ -123,7 +121,7 @@ fn run_live(
         if now != last {                // a monotonic second elapsed -> repaint
             last = now;
             gs::io::print(ctx, "\x1b[H");
-            print_state(ctx, prev_core_active, prev_core_total, prev_task_ticks, prev_tsc, true);
+            print_state(ctx, prev_core_active, prev_task_ticks, prev_tsc, true);
         }
     }
 }
@@ -131,7 +129,6 @@ fn run_live(
 fn print_state(
     ctx:              &ServiceContext,
     prev_core_active: &mut [u64; MAX_CORES as usize],
-    prev_core_total:  &mut [u64; MAX_CORES as usize],
     prev_task_ticks:  &mut [u64; MAX_SLOTS as usize],
     prev_tsc:         &mut u64,
     live:             bool,
@@ -148,10 +145,7 @@ fn print_state(
     };
 
     // --- Collect per-core tick deltas ---
-    // core_total_delta is kept separately so per-task CPU% uses the same
-    // interval denominator that was captured before prev_core_total is updated.
     let mut core_pct         = [0u32; MAX_CORES as usize];
-    let mut core_total_delta = [0u64; MAX_CORES as usize];
     // CPU% IS A SHARE OF WALL CLOCK, MEASURED AGAINST A CLOCK.
     //
     // It used to divide by `CORE_TOTAL_TICKS`, which counts TIMER TICKS, not time - and the tick rate
@@ -161,29 +155,23 @@ fn print_state(
     // 100% for no reason, and it sent a reader hunting a busy loop that was not there. An instrument
     // that lies costs more than no instrument.
     //
-    // The honest denominator is elapsed CYCLES between samples. The numerator stays in quanta - a
-    // running task is credited one tick per timer tick - so it converts with the calibrated quantum
-    // length. Residual error is sampling, not bias: a task that blocks early still gets the tick it
-    // was running for. The first sample has no baseline and reports 0 rather than a fabricated
-    // number.
+    // Both halves are the processor's counter: the time between samples, and the time the kernel charged to
+    // a task at each switch (`backlog/fixed/275`). The first sample has no baseline and reports 0 rather than a
+    // fabricated number.
     let now_tsc      = gs::driver::wait::ticks(ctx);
     let elapsed_cyc  = if *prev_tsc == 0 { 0 } else { now_tsc.saturating_sub(*prev_tsc) };
     *prev_tsc        = now_tsc;
-    let quantum_cyc  = gs::driver::wait::ticks_per_10ms(ctx);
     let pct = |ticks: u64| -> u32 {
-        if elapsed_cyc == 0 || quantum_cyc == 0 { return 0; }
-        ((ticks.saturating_mul(quantum_cyc).saturating_mul(100)) / elapsed_cyc).min(100) as u32
+        if elapsed_cyc == 0 { return 0; }
+        (ticks.saturating_mul(100) / elapsed_cyc).min(100) as u32
     };
     for c in 0..num_cores as usize {
         // Answered above for the frame counts, so these are too; a core the kernel does not count
         // (past `ready_count`) reads as idle, as it did.
         let active = ctx.inspect_core_active_ticks(c as u32).unwrap_or(prev_core_active[c]);
-        let total  = ctx.inspect_core_total_ticks(c as u32).unwrap_or(prev_core_total[c]);
         let da = active.saturating_sub(prev_core_active[c]);
-        core_total_delta[c] = total.saturating_sub(prev_core_total[c]);
         core_pct[c] = pct(da);
         prev_core_active[c] = active;
-        prev_core_total[c]  = total;
     }
 
     // Total CPU% = average across all ready cores.
@@ -335,15 +323,12 @@ fn print_state(
             continue;
         }
 
-        let c = (stat.core as usize).min(MAX_CORES as usize - 1);
-        // Per-task CPU% = this task's run-tick delta as a share of its core's total-tick delta over
-        // the interval. A task blocked on recv accrues no run ticks -> 0%, even when its core is
+        // Per-task CPU% = the time this task ran as a share of the time since the last frame. A task blocked on recv accrues no run ticks -> 0%, even when its core is
         // pegged by a co-resident busy-poller (xhci/ehci). First frame: no baseline -> share since
         // boot (the right meaning for a one-shot snapshot).
         let task_delta = stat.run_ticks.saturating_sub(prev_task_ticks[slot as usize]);
         prev_task_ticks[slot as usize] = stat.run_ticks;
         // Same wall-clock basis as the per-core figure above, so the two can be compared.
-        let _ = core_total_delta[c];
         let task_pct = pct(task_delta);
 
         // Show only the ACTIVE observer (the one rendering this frame, so Running) - a parked

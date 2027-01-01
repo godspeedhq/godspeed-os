@@ -51,4 +51,4 @@ The rule for giving an answer again is tested on the host (`cargo test -p kernel
 and so is a counter that ran backwards.
 
 **The real image** (2026-12-29), at the 1.5 GHz its firmware leaves it at, `net speed` to Cloudflare: the cable 4.2 MiB/s down and
-8.0 up, the WiFi dongle 1.0 down and 0.8 up. The table's figures were at full clock (`backlog/174`).
+8.0 up, the WiFi dongle 1.0 down and 0.8 up. The table's figures were at full clock (`backlog/fixed/174`).

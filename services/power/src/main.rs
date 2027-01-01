@@ -33,10 +33,11 @@
 //! **The governor (2026-10-21).** Leases are for what knows it needs speed; the governor is for load,
 //! and it is Raspberry Pi OS's: the kernel's `ondemand` governor (`drivers/cpufreq/cpufreq_ondemand.c`,
 //! `od_update`) with the tunables `raspi-config`'s start-up script writes (`debian/raspi-config.init`).
-//! Every `SAMPLE_MS` the busiest core's share of busy ticks is read; over `UP_THRESHOLD` the clock goes
-//! to its maximum and is not looked at again for `SAMPLING_DOWN_FACTOR` samples. At or under it,
-//! `ondemand` picks the step nearest `min + load * (max - min) / 100`; the kernel offers only the two
-//! ends, and for a load at or under half the nearer one is the minimum, so the rule is the same. The
+//! **But for one thing (2027-01-01):** it is the cores' shares ADDED, and not the busiest's. One job here is a chain of services on several
+//! cores, each waiting for the next, so a machine working flat out has no core over half busy.
+//! Every `SAMPLE_MS` each core's share of busy time is read; over `UP_THRESHOLD` together the clock goes
+//! to its maximum and is not looked at again for `SAMPLING_DOWN_FACTOR` samples, and it comes down at
+//! `DOWN_THRESHOLD` or less. `ondemand` has steps between; the kernel offers only the two ends. The
 //! clock is at its maximum while a lease is open OR the governor says so.
 //!
 //! **Shutdown (`docs/shutdown.md`).** This service holds no `POWER_OFF`; the shell does. It READS the one pending
@@ -91,54 +92,50 @@ const MAX_SECS: u64 = 30;
 const SLOTS: usize = 8;
 
 /// The governor's tunables, `raspi-config`'s (`debian/raspi-config.init`): `CPU_ONDEMAND_SAMPLING_RATE`
-/// 100000 us, `CPU_ONDEMAND_UP_THRESHOLD` 50, `CPU_ONDEMAND_DOWN_SAMPLING_FACTOR` 50. So a busy machine is
+/// 100000 us, and `CPU_ONDEMAND_DOWN_SAMPLING_FACTOR` 50. So a busy machine is
 /// fast within 100 ms and stays so for at least 5 s before it is looked at again.
 const SAMPLE_MS: u64 = 100;
-const UP_THRESHOLD: u64 = 50;
+const UP_THRESHOLD: u64 = 80;
+/// ...and the clock comes down when they are at or under this. The same work is a larger share of a slower clock, 2.5 times on the Pi 4 and 2.1 and 2.2
+/// on the X201 and the T630, so the two numbers are further apart than that: with one number the clock went up and down for ever over a small load.
+const DOWN_THRESHOLD: u64 = 30;
 const SAMPLING_DOWN_FACTOR: u64 = 50;
 /// Cores the governor reads. A core past this is not looked at, which on every board here is none.
 const GOV_CORES: usize = 8;
 
-/// The governor's state: whether load has the clock at its maximum, when it looks next, and each core's
-/// busy and total ticks at the last look (InspectKernel queries 6 and 7, the counters `observe` shows).
+/// The governor's state: whether load has the clock at its maximum, when it looks next, and the time each
+/// core had been busy for at the last look (InspectKernel query 6, which `observe` shows).
 struct Governor {
     fast: bool,
     next: u64,
     primed: bool,
     off: bool,
     active: [u64; GOV_CORES],
-    total: [u64; GOV_CORES],
+    /// The counter at the last look.
+    at: u64,
 }
 
 impl Governor {
-    /// Look at the load: whether the busiest core is over `UP_THRESHOLD`, its percentage and which core it
-    /// is. `None` when the counters cannot be read, which turns the governor off for good, said once.
-    fn sample(&mut self, ctx: &ServiceContext) -> Option<(bool, u64, usize)> {
+    /// Look at the load: whether the clock should be fast, and how much of one core's work the cores did together. `None` when the counters cannot be read, which turns the governor off for good, said once.
+    fn sample(&mut self, ctx: &ServiceContext) -> Option<(bool, u64)> {
         let n = (ctx.inspect_core_count() as usize).min(GOV_CORES);
-        let (mut busiest, mut which) = (0u64, 0usize);
+        let now = gs::driver::wait::ticks(ctx);
+        let passed = now.saturating_sub(core::mem::replace(&mut self.at, now)).max(1);
+        let mut load = 0u64;
         for c in 0..n {
-            let (Some(a), Some(t)) = (ctx.inspect_core_active_ticks(c as u32), ctx.inspect_core_total_ticks(c as u32)) else {
+            let Some(busy) = ctx.inspect_core_active_ticks(c as u32) else {
                 self.off = true;
                 ctx.log("power: the per-core load cannot be read (no INTROSPECT) - the governor is off, leases still work");
                 return None;
             };
-            let (da, dt) = (a.saturating_sub(self.active[c]), t.saturating_sub(self.total[c]));
-            self.active[c] = a;
-            self.total[c] = t;
-            if dt > 0 {
-                let load = (da.min(dt) * 100) / dt;
-                if load > busiest {
-                    busiest = load;
-                    which = c;
-                }
-            }
+            load += busy.saturating_sub(core::mem::replace(&mut self.active[c], busy)).min(passed) * 100 / passed;
         }
         // The first look has nothing to compare with: it only records where the counters stand.
         if !self.primed {
             self.primed = true;
-            return Some((false, 0, 0));
+            return Some((false, 0));
         }
-        Some((busiest > UP_THRESHOLD, busiest, which))
+        Some((load > if self.fast { DOWN_THRESHOLD } else { UP_THRESHOLD }, load))
     }
 }
 
@@ -175,11 +172,18 @@ impl Leases {
     }
 }
 
+/// Set the clock, and say what it is once it is there: every core asks for its own at its next tick, so a reading taken with the request is of before.
+fn set(ctx: &ServiceContext, fast: bool) -> Option<u32> {
+    ctx.cpu_clock(fast)?;
+    gs::task::sleep_ms(ctx, 30);
+    ctx.cpu_clock(fast)
+}
+
 /// Set the clock for `open` leases and say so. `fast` is only ever the answer to "is any lease open".
 fn apply(ctx: &ServiceContext, fast: bool, why: &str, no_control_said: &mut bool) -> Option<u32> {
-    match ctx.cpu_clock(fast) {
+    match set(ctx, fast) {
         Some(hz) => {
-            ctx.log_fmt(format_args!("power: Arm clock -> {} ({} MHz) - {}",
+            ctx.log_fmt(format_args!("power: processor clock -> {} ({} MHz) - {}",
                 if fast { "maximum" } else { "minimum" }, hz / 1_000_000, why));
             Some(hz)
         }
@@ -372,19 +376,19 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // it needs to be and not otherwise. On a respawn it is the reconcile - any lease the dead instance
     // held is gone, and leaving the clock where it was could leave it fast with nobody to bring it down.
     let control = apply(&ctx, false, "no lease is open (start-up)", &mut no_control_said).is_some();
-    ctx.log("power: serving - leases of up to 30 s hold the Arm clock at its maximum (docs/power.md)");
+    ctx.log("power: serving - leases of up to 30 s hold the processor clock at its maximum (docs/power.md)");
     // A shutdown the kernel already holds - set before this instance started, or before the last one died -
     // is picked up here and said, so a restart surfaces a pending shutdown rather than hiding it.
     let mut sd = Shutdown::new();
     sd.changed(&ctx);
 
-    let mut gov = Governor { fast: false, next: 0, primed: false, off: !control, active: [0; GOV_CORES], total: [0; GOV_CORES] };
+    let mut gov = Governor { fast: false, next: 0, primed: false, off: !control, active: [0; GOV_CORES], at: 0 };
     // What the clock was last set to, so it is changed - and said - only when the answer changes.
     let mut clock_fast = false;
     if control {
         ctx.log_fmt(format_args!(
-            "power: governor on - every {} ms, a core over {}% busy holds the clock at its maximum for {} s (Raspberry Pi OS's ondemand)",
-            SAMPLE_MS, UP_THRESHOLD, SAMPLE_MS * SAMPLING_DOWN_FACTOR / 1000));
+            "power: governor on - every {} ms, the cores' work together over {}% of one core's puts the clock at its maximum, until it is {}% or less, looked at every {} s",
+            SAMPLE_MS, UP_THRESHOLD, DOWN_THRESHOLD, SAMPLE_MS * SAMPLING_DOWN_FACTOR / 1000));
     }
 
     let mut no_cap: u32 = 0;
@@ -411,7 +415,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         // THE GOVERNOR'S LOOK, when it is due.
         let now = gs::driver::wait::ticks(&ctx);
         if !gov.off && now >= gov.next {
-            if let Some((fast, load, core)) = gov.sample(&ctx) {
+            if let Some((fast, load)) = gov.sample(&ctx) {
                 let samples = if fast { SAMPLING_DOWN_FACTOR } else { 1 };
                 gov.next = now.wrapping_add(cycles(&ctx, SAMPLE_MS * samples));
                 if fast != gov.fast {
@@ -419,12 +423,12 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     let want = fast || leases.open() > 0;
                     if want != clock_fast {
                         // One line, with the load that decided it; `apply`'s says only why.
-                        match ctx.cpu_clock(want) {
+                        match set(&ctx, want) {
                             Some(hz) => {
                                 clock_fast = want;
                                 ctx.log_fmt(format_args!(
-                                    "power: Arm clock -> {} ({} MHz) - the governor: the busiest core, {}, was {}% busy",
-                                    if want { "maximum" } else { "minimum" }, hz / 1_000_000, core, load));
+                                    "power: processor clock -> {} ({} MHz) - the governor: the cores did {}% of one core's work",
+                                    if want { "maximum" } else { "minimum" }, hz / 1_000_000, load));
                             }
                             None => ctx.log("power: the governor's clock change was refused - the clock is where it was"),
                         }

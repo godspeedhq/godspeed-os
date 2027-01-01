@@ -42,6 +42,7 @@ import collections
 import datetime
 import getpass
 import hmac
+import importlib
 import json
 import os
 import queue
@@ -60,7 +61,8 @@ STATE = os.path.join(ROOT, "build", "board_console", "state.json")
 LOG = os.path.join(ROOT, "build", "serial_output.log")
 QUIT = "\x1d"  # Ctrl+]
 LINE_MAX = 512
-KEYS = {"q": b"q", "enter": b"\r", "esc": b"\x1b", "ctrl-c": b"\x03", "pgup": b"\x1b[5~", "pgdn": b"\x1b[6~"}
+KEYS = {"q": b"q", "enter": b"\r", "esc": b"\x1b", "ctrl-c": b"\x03", "pgup": b"\x1b[5~", "pgdn": b"\x1b[6~",
+        "up": b"\x1b[A", "down": b"\x1b[B", "home": b"\x1b[H", "end": b"\x1b[F"}
 
 # The commands that change or remove a file they are given.
 CHANGES = r"\b(delete|move|rename|write|copy|edit|fmt|seal)"
@@ -544,6 +546,15 @@ class Console:
                 answer(ok=True)
                 self.stop.set()
                 return
+            if req.get("op") == "restart":
+                if not self.args.port.startswith("amt:"):
+                    return answer(ok=False, why="only a machine with Intel AMT can be restarted from here")
+                if not self.args.allow_danger:
+                    return answer(ok=False, why="the window was not opened with --allow-danger")
+                self.say("asked to switch the machine off and on")
+                # Read again from the file, so a mended one is used without opening this window, and typing the password, again.
+                why = importlib.reload(amt_sol).restart(self.args.port[4:], "admin", AmtPort.password)
+                return answer(ok=why is None, why=why)
             if req.get("op") == "key":
                 name = req.get("text")
                 if name not in KEYS:
@@ -693,6 +704,7 @@ def ask(req):
         return None
     with conn:
         try:
+            conn.settimeout(30)       # a machine's AMT has ten seconds for each of two answers
             conn.sendall(json.dumps(dict(req, token=token)).encode() + b"\n")
             return json.loads(conn.makefile("rb").readline())
         except (OSError, ValueError):
@@ -859,6 +871,15 @@ def cmd_put(args):
             print(f"\r[{'#' * lit}{'-' * (40 - lit)}] {100 * at // len(data)}%  {at} of {len(data)} bytes", end="", flush=True)
 
 
+def cmd_restart(args):
+    got = ask({"op": "restart"})
+    if got is None:
+        sys.exit("board_console: none is open")
+    if not got.get("ok"):
+        sys.exit(f"board_console: refused: {got.get('why') or 'the window is an older board_console.py - open it again'}")
+    print("board_console: it is starting again")
+
+
 def main():
     p = argparse.ArgumentParser(description="The serial console of a board under test.")
     p.add_argument("--name", default=os.environ.get("GODSPEED_BOARD", ""),
@@ -875,6 +896,8 @@ def main():
     s.set_defaults(fn=cmd_status)
     e = sub.add_parser("close", help="close the open console, from any window")
     e.set_defaults(fn=cmd_close)
+    r = sub.add_parser("restart", help="switch a machine with Intel AMT off and on, even one that has crashed")
+    r.set_defaults(fn=cmd_restart)
     for name, what in (("send", "type a line, and Enter"), ("key", "press one of: " + ", ".join(KEYS))):
         c = sub.add_parser(name, help=what)
         c.add_argument("text")

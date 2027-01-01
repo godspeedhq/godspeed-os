@@ -26,27 +26,27 @@ const HBA_VS: usize = 0x10;
 const GHC_AE: u32 = 1 << 31;
 
 // Per-port registers: base = 0x100 + port*0x80.
-const PORT_BASE: usize = 0x100;
-const PORT_STRIDE: usize = 0x80;
-const PX_CLB: usize = 0x00;
-const PX_CLBU: usize = 0x04;
-const PX_FB: usize = 0x08;
-const PX_FBU: usize = 0x0C;
-const PX_IS: usize = 0x10;
-const PX_CMD: usize = 0x18;
-const PX_TFD: usize = 0x20;
-const PX_SIG: usize = 0x24;
-const PX_SSTS: usize = 0x28;
-const PX_SCTL: usize = 0x2C;
-const PX_SERR: usize = 0x30;
-const PX_CI: usize = 0x38;
+pub const PORT_BASE: usize = 0x100;
+pub const PORT_STRIDE: usize = 0x80;
+pub const PX_CLB: usize = 0x00;
+pub const PX_CLBU: usize = 0x04;
+pub const PX_FB: usize = 0x08;
+pub const PX_FBU: usize = 0x0C;
+pub const PX_IS: usize = 0x10;
+pub const PX_CMD: usize = 0x18;
+pub const PX_TFD: usize = 0x20;
+pub const PX_SIG: usize = 0x24;
+pub const PX_SSTS: usize = 0x28;
+pub const PX_SCTL: usize = 0x2C;
+pub const PX_SERR: usize = 0x30;
+pub const PX_CI: usize = 0x38;
 
-const CMD_ST: u32 = 1 << 0;
-const CMD_FRE: u32 = 1 << 4;
-const CMD_FR: u32 = 1 << 14;
-const CMD_CR: u32 = 1 << 15;
-const TFD_BSY: u32 = 1 << 7;
-const TFD_DRQ: u32 = 1 << 3;
+pub const CMD_ST: u32 = 1 << 0;
+pub const CMD_FRE: u32 = 1 << 4;
+pub const CMD_FR: u32 = 1 << 14;
+pub const CMD_CR: u32 = 1 << 15;
+pub const TFD_BSY: u32 = 1 << 7;
+pub const TFD_DRQ: u32 = 1 << 3;
 
 const SIG_SATA: u32 = 0x0000_0101;
 
@@ -56,7 +56,7 @@ const SIG_SATA: u32 = 0x0000_0101;
 // and 0x1000 - so the device sees exactly what it saw before (`run` logs the layout once).
 const CMD_LIST_LEN: usize = 32 * 32; // 32 command headers x 32 bytes
 const RX_FIS_LEN: usize = 256;
-const PRDT_AT: usize = 0x80;         // in the command table: the CFIS at 0, the one PRDT entry here
+pub const PRDT_AT: usize = 0x80;         // in the command table: the CFIS at 0, the one PRDT entry here
 const CMD_TBL_LEN: usize = PRDT_AT + 16;
 /// The most sectors one command moves, and so the data part's size: 64 sectors, 32 KiB.
 const MAX_PER: u64 = 64;
@@ -93,7 +93,7 @@ const COMRESET_HOLD: Budget = Budget::ms(2);
 const LINK_WAIT: Budget = Budget::ms(300);
 /// How long the command engine has to stop once ST or FRE is cleared (PxCMD.CR / PxCMD.FR). AHCI
 /// 1.3.1 10.1.2 gives the controller 500 ms for each. These were 1,000,000 MMIO reads.
-const ENGINE_STOP_WAIT: Budget = Budget::ms(500);
+pub const ENGINE_STOP_WAIT: Budget = Budget::ms(500);
 /// How long a command may take: the port going idle before it is issued, and its slot clearing after.
 ///
 /// **Derived from the caller's deadline, not chosen by feel.** `fs` gives every block request 30 s
@@ -1003,6 +1003,22 @@ pub fn run(ctx: &ServiceContext, hba: &Registers) -> ! {
                       #[cfg(feature = "lying-flush-test")] lied: Cell::new(false),
                       tap_seq: Cell::new(0) };
     ahci.init_port(ctx);
+    // A CD or DVD drive on another port, with memory of its own (`optical.rs`). Not having one is the usual case and not said.
+    let optical = crate::optical::find(hba, pi).and_then(|p| {
+        let parts = (|| Ok::<_, godspeed::driver::arena::NoRoom>([
+            parts.take("disc command list", CMD_LIST_LEN, 1024)?,
+            parts.take("disc received FIS", RX_FIS_LEN, 256)?,
+            parts.take("disc command table", CMD_TBL_LEN, 128)?,
+            parts.take("disc data", crate::optical::DATA_LEN, 4096)?,
+        ]))();
+        match parts {
+            Ok(parts) => {
+                ctx.log_fmt(format_args!("block-driver: AHCI port {}: a CD or DVD drive, asked when somebody asks", p));
+                Some(crate::optical::Optical::new(ctx, hba, p, parts))
+            }
+            Err(e) => { ctx.log_fmt(format_args!("block-driver: AHCI port {}: a CD or DVD drive, and {}; not used", p, e)); None }
+        }
+    });
 
     match ahci.identify(ctx) {
         Ok((model, sectors)) => {
@@ -1074,7 +1090,11 @@ pub fn run(ctx: &ServiceContext, hba: &Registers) -> ! {
         };
         let op = body.first().copied().unwrap_or(0);
         let t_serve = gs::driver::wait::Since::now(ctx);
-        ahci.serve(ctx, body, crate::Reply { cap: reply, tag, fault: chaos.fault(ctx) });
+        let to = crate::Reply { cap: reply, tag, fault: chaos.fault(ctx) };
+        match op {
+            crate::OP_DISC | crate::OP_DISC_READ => crate::optical::serve(ctx, optical.as_ref(), body, to),
+            _ => ahci.serve(ctx, body, to),
+        }
         let spent = t_serve.elapsed_ticks(ctx);
         if slow_threshold > 0 && spent >= slow_threshold {
             slow_seen += 1;

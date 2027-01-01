@@ -240,7 +240,7 @@ the shared crate's):
 | `info` | a CARD (`key value note`): `title` (the release, the latest or not, when and by whom), `about` (its description), `licence`, `built for` (the release, beside this machine's), `ships` (its architectures, and whether this machine's is one), `requests`, `signed` (the key, shortened, and its standing), `versions`; the chain, through the contract, in the status note. Checked as `fetch` checks it |
 | `fetch` | progress while it works (the chain's steps, then a bar as the binary downloads), then a CARD: `title` (fetched, or already fetched, and from where; a file of the same version as a copy here, and not the same, takes its place and says so - but a registry's copy refuses it, and an INSTALLED one is replaced only by `install`, which asks), `about` (the folder), `binary` (this machine's architecture and size), `built for`, `requests`, `signed`, `installed no`; the chain, through the binary, in the status note |
 | `list fetched` | a list, `package version from size state`, `size` in bytes (a pipe can compare it; the console shows KiB); the count and total in the status note |
-| `list installed` | a list, `package version state` (section 4b); the count in the status note, or, with none, the command that installs one |
+| `list installed` | a list, `package version state kind licence` (section 4b); the count in the status note, or, with none, the command that installs one |
 | `list updates` | a list, `package have latest status`: newer (with the command that fetches it), up to date, or no longer listed. Each is asked of the registry it came from |
 | `verify` | a list, `package version status detail`, `status` `intact` or `DAMAGED`; the count in the status note. A damaged copy fails the command |
 | `trust` | a CARD per registry: `title` (its name, and its address), `root` (and its expiry), `timestamp`, `namespaces`, `pin` (and whether it is the configuration's), then a `key <publisher>/` row per key, whole, with its standing |
@@ -364,7 +364,7 @@ from, fetches and verifies it, and installs it in the old one's place with the s
 version change: a new release may ask for more. One already newest is said to be up to date. `godspeed uninstall`
 asks, stops it and takes it off the list; its fetched copy stays, and `godspeed remove` refuses an installed copy.
 
-`list installed` is `package version state`, `state` being what the supervisor says: `running`, `NOT running`,
+`list installed` is `package version state kind licence`, the last two from its manifest and `state` being what the supervisor says: `running`, `NOT running`,
 or for a utility, how to run it.
 
 ## 4c. Utilities

@@ -1357,7 +1357,7 @@ pub fn device_power(kind: u32, on: bool) -> bool {
     kind == crate::task::kind::WIFI_SDIO && sdio::set_radio_power(on)
 }
 
-/// The Arm cores' clock (`CpuClock`, syscall 55): no control on this port. The one board with it is the
+/// The Arm cores' clock (`CpuClock`, syscall 55): no control on this port. The one Arm board with it is the
 /// Pi 4 (`arch/aarch64`), whose firmware takes a rate request over the mailbox. `None` is the honest
 /// answer; the syscall reports it as "no control over its clock".
 pub fn cpu_clock(_max: bool) -> Option<u32> { None }

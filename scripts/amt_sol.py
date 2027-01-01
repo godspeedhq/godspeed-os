@@ -119,6 +119,55 @@ def session(l, log, keys):
         if on is not None and on != said: said = on; print(f"\namt: the machine is {'on' if on else 'OFF'}", flush=True)
 
 
+CIM = "http://schemas.dmtf.org/wbem/wscim/1/cim-schema/2/"
+ANYONE = "http://schemas.xmlsoap.org/ws/2004/08/addressing/role/anonymous"
+RESTART = """<?xml version="1.0" encoding="UTF-8"?>
+<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:a="http://schemas.xmlsoap.org/ws/2004/08/addressing" xmlns:w="http://schemas.dmtf.org/wbem/wsman/1/wsman.xsd" xmlns:n="{cim}CIM_PowerManagementService">
+<s:Header><a:Action s:mustUnderstand="true">{cim}CIM_PowerManagementService/RequestPowerStateChange</a:Action>
+<a:To s:mustUnderstand="true">{to}</a:To><w:ResourceURI s:mustUnderstand="true">{cim}CIM_PowerManagementService</w:ResourceURI>
+<a:MessageID s:mustUnderstand="true">uuid:{id}</a:MessageID><a:ReplyTo><a:Address>{anyone}</a:Address></a:ReplyTo>
+<w:SelectorSet><w:Selector Name="Name">Intel(r) AMT Power Management Service</w:Selector></w:SelectorSet></s:Header>
+<s:Body><n:RequestPowerStateChange_INPUT><n:PowerState>{state}</n:PowerState><n:ManagedElement><a:Address>{anyone}</a:Address>
+<a:ReferenceParameters><w:ResourceURI>{cim}CIM_ComputerSystem</w:ResourceURI>
+<w:SelectorSet><w:Selector Name="Name">ManagedSystem</w:Selector></w:SelectorSet></a:ReferenceParameters></n:ManagedElement>
+</n:RequestPowerStateChange_INPUT></s:Body></s:Envelope>"""
+
+
+def restart(host, user, password, port=16992):
+    """Reset the machine, whatever it is doing: a kernel that has crashed cannot be asked to. Returns None, or why not.
+
+    Intel's reference for CIM_PowerManagementService: 10 is a reset and 5 is off and on, both "always supported". The X201 (AMT 6.1) refused 5."""
+    why = None
+    for state in (10, 5):
+        why = _power(host, user, password, port, state)
+        if why is None:
+            return None
+    return why
+
+
+def _power(host, user, password, port, state):
+    """Ask for one power state. Returns None, or why not.
+
+    One WS-Management request with a digest login. The names and the numbers are Intel's, as `sdague/amt` (Apache-2.0) sends them."""
+    import re, urllib.error, urllib.request, uuid
+    to = f"http://{host}:{port}/wsman"
+    keys = urllib.request.HTTPPasswordMgrWithDefaultRealm()
+    keys.add_password(None, to, user, password)
+    web = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPDigestAuthHandler(keys))
+    body = RESTART.format(state=state, cim=CIM, to=to, id=uuid.uuid4(), anyone=ANYONE).encode()
+    ask = urllib.request.Request(to, body, {"Content-Type": "application/soap+xml;charset=UTF-8"})
+    try:
+        with web.open(ask, timeout=10) as r:
+            said = re.search(rb"ReturnValue>(\d+)<", r.read(65536))
+    except urllib.error.HTTPError as e:
+        return f"the machine's AMT answered {e.code} {e.reason}"
+    except (OSError, ValueError) as e:
+        return f"the machine's AMT did not answer: {e}"
+    if said is None:
+        return "the machine's AMT gave an answer without a result"
+    return None if said[1] == b"0" else f"the machine's AMT refused it (result {said[1].decode()})"
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("host"); p.add_argument("--port", type=int, default=16994); p.add_argument("--user", default="admin")

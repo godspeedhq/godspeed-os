@@ -171,11 +171,17 @@ rule in the same change, with its date added to that section's History line.
 > without the other: the narrowing rule of 4.4, a third time. Added to the rule: a new device brings such a mechanism facts and
 > never behaviour. That is what keeps one call that serves many devices from growing into a driver framework.
 
-> **Amendment 2027-01-01 (backlog/267): InspectKernel query 32, the PCI device the serial console is on.** On a machine with
+> **Amendment 2027-01-01 (backlog/fixed/267): InspectKernel query 32, the PCI device the serial console is on.** On a machine with
 > no COM1 the kernel takes a serial port on PCI for its own log, before any service exists, and nothing said so but a line of
 > that log. `hardware` therefore called the device undriven. Query 32 answers which one, or -1, gated by `INTROSPECT` like 8.
 > A read of a fact the kernel holds and nobody else can: the device's class does not tell, since a machine with a COM1 leaves
 > such a port alone. No responsibility, no authority and no `unsafe` line is added (18.5).
+
+> **Amendment 2027-01-01 (backlog/fixed/174), 12.3: `CpuClock` (55) is answered on a PC.** A PC stays at the speed its firmware left it
+> at, which on one of ours is half of what it can do, and runs as fast idle as busy on others. The syscall, its capability and its one
+> holder (`power`) are as they were; what is new is a second platform's answer, in `arch/x86_64`. The choice stays between two ends the
+> platform itself names. The register can only be written in ring 0, so no service could do it, and it is not exposed: a speed or a
+> voltage cannot be named. Which end, and when, is `power`'s, unchanged.
 
 ## 6.1 TCB Members
 

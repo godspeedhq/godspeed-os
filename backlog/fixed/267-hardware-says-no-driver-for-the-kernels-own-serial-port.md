@@ -1,6 +1,6 @@
 # 267. `hardware` says no driver for the serial port the kernel uses
 
-**Status: OPEN - 2027-01-01.** Seen on the X201, which has no COM1. Its kernel uses a serial port on PCI, the one of the laptop's management hardware, and all that
+**Status: FIXED 2027-01-01.** Seen on the X201: `00:16.3`, driver `kernel`, state `in use`, and `hardware problems` finds nothing.
 is read from or typed to that laptop over its network goes by it:
 
 ```

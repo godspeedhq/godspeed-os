@@ -3089,7 +3089,7 @@ impl ServiceContext {
         if boot_epoch < 1_000_000_000 { now.max(0) } else { (now - boot_epoch).max(0) }
     }
 
-    /// Timer ticks the given core spent running a user task (not idle) since boot.
+    /// Counter ticks (`gs::driver::wait::ticks`) the given core has spent on a task, and not idle, since boot, as of its last switch or timer tick.
     ///
     /// Wraps InspectKernel query 6 (arg1 = core index).
     pub fn inspect_core_active_ticks(&self, core: u32) -> Option<u64> {
@@ -3100,7 +3100,7 @@ impl ServiceContext {
         if ret < 0 { None } else { Some(ret as u64) }
     }
 
-    /// Total timer ticks seen on the given core since boot.
+    /// The scheduler quanta the given core has had since boot: a timer tick or a yield. A count, not a time.
     ///
     /// Wraps InspectKernel query 7 (arg1 = core index).
     pub fn inspect_core_total_ticks(&self, core: u32) -> Option<u64> {

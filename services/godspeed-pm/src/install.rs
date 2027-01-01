@@ -122,6 +122,19 @@ fn manifest_of(ctx: &ServiceContext, pkg: &str, version: &str) -> Result<([Requi
     Ok((reqs, n, m.kind))
 }
 
+/// The kind and the licence an installed release's manifest states. Empty cells when it cannot be read: a list still names the package.
+#[inline(never)]
+fn kind_and_licence(ctx: &ServiceContext, pkg: &str, version: &str) -> (&'static str, Cell) {
+    let none = ("", cell(format_args!("")));
+    let mut buf = [0u8; check::MANIFEST_MAX];
+    let Ok(n) = gs::fs::Fs::new(ctx).read_into(cell(format_args!("{}{}/{}/manifest.toml", check::DIR, pkg, version)).as_str(), &mut buf) else { return none };
+    let Ok(text) = core::str::from_utf8(&buf[..n]) else { return none };
+    let mut arts = crate::meta::Artifacts::new();
+    let Ok(read) = crate::meta::manifest(text, &mut arts) else { return none };
+    let kind = match read.manifest.kind { Kind::Driver => "driver", Kind::App => "app", Kind::Utility => "utility", Kind::Service => "service" };
+    (kind, cell(format_args!("{}", read.manifest.license.unwrap_or(""))))
+}
+
 /// The installed version of `pkg`, read as a version.
 fn installed(ctx: &ServiceContext, pkg: &str) -> Option<Version> {
     let mut v = [0u8; 24];
@@ -570,7 +583,8 @@ pub fn uninstall(ctx: &ServiceContext, r: &mut Rows, pkg: &str, purge: bool) {
     }
 }
 
-/// `godspeed list installed`: the list, with whether the supervisor has each running. Columns `package version state`.
+/// `godspeed list installed`: the list, with whether the supervisor has each running, and what its manifest says it is. Columns
+/// `package version state kind licence`.
 #[inline(never)]
 pub fn list(ctx: &ServiceContext, r: &mut Rows) {
     let mut buf = [0u8; LIST_MAX];
@@ -592,7 +606,7 @@ pub fn list(ctx: &ServiceContext, r: &mut Rows) {
         }
         Some(0)
     };
-    r.columns(&["package", "version", "state"]);
+    r.columns(&["package", "version", "state", "kind", "licence"]);
     let mut n = 0u32;
     for l in list.lines() {
         let mut it = l.split_whitespace();
@@ -606,7 +620,9 @@ pub fn list(ctx: &ServiceContext, r: &mut Rows) {
             Some(_) => "NOT running",
             None => "unknown: the supervisor did not answer",
         };
-        r.entry(&[C::S(pkg), C::S(version), C::S(state)]);
+        let (kind, licence) = kind_and_licence(ctx, pkg, version);
+        let text = |s| if s == "" { C::E } else { C::S(s) };
+        r.entry(&[C::S(pkg), C::S(version), C::S(state), text(kind), text(licence.as_str())]);
         n += 1;
     }
     if n == 0 { r.note(format_args!("`godspeed install <publisher/name>` installs a fetched package")); }

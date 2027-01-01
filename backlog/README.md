@@ -73,7 +73,6 @@ stays in CLAUDE.md and is not a backlog item.
 - [179](fixed/179-x201-network-boot-gave-up-on-a-machine-that-was-restarting.md) X201: network boot gave up on a machine that was restarting: FIXED
 - [177](fixed/177-the-pi-4-s-serial-text-stopped-until-a-key-was-pressed.md) The Pi 4's serial text stopped until a key was pressed, and lost rows: FIXED
 - [176](fixed/176-the-iommu-refused-the-network-card-its-own-memory.md) The IOMMU refused the network card its own memory: FIXED, the kernel no longer switches its coherent bit off
-- [174](174-a-pc-s-processor-stays-at-the-speed-its-firmware-chose.md) A PC's processor stays at the speed its firmware chose: 1.5 GHz on the Wyse, which can do 2.7
 - [178](178-a-thinkpad-x201-is-to-be-fully-supported-from-outside.md) A ThinkPad X201 is to be fully supported, from outside the tree
 - [190](fixed/190-x201-a-packages-network-driver-gave-the-machine-no-network.md) X201: a package's network driver gave the machine no network: FIXED
 - [191](191-x201-a-usb-driver-can-reach-the-other-devices-on-its-controller.md) X201: a USB driver can reach the device another driver was given, if both are on one controller
@@ -138,13 +137,15 @@ stays in CLAUDE.md and is not a backlog item.
 - [264](fixed/264-a-terminals-answer-is-taken-for-keys.md) A terminal's answer is taken for keys: FIXED
 - [265](fixed/265-a-full-screen-view-draws-for-every-key.md) A full-screen view draws a page for every key waiting: FIXED
 - [266](fixed/266-scrolling-by-a-line-sends-a-page.md) Scrolling by a line sends a whole page: FIXED
-- [267](267-hardware-says-no-driver-for-the-kernels-own-serial-port.md) `hardware` says no driver for the serial port the kernel uses: OPEN
+- [267](fixed/267-hardware-says-no-driver-for-the-kernels-own-serial-port.md) `hardware` says no driver for the serial port the kernel uses: FIXED
 - [268](fixed/268-hardware-answers-who-drives-it-in-the-state-column.md) `hardware` says who drives a device in the wrong column, and has no list of drivers: FIXED
 - [269](fixed/269-no-way-to-drop-repeats.md) No way to drop repeats from a list (`unique`): FIXED
 - [270](270-two-cores-stopped-during-a-chaos-run-in-qemu.md) Two cores stopped during a chaos run, in QEMU, once: OPEN
 - [271](271-a-usb-stick-makes-no-sound.md) A USB stick, a keyboard and a mouse make no sound when they are plugged in: OPEN
-- [272](272-x201-the-docks-dvd-writer.md) X201: the dock's DVD writer is not looked for: OPEN
 - [273](273-x201-the-card-reader-does-not-show-itself.md) X201: the card reader does not show itself: OPEN
+- [274](274-about-sbom-leaves-out-installed-drivers.md) `about sbom` leaves out what was installed: OPEN
+- [276](276-a-stick-from-another-system-cannot-be-read.md) A stick from Windows, a Mac or a camera cannot be read, and is called "not formatted": OPEN
+- [277](277-x201-the-movement-sensor.md) X201: the movement sensor: OPEN, designed
 - [263](fixed/263-a-dying-driver-could-take-the-stick-bus-back.md) T630: a driver being killed could take the memory sticks' bus back: FIXED
 - [204](fixed/204-x201-a-package-that-needs-a-usb-driver-was-not-started-at-boot.md) X201: a package that needs a USB device's driver was not started at boot: FIXED
 - [206](fixed/206-a-small-register-window-began-at-its-page.md) a register window smaller than a page began at the start of the page
@@ -170,6 +171,9 @@ Each file's name says what it was.
 [18](fixed/18-unsafe-audit-misses-the-sdk.md) [19](fixed/19-networking-does-not-recover-from-a-chaos-storm.md)
 [20](fixed/20-audit-followups-code-and-config.md) [21](fixed/21-nic-backend-chosen-by-isa.md)
 [26](fixed/26-visionfive-uboot-cannot-load-large-files.md)
+- [174](fixed/174-a-pc-s-processor-stays-at-the-speed-its-firmware-chose.md) a PC's processor stays at the speed its firmware chose: FIXED 2027-01-01, on the X201 and the T630
+- [272](fixed/272-x201-the-docks-dvd-writer.md) X201: the dock's DVD writer is not looked for: FIXED 2027-01-01, a disc is seen and read
+- [275](fixed/275-busy-time-is-sampled-and-misses-message-work.md) busy time is sampled, and work that ends in a wait is missed: FIXED 2027-01-01
 [29](fixed/29-the-wyse-tcp-big-that-never-left-the-shell.md)
 [31](fixed/31-net-stack-blocked-48s-on-a-live-nic-driver.md)
 [33](fixed/33-a-directory-listing-stops-at-one-block-and-says-nothing.md)

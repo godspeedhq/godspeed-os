@@ -1709,7 +1709,7 @@ pub fn run(image_path: &Path, smp: u32) {
     // One space before the kind, not the column's two: a log line can land inside a row, and leave its last part on a line of its own.
     let rows = r.lines().filter(|l| ["kernel", "service", "library", "crate", "build", "font", "firmware", "bootloader"]
         .iter().any(|k| l.trim_end().ends_with(&format!(" {k}")))).count();
-    check!(rows > 90 && r.contains(&format!("{rows} components")), "about sbom: every component, and the count it gives");
+    check!(rows > 90 && r.contains(&format!("{rows} components in the image")), "about sbom: every component, and the count it gives");
     // The last of the components, so what follows its name is its row, whatever a log line did to it. (`limine` is a crate's name too.)
     check!(r.rsplit_once("\nlimine").is_some_and(|(_, row)| row.contains("BSD-2-Clause") && row.contains("bootloader")) && !r.contains("brcm43455"),
            "about sbom: the x86 bootloader is listed and the Pi 4's firmware is not");
@@ -2512,6 +2512,20 @@ pub fn run(image_path: &Path, smp: u32) {
 /// `drives label archive` → `drives` (archive). Proves the OS formats its own disk
 /// over IPC from a user command, and lists/relabels it - all with no reboot.
 pub fn run_drives(image_path: &Path, persist_path: &str, smp: u32) {
+    // A disc whose first name is blank and whose second, in two bytes a letter, is not: what Windows makes. 3 MiB.
+    let disc = "build/tests/drives_disc.iso";
+    let mut iso = vec![0u8; 3 << 20];
+    for (block, kind) in [(16usize, 1u8), (17, 2), (18, 255)] {
+        let b = &mut iso[block * 2048..][..2048];
+        b[0] = kind;
+        b[1..7].copy_from_slice(b"CD001\x01");
+        if kind == 1 { b[40..72].fill(b' '); }
+        if kind == 2 {
+            b[88..91].copy_from_slice(b"%/E");
+            for (i, c) in b"Holiday 2026".iter().enumerate() { b[41 + 2 * i] = *c; }
+        }
+    }
+    std::fs::write(disc, iso).expect("write the disc");
     println!("drives-test: booting (smp={smp}) with a RAW AHCI disk - scripted mode");
 
     let qemu      = crate::qemu::qemu_binary();
@@ -2524,11 +2538,13 @@ pub fn run_drives(image_path: &Path, persist_path: &str, smp: u32) {
     let mut cmd = std::process::Command::new(&qemu);
     cmd.args([
         // Boot image on legacy IDE; the persistence disk ALONE on an AHCI controller
-        // (→ block-driver port 0), RAW (not formatted) so `drives flash` does the work.
+        // (→ block-driver port 0), RAW (not formatted) so `drives flash` does the work. Beside it, a CD drive with a disc (backlog/fixed/272).
         "-drive",   &format!("format=raw,file={image_str},if=ide"),
         "-device",  "ich9-ahci,id=ahci",
         "-drive",   &format!("id=data,format=raw,file={persist_str},if=none"),
         "-device",  "ide-hd,drive=data,bus=ahci.0",
+        "-drive",   &format!("id=disc,format=raw,file={disc},if=none,media=cdrom,readonly=on"),
+        "-device",  "ide-cd,drive=disc,bus=ahci.1",
         "-smp",     &smp.to_string(),
         "-m",       "512M",
         "-serial",  &format!("tcp::{shell_port},server"),
@@ -2583,8 +2599,19 @@ pub fn run_drives(image_path: &Path, persist_path: &str, smp: u32) {
     // 1. `drives` - a raw, unformatted disk.
     send(&mut write_half, b"drives\r");
     match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(10)) {
-        Some(r) => check!(r.contains("raw") && r.contains("not formatted"), "drives: raw disk listed"),
-        None    => { println!("drives-test: FAIL - timed out after `drives`"); fail += 1; }
+        Some(r) => {
+            check!(r.contains("raw") && r.contains("not formatted"), "drives: raw disk listed");
+            let row = r.lines().find(|l| l.trim_start().starts_with("1 ")).unwrap_or("").to_string();
+            let right = row.contains("Holiday 2026") && row.contains("3 MiB") && row.contains("read only");
+            if !right { println!("drives-test: it said: {r}"); }
+            check!(right, "drives: the disc beside it is drive 1, with its name, its size and read only");
+        }
+        None    => { println!("drives-test: FAIL - timed out after `drives`  [x2]"); fail += 2; }
+    }
+    send(&mut write_half, b"drives flash 1\r");
+    match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(10)) {
+        Some(r) => check!(!r.contains("[y/N]"), "flash: drive 1, the disc, is refused before any question"),
+        None    => { println!("drives-test: FAIL - `drives flash 1` asked something"); fail += 1; send(&mut write_half, b"n\r"); }
     }
 
     // 2. `drives flash data` - confirm the [y/N], then format.
@@ -9206,6 +9233,8 @@ pub fn run_godspeed(image_path: &Path, persist_path: &str, smp: u32) {
                "the supervisor says it checked the copy from the disk before starting it");
         check!(inst.contains("hello: started"), "and the installed program ran");
         let li = run!(b"godspeed list installed\r", 60);
+        let sb = run!(b"about sbom | where name=godspeed/hello | select kind\r", 60);
+        check!(sb.contains("service"), "`about sbom` lists an installed package, with its kind");
         check!(li.contains("godspeed/hello") && li.contains("running") && li.contains("1 package"), "`godspeed list installed` lists it, running");
         let lf = run!(b"godspeed list fetched\r", 60);
         check!(lf.contains("installed") && !lf.contains("fetched, not installed"), "`godspeed list fetched` says the copy is the installed one");
@@ -13909,7 +13938,8 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     let moved = log.rfind("ehci: root port 1 is empty").map(|i| &log[i..]).unwrap_or("");
     check!(log.contains("a USB device was pulled out (ehci)") && moved.contains("a USB device was plugged in (ehci)"),
            "and each, with no driver, is asked its sound");
-    let first = log.find("USB: USB device removed (xhci)").map_or("", |i| &log[..i]);
+    // Without the "USB: " before it: another task's line can land between the two on serial.
+    let first = log.find("USB device removed (xhci)").map_or("", |i| &log[..i]);
     check!(!first.is_empty() && !first.contains("a USB device was"), "what was there at boot makes none");
 
     // A DEVICE NOT BOUND MUST NOT SIT ON ADDRESS 0 (the T630 card, 2026-10-25): its boot stick, mass storage and never

@@ -116,6 +116,63 @@ pub struct Drive {
     label_len: u8,
 }
 
+/// What a CD or DVD drive says of the disc in it ([`Fs::disc`]).
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum DiscState {
+    /// This machine has no such drive, or none Godspeed can use.
+    NoDrive,
+    /// There is no disc in it.
+    Empty,
+    /// A disc, and its size.
+    Ready { blocks: u32, block_size: u32 },
+    /// The drive cannot use it, and why in the drive's own codes (MMC's sense key, additional sense code and its qualifier).
+    Failed { key: u8, code: u8, qualifier: u8 },
+    /// It is getting the disc ready, which can take half a minute: ask again.
+    Busy,
+}
+
+/// A CD or DVD drive and the disc in it ([`Fs::disc`]).
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub struct Disc {
+    pub state: DiscState,
+    /// Which disc this is, for [`Fs::read_disc`]: another number once it may have been changed.
+    pub which: u32,
+    drive: [u8; 24],
+    kind: u16,
+}
+
+impl Disc {
+    /// The drive's maker and model, in its own words; spaces when it has not said yet.
+    pub fn drive(&self) -> &str {
+        core::str::from_utf8(&self.drive).unwrap_or("")
+    }
+
+    /// What kind of disc the drive says it is, as it is written on one: `CD-ROM`, `CD-R`, `DVD-RW`. Empty when there is none or the drive does not say.
+    pub fn kind(&self) -> &'static str {
+        // MMC's profile numbers.
+        match self.kind {
+            0x08 => "CD-ROM",
+            0x09 => "CD-R",
+            0x0A => "CD-RW",
+            0x10 => "DVD-ROM",
+            0x11 | 0x15 | 0x16 => "DVD-R",
+            0x12 => "DVD-RAM",
+            0x13 | 0x14 | 0x17 => "DVD-RW",
+            0x1A | 0x2A => "DVD+RW",
+            0x1B | 0x2B => "DVD+R",
+            0x40 => "BD-ROM",
+            0x41 | 0x42 => "BD-R",
+            0x43 => "BD-RE",
+            _ => "",
+        }
+    }
+}
+
+/// The size of a block of a data disc, and so what [`Fs::read_disc`] brings.
+pub const DISC_BLOCK: usize = 2048;
+
 impl Drive {
     /// The volume's label, as bytes; empty when it has none or nothing is mounted.
     pub fn label(&self) -> &[u8] {
@@ -145,6 +202,17 @@ pub const PATH_MAX: usize = 120;
 /// sizing its own buffer benefits from knowing the natural stride.
 pub const IO_CHUNK: usize = 7 * 508;
 
+/// The start of a path on the CD or DVD in the drive: `disc:/readme.txt`. Every other path is on this machine's own disk and starts with `/`.
+pub const DISC: &str = "disc:/";
+
+/// Which service answers for `path`: `fs`, or for a path on a disc ([`DISC`]) the package that reads discs.
+///
+/// [`Fs`] asks it by itself. A program that may read discs has that package in its contract's `ipc_send`; one that has not gets
+/// [`Error::Unreachable`] for such a path. Everything that would change a disc is refused ([`Error::Failed`], with a [`reason`](Fs::reason)).
+pub fn served_by(path: &[u8]) -> &'static str {
+    if path.starts_with(DISC.as_bytes()) { "godspeed/disc" } else { "fs" }
+}
+
 /// The most one [`Fs::read_at`] brings, when its buffer has room for it: 126 of the disk's blocks of 508. A program that reads much is several times faster with
 /// a buffer of this size than with one of [`IO_CHUNK`], because it asks less often.
 pub const READ_MAX: usize = 126 * 508;
@@ -160,6 +228,8 @@ const OP_CHECK: u8 = 27;
 const OP_SEAL: u8 = 31;
 const OP_QUIESCE: u8 = 32;
 const OP_SETTLE: u8 = 33;
+const OP_DISC: u8 = 34;
+const OP_DISC_READ: u8 = 35;
 /// How often [`Fs::settle`] asks again, and how often [`Fs::write`] writes a lost file again.
 const SETTLE_TRIES: u32 = 3;
 const OP_SCRUB: u8 = 29;
@@ -509,9 +579,9 @@ impl<'a> Fs<'a> {
         let msg = Message::from_bytes(&req[..n]);
         let reply = match self.watch {
             // Only the reply carrying THIS request's tag: a late answer to a request already quit is dropped.
-            Some(w) if w.active() => call::request_watched_sifted(self.ctx, "fs", &msg, secs, w,
+            Some(w) if w.active() => call::request_watched_sifted(self.ctx, served_by(path), &msg, secs, w,
                 &mut |m| m.payload_bytes().first() == Some(&tag))?,
-            _ => call::request_within_notice(self.ctx, "fs", &msg, secs, self.notice, self.keep)?,
+            _ => call::request_within_notice(self.ctx, served_by(path), &msg, secs, self.notice, self.keep)?,
         };
         self.answered(reply.payload_bytes(), tag)?;
         Ok(Reply { msg: reply })
@@ -819,6 +889,51 @@ impl<'a> Fs<'a> {
         Ok(d)
     }
 
+    /// The CD or DVD drive and the disc in it. **Changes nothing**, and is answered at once: [`DiscState::Busy`] means ask again, after a pause.
+    /// The first question after a start or a new disc is always answered so.
+    ///
+    /// # Errors
+    /// [`Error::Malformed`] on a reply too short to be one; the no-answer errors of every request.
+    pub fn disc(&mut self) -> Result<Disc, Error> {
+        let secs = self.secs();
+        let r = self.call(OP_DISC, &[], &[], secs)?;
+        let b = r.body();
+        if b.first() == Some(&0) {
+            return Ok(Disc { state: DiscState::NoDrive, which: 0, drive: [b' '; 24], kind: 0 });
+        }
+        if b.len() < 42 {
+            return Err(Error::Malformed);
+        }
+        let u = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+        let state = match b[0] {
+            1 => DiscState::Empty,
+            2 => DiscState::Ready { blocks: u(5), block_size: u(9) },
+            3 => DiscState::Failed { key: b[13], code: b[14], qualifier: b[15] },
+            _ => DiscState::Busy,
+        };
+        let mut drive = [b' '; 24];
+        drive.copy_from_slice(&b[16..40]);
+        Ok(Disc { state, which: u(1), drive, kind: u16::from_le_bytes([b[40], b[41]]) })
+    }
+
+    /// Block `block` of the disc [`disc`](Fs::disc) called `which`, into `into`. `Ok(false)` means the drive is still reading it: ask again. How files are laid
+    /// out on a disc is the caller's to know; `fs` does not.
+    ///
+    /// # Errors
+    /// [`Error::Failed`] when it cannot be read: the disc is damaged there, was changed, or ends before it.
+    pub fn read_disc(&mut self, which: u32, block: u32, into: &mut [u8; DISC_BLOCK]) -> Result<bool, Error> {
+        let mut at = [0u8; 8];
+        at[..4].copy_from_slice(&which.to_le_bytes());
+        at[4..].copy_from_slice(&block.to_le_bytes());
+        let secs = self.secs();
+        let r = self.call(OP_DISC_READ, &[], &at, secs)?;
+        match r.body() {
+            [0] => Ok(false),
+            [1, data @ ..] if data.len() == DISC_BLOCK => { into.copy_from_slice(data); Ok(true) }
+            _ => Err(Error::Malformed),
+        }
+    }
+
     /// Verify every referenced block's CRC and report. **Changes nothing.**
     ///
     /// The read-only twin of [`check`](Fs::check): that one repairs the bitmap, this one reads the
@@ -933,7 +1048,7 @@ impl<'a> Fs<'a> {
     /// - A read changes nothing, so **every no-answer error here is safe to retry** - which is what
     ///   makes a resumable copy possible at all. See [`Error::retry_is_safe`].
     pub fn read_at(&mut self, path: impl AsRef<[u8]>, offset: u64, buf: &mut [u8]) -> Result<usize, Error> {
-        if buf.len() > IO_CHUNK && !self.watch.is_some_and(|w| w.active()) {
+        if buf.len() > IO_CHUNK && served_by(path.as_ref()) == "fs" && !self.watch.is_some_and(|w| w.active()) {
             // Beside the reply. Busy: no place for it just now and nothing was asked, so ask for what a message holds.
             match self.read_beside(path.as_ref(), offset, buf) {
                 Err(Error::Busy) => {}
