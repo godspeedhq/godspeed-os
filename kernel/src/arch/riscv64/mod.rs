@@ -3679,32 +3679,9 @@ pub mod pci {
         len
     }
 
-    /// The first MEMORY BAR, with its flag bits removed and a 64-bit BAR joined to its upper half.
-    ///
-    /// A BAR's low bits are type flags, not address: bit 0 selects I/O versus memory, bits 2:1 give
-    /// the width. Returning the raw register would hand a driver an address a few bytes off, which
-    /// maps and then fails in a way that looks like a broken device.
+    /// The first memory BAR: the first that is not zero, because `assign_bars` records an address alone, and zero for an I/O BAR.
     pub fn first_memory_bar(d: &PciDevice) -> u64 {
-        let mut i = 0;
-        while i < 6 {
-            let raw = d.bar[i];
-            if raw == 0 {
-                i += 1;
-                continue;
-            }
-            if raw & 1 != 0 {
-                i += 1; // an I/O BAR, which this ISA cannot address at all
-                continue;
-            }
-            let sixty_four = (raw >> 1) & 0x3 == 0x2;
-            let addr = raw & !0xf;
-            return if sixty_four && i + 1 < 6 {
-                addr | (d.bar[i + 1] << 32)
-            } else {
-                addr
-            };
-        }
-        0
+        d.bar.iter().copied().find(|&b| b != 0).unwrap_or(0)
     }
 
     /// The 32-bit memory window the host bridge forwards, and the next free address in it.
@@ -3784,7 +3761,9 @@ pub mod pci {
                     if sixty_four {
                         cfg_write32(bdf, off + 4, (addr >> 32) as u32);
                     }
-                    out[i] = addr | ((probe & 0xf) as u64);
+                    // The address alone, as x86 and the Pi 4 record it. A BAR's low bits are its type, and with them kept a
+                    // driver's window began four bytes into its registers (backlog/fixed/278).
+                    out[i] = addr;
                 }
                 None => {
                     super::print_str("riscv64: pci - no room in the memory window for a BAR\n");

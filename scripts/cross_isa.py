@@ -27,11 +27,16 @@ evidence, and a fresh one is written at the start of every run so a pass can nev
 WHAT IT IS NOT (2026-10-09): a gate on any build path - nothing in `osdev` or `.github/workflows` runs
 it; it runs when someone types it. It rebuilds the riscv64 kernel every run but NOT the x86 image: it
 boots whatever `build/os.img` holds, which `osdev`'s QEMU suites stage (`osdev image` writes
-`build/os-usb.img`). And several string checks below can be satisfied by the shell's ECHO of the
-command that was typed, not only by its answer - read the logs before trusting a pass.
+`build/os-usb.img`).
+
+AN ANSWER, NEVER THE ECHO (2027-01-01). Until then several checks were satisfied by the shell's echo of
+the command that was typed: with no disk at all on the riscv64 side, "MOUNTED" and "wrote and read back"
+both passed (`backlog/fixed/278`). What a file holds must now begin a line, which a typed command does not,
+and a name must be in a listing, which shows it without its `/`.
 """
 import argparse
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -52,6 +57,21 @@ PASS, FAIL = [], []
 def check(ok, label):
     (PASS if ok else FAIL).append(label)
     print("cross-isa: %s - %s" % ("PASS" if ok else "FAIL", label))
+
+
+def answered(out, text):
+    """The text begins a line of its own: what `read` and `drives check` print, and no typed command does."""
+    return re.search(r"(?m)^%s" % re.escape(text), out) is not None
+
+
+def listed(out, name):
+    """`dir` shows the name, as a file."""
+    return re.search(r"(?m)^\s+%s\s+file\b" % re.escape(name), out) is not None
+
+
+def sound(out):
+    """`drives check` walked the volume and found nothing bad."""
+    return re.search(r"(?m)^check: \d+ files, \d+ dirs, 0 bad;", out) is not None
 
 
 def drive(qemu_args, cmds, port, settle, boot_wait, log_path):
@@ -170,8 +190,8 @@ def main():
                "read /from-x86.txt",
                "dir /"], settle=8)
     check("formatted as GSFS" in out, "x86 formatted the volume")
-    check("written-on-x86" in out, "x86 read back its own file")
-    check("from-x86.txt" in out, "x86 lists the file it wrote")
+    check(answered(out, "written-on-x86"), "x86 read back its own file")
+    check(listed(out, "from-x86.txt"), "x86 lists the file it wrote")
 
     # ---- LEG 2: riscv64 reads what x86 wrote, and writes its own -----------------------------
     print("\n=== leg 2: riscv64 (USB/BOT-SCSI) reads it, and writes back ===")
@@ -181,12 +201,12 @@ def main():
                  "write /from-riscv.txt written-on-riscv64",
                  "read /from-riscv.txt",
                  "drives check"])
-    check("mounted GSFS" in out or "from-x86.txt" in out,
+    check("mounted GSFS" in out and listed(out, "from-x86.txt"),
           "riscv64 MOUNTED a volume formatted by x86-64")
-    check("written-on-x86" in out, "riscv64 read the file x86 wrote")
-    check("shared-note-from-x86" in out, "riscv64 read through a directory x86 created")
-    check("written-on-riscv64" in out, "riscv64 wrote and read back its own file")
-    check("0 bad" in out, "riscv64 fsck finds no corrupt blocks in an x86 volume")
+    check(answered(out, "written-on-x86"), "riscv64 read the file x86 wrote")
+    check(answered(out, "shared-note-from-x86"), "riscv64 read through a directory x86 created")
+    check(answered(out, "written-on-riscv64"), "riscv64 wrote and read back its own file")
+    check(sound(out), "riscv64 fsck finds no corrupt blocks in an x86 volume")
 
     # ---- LEG 3: back to x86-64 ----------------------------------------------------------------
     print("\n=== leg 3: back on x86-64 - did riscv64's writes survive? ===")
@@ -194,10 +214,10 @@ def main():
                "read /from-riscv.txt",
                "read /from-x86.txt",
                "drives check"], settle=8)
-    check("written-on-riscv64" in out, "x86 read the file riscv64 wrote")
-    check("written-on-x86" in out, "x86's own file survived the round trip")
-    check("0 bad" in out, "x86 fsck finds no corrupt blocks after riscv64 wrote")
-    check("consistent" in out or "ok" in out, "the volume is consistent after both")
+    check(answered(out, "written-on-riscv64"), "x86 read the file riscv64 wrote")
+    check(answered(out, "written-on-x86"), "x86's own file survived the round trip")
+    check(sound(out), "x86 fsck finds no corrupt blocks after riscv64 wrote")
+    check(answered(out, "check: ok - filesystem is consistent"), "the volume is consistent after both")
 
     print("\ncross-isa: %d passed, %d failed" % (len(PASS), len(FAIL)))
     for f in FAIL:

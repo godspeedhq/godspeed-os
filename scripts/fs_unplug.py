@@ -63,6 +63,13 @@ def elf_entry(path):
 
 
 def main():
+    # Built here, every run, as `cross_isa.py` does: a board build leaves a kernel for another machine at this path, and in
+    # `fs-all` this suite comes first.
+    print("fs-unplug: building the riscv64 kernel for QEMU (not the board load address)")
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "riscv_build.py"),
+                        "--release"], cwd=ROOT, capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit("fs-unplug: riscv64 build FAILED\n" + (r.stdout or "") + (r.stderr or ""))
     if not os.path.exists(KERNEL):
         sys.exit("fs-unplug: no riscv64 kernel - py scripts/riscv_build.py --release")
 

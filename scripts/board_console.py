@@ -83,6 +83,9 @@ DANGER = [
 ]
 
 
+LONE_ESC_S = 1.0    # how long nothing is sent after an Esc by itself
+
+
 def refusal(line):
     """Why this line may not be sent, or None."""
     if len(line) > LINE_MAX:
@@ -470,6 +473,9 @@ class Console:
             elif isinstance(item, bytes):
                 # A line of `put`: shorter than what every board keeps, and nothing follows until it is answered.
                 port.write(item)
+                if item == KEYS["esc"]:
+                    # The board waits a moment to see whether an Esc begins a longer key, and would take the next character with it.
+                    next_tx = time.monotonic() + LONE_ESC_S
             elif item is not None:
                 port.write(bytes([item]))
                 next_tx = time.monotonic() + self.args.pace / 1000
@@ -480,7 +486,8 @@ class Console:
                 # Any other key may leave something on the line: a letter, Tab, an arrow that recalls one.
                 # Backspace is not counted back to empty, because this cannot see what is there.
                 self.half_typed = b not in (0x0D, 0x03)
-            self.tx.extend(data)
+            # An Esc by itself goes as one item, which `pump` leaves a pause after.
+            self.tx.extend([data] if data == KEYS["esc"] else data)
 
     def run_keyboard(self):
         """Read keys until F10, Ctrl+], or `close`."""
@@ -581,11 +588,14 @@ class Console:
                     why = "the operator has a line half typed"
                 if why is None and self.after_esc and data[:1] in (b"[", b"O") and not self.args.allow_danger:
                     why = "an Esc was the last thing sent, and the board would take the two together as one key"
+                if why is None and self.after_esc and req["op"] == "send" and not self.args.allow_danger:
+                    # Should the pause after an Esc ever be too short, the board would lose the first character.
+                    why = refusal(line[1:])
                 if why is None:
                     self.after_esc = data == KEYS["esc"]
                     self.listeners.append(q)
                     self.tx.append(("mark", note))
-                    self.tx.extend(data)
+                    self.tx.extend([data] if self.after_esc else data)
             if why:
                 shown = note.encode("ascii", "replace").decode()[:120]
                 if req["op"] == "send":
