@@ -146,6 +146,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [274](fixed/274-about-sbom-leaves-out-installed-drivers.md) `about sbom` leaves out what was installed: FIXED 2027-01-01
 - [276](276-a-stick-from-another-system-cannot-be-read.md) A stick from Windows, a Mac or a camera cannot be read, and is called "not formatted": OPEN
 - [277](277-x201-the-movement-sensor.md) X201: the movement sensor: OPEN, designed
+- [280](280-a-confined-device-may-skip-the-processors-caches.md) A confined device may skip the processor's caches: OPEN
 - [237](fixed/237-t630-security-processor.md) T630: the security processor: FIXED 2027-01-01
 - [279](fixed/279-the-pi-2-image-no-longer-fits.md) The Pi 2's image no longer fits below the services: CLOSED
 - [278](fixed/278-riscv64-a-pci-drivers-registers-began-four-bytes-in.md) RISC-V: a PCI driver's registers began four bytes in: FIXED 2027-01-01

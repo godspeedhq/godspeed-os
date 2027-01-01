@@ -460,6 +460,9 @@ fn enable_passthrough(mmio_va: u64) {
 // working, while any access outside the arena has no mapping and faults.
 
 const IO_PTE_PR: u64 = 1 << 0;   // present
+/// Force Coherent: what the device reads or writes is looked for in the processor's caches, even where the device asks to skip them. An arena is
+/// mapped cached on x86, so a device that skips them would read what was there before. Linux sets it on every page too.
+const IO_PTE_FC: u64 = 1 << 60;
 const IO_PTE_IR: u64 = 1 << 61;  // read permission
 const IO_PTE_IW: u64 = 1 << 62;  // write permission
 
@@ -542,7 +545,7 @@ unsafe fn io_map_page(l4_phys: u64, addr: u64, hhdm: u64) -> bool {
         };
         let slot = phys_to_virt(l1, hhdm) + io_idx(addr, 1) * 8;
         // Leaf: Next Level 0, page address, R/W.
-        let leaf = IO_PTE_PR | IO_PTE_IR | IO_PTE_IW | (addr & PT_ROOT_MASK);
+        let leaf = IO_PTE_PR | IO_PTE_FC | IO_PTE_IR | IO_PTE_IW | (addr & PT_ROOT_MASK);
         core::ptr::write_volatile(slot as *mut u64, leaf);
     }
     true
