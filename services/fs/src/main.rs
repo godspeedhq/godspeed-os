@@ -5724,8 +5724,9 @@ fn disk_request(ctx: &Disk, vol: &mut Option<Fs>, n: u8, send: &mut dyn FnMut(&[
     match block_rpc(ctx, &[BLK_DISK, n]) {
         // [BLK_OK, kind, turns, sectors, model] is the same as what goes before what the disk holds.
         Some(r) if r.body().len() == 52 && r.body()[0] == BLK_OK => out[1..52].copy_from_slice(&r.body()[1..]),
-        // A driver with no disk at all says so with an error.
-        Some(_) => {}
+        // An error is a driver with no disk at all, or one that could not reach its disk just now: a USB host that is starting again. Only the
+        // size tells them apart, and a disk that is mounted is not given up for the second.
+        Some(_) => if n == 0 && drive_blocks(ctx) != Some(0) && vol.is_some() { send(&[FS_UNAVAIL]); return; },
         None => { send(&[FS_UNAVAIL]); return; }
     }
     if out[1] == 0 || out[1] & 0x80 != 0 {
