@@ -105,6 +105,9 @@ already empty.
    - **One that lets a command run out of time is left alone** until the list is asked for again. While that one command runs, the others do wait: the driver does one thing at a time.
    - One pulled out is not listed, and is still counted, so the others keep their names and numbers. One put in its place is asked what it is before anything is read from it.
    - A disc drive's number comes after the disks', so it goes up by one when a disk is added.
+   - `block-driver` itself refuses to write to any disk but the first. That goes when `drives use` can choose another (step 3).
+   - **Not handled:** the disk in use exchanged for another while the machine runs, with nobody asking in between. `fs` goes on with what it knew of the first. The driver can
+     see it, but a loose cable looks the same, so the superblock has to be compared. To do with the mark in step 3.
    - Left: a USB stick beside a SATA disk (`backlog/276`), a second disc drive, and the SD card.
 3. The mark that says "in use", which `drives use` writes and formatting does not. `fs` uses the marked one, and none where there is not exactly one. No disk has the mark today, so each machine
    needs `drives use` once.

@@ -408,8 +408,12 @@ impl core::ops::Deref for Disk {
 }
 
 impl Disk {
-    /// The block of the drive that a block of the files is, with the drive's number in its last byte, as `block-driver` takes it.
-    fn on_drive(&self, lba: u64) -> u64 { self.part.get().first + lba | u64::from(self.drive.get()) << 56 }
+    /// Where `count` blocks of the files are, as `block-driver` takes it. `None`, and said, when they are not all in the files' part.
+    fn on_drive(&self, lba: u64, count: u64) -> Option<u64> {
+        let at = self.part.get().on_drive(self.drive.get(), lba, count);
+        if at.is_none() { self.log_fmt(format_args!("fs: block {} is past the end of the drive's files - refused", lba)); }
+        at
+    }
 
     /// `f`, with every request for drive `n`, and its blocks counted from its own first. `f` only reads.
     fn beside<T>(&self, n: u8, f: impl FnOnce() -> T) -> T {
@@ -1878,7 +1882,7 @@ fn serve_once(ctx: &Disk, vol: &mut Option<Fs>, capacity: u64, unreadable: bool,
             return;
         }
         OP_DISK => {
-            disk_request(ctx, vol.as_ref(), p.get(2).copied().unwrap_or(0), &mut send);
+            disk_request(ctx, vol, p.get(2).copied().unwrap_or(0), &mut send);
             return;
         }
         OP_DRIVES_INFO => {
@@ -1905,14 +1909,7 @@ fn serve_once(ctx: &Disk, vol: &mut Option<Fs>, capacity: u64, unreadable: bool,
             // earlier today. On no answer we keep what we had and report it unchanged.
             let capacity = match drive_blocks(ctx) {
                 Some(0) => {
-                    if let Some(f) = vol.as_mut() {
-                        ctx.log("fs: the device reports no capacity - dropping the mount (disk removed)");
-                        // A10-5: the caps this mount handed out do not outlive it. Revoking makes a
-                        // holder's next use fail `CapRevoked` - recoverable and true - instead of
-                        // `FS_NOTFOUND`, which claims the file does not exist when the DISK is gone.
-                        f.revoke_all_open(ctx);
-                    }
-                    *vol = None;
+                    drop_mount(ctx, vol);
                     0
                 }
                 Some(n) => n,
@@ -5706,9 +5703,21 @@ fn disc_request(ctx: &Disk, p: &[u8], send: &mut dyn FnMut(&[u8])) {
     }
 }
 
+/// The drive in use is gone, and with it what was mounted.
+fn drop_mount(ctx: &Disk, vol: &mut Option<Fs>) {
+    if let Some(f) = vol.as_mut() {
+        ctx.log("fs: the device reports no capacity - dropping the mount (disk removed)");
+        // A10-5: the caps this mount handed out do not outlive it. Revoking makes a
+        // holder's next use fail `CapRevoked` - recoverable and true - instead of
+        // `FS_NOTFOUND`, which claims the file does not exist when the DISK is gone.
+        f.revoke_all_open(ctx);
+    }
+    *vol = None;
+}
+
 /// Answer `OP_DISK`.
 #[inline(never)]
-fn disk_request(ctx: &Disk, vol: Option<&Fs>, n: u8, send: &mut dyn FnMut(&[u8])) {
+fn disk_request(ctx: &Disk, vol: &mut Option<Fs>, n: u8, send: &mut dyn FnMut(&[u8])) {
     let mut out = [0u8; 62 + LABEL_MAX];
     out[0] = FS_OK;
     if n >= DISKS_MAX { send(&out[..62]); return; }
@@ -5719,12 +5728,17 @@ fn disk_request(ctx: &Disk, vol: Option<&Fs>, n: u8, send: &mut dyn FnMut(&[u8])
         Some(_) => {}
         None => { send(&[FS_UNAVAIL]); return; }
     }
-    if out[1] == 0 || out[1] & 0x80 != 0 { send(&out[..62]); return; }
+    if out[1] == 0 || out[1] & 0x80 != 0 {
+        // The driver ANSWERED that the disk is not there, which is not the same as no answer.
+        if n == 0 { drop_mount(ctx, vol); }
+        send(&out[..62]);
+        return;
+    }
     let mut free = u64::MAX;
     let mut name = [0u8; LABEL_MAX];
     let mut len = 0;
     let mut named = |b: &[u8]| { len = b.len().min(LABEL_MAX); for (to, c) in name.iter_mut().zip(&b[..len]) { *to = if (0x20..0x7F).contains(c) { *c } else { b'?' }; } };
-    out[52] = match vol.filter(|_| n == 0) {
+    out[52] = match vol.as_ref().filter(|_| n == 0) {
         Some(f) => { named(&f.label[..f.label_len as usize]); free = f.free_blocks; DISK_MOUNTED }
         None => ctx.beside(n, || match ctx.holds() {
             Holds::Nothing => DISK_BLANK,
@@ -6002,7 +6016,8 @@ fn block_read(ctx: &Disk, lba: u64) -> Option<[u8; BLOCK]> {
 fn block_read_kind(ctx: &Disk, lba: u64, fail: &mut Option<BlockFail>) -> Option<[u8; BLOCK]> {
     let mut req = [0u8; 9];
     req[0] = OP_READ_BLOCK;
-    req[1..9].copy_from_slice(&ctx.on_drive(lba).to_le_bytes());
+    let Some(at) = ctx.on_drive(lba, 1) else { *fail = Some(BlockFail::Media); return None };
+    req[1..9].copy_from_slice(&at.to_le_bytes());
     let Some(reply) = block_rpc(ctx, &req) else {
         // No usable reply at all: a desync `block_rpc` already named, a deadline, or a dead peer.
         *fail = Some(BlockFail::Transport);
@@ -6037,7 +6052,8 @@ fn block_read_kind(ctx: &Disk, lba: u64, fail: &mut Option<BlockFail>) -> Option
 fn block_write_zeros(ctx: &Disk, lba: u64, count: u64) -> bool {
     let mut req = [0u8; 17];
     req[0] = OP_WRITE_ZEROS;
-    req[1..9].copy_from_slice(&ctx.on_drive(lba).to_le_bytes());
+    let Some(at) = ctx.on_drive(lba, count) else { return false };
+    req[1..9].copy_from_slice(&at.to_le_bytes());
     req[9..17].copy_from_slice(&count.to_le_bytes());
     match block_rpc(ctx, &req) {
         Some(reply) => reply.body().first() == Some(&BLK_OK),
@@ -6115,7 +6131,8 @@ fn block_write_kind(
 ) -> bool {
     let mut req = [0u8; 9 + BLOCK];
     req[0] = OP_WRITE_BLOCK;
-    req[1..9].copy_from_slice(&ctx.on_drive(lba).to_le_bytes());
+    let Some(at) = ctx.on_drive(lba, 1) else { *fail = Some(BlockFail::Media); return false };
+    req[1..9].copy_from_slice(&at.to_le_bytes());
     req[9..].copy_from_slice(data);
     match block_rpc(ctx, &req) {
         Some(reply) if reply.body().first() == Some(&BLK_OK) => true,
@@ -6168,7 +6185,8 @@ fn block_read_run(ctx: &Disk, lba: u64, count: usize) -> Option<[[u8; BLOCK]; RE
     if count == 0 || count > READ_RUN_MAX { return None; }
     let mut req = [0u8; 10];
     req[0] = OP_READ_BLOCKS;
-    req[1..9].copy_from_slice(&ctx.on_drive(lba).to_le_bytes());
+    let Some(at) = ctx.on_drive(lba, count as u64) else { return None };
+    req[1..9].copy_from_slice(&at.to_le_bytes());
     req[9] = count as u8;
     let mut rbuf = [0u8; BLK_CALL_MAX];
     let n = block_rpc_into(ctx, &req, &mut rbuf)?;
@@ -6190,7 +6208,8 @@ fn block_read_beside(ctx: &Disk, lba: u64, out: &mut [u8]) -> bool {
     let mut req = [0u8; 11];
     req[0] = (lba as u8) | 1; // the tag, echoed; the kernel gives this call its own answer, so it separates nothing here
     req[1] = OP_READ_BLOCKS;
-    req[2..10].copy_from_slice(&ctx.on_drive(lba).to_le_bytes());
+    let Some(at) = ctx.on_drive(lba, count as u64) else { return false };
+    req[2..10].copy_from_slice(&at.to_le_bytes());
     req[10] = count as u8;
     let mut said = [0u8; 16];
     match gs::attach::request(ctx, "block-driver", &req, &mut said, &[], out, 30) {
@@ -6217,7 +6236,8 @@ fn block_write_run(ctx: &Disk, lba: u64, blocks: &[[u8; BLOCK]]) -> bool {
     let n = blocks.len();
     let mut req = [0u8; 10 + WRITE_RUN_MAX * BLOCK];
     req[0] = OP_WRITE_BLOCKS;
-    req[1..9].copy_from_slice(&ctx.on_drive(lba).to_le_bytes());
+    let Some(at) = ctx.on_drive(lba, n as u64) else { return false };
+    req[1..9].copy_from_slice(&at.to_le_bytes());
     req[9] = n as u8;
     for (i, b) in blocks[..n].iter().enumerate() {
         req[10 + i * BLOCK..10 + (i + 1) * BLOCK].copy_from_slice(b);

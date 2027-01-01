@@ -27,6 +27,18 @@ pub type Crc = fn(u32, &[u8]) -> u32;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Part { pub first: u64, pub blocks: u64 }
 
+impl Part {
+    /// Where `count` blocks from `lba` of this part are, as `block-driver` takes it: the block of the drive, with the drive's number in the last byte.
+    /// `None` when they are not all in the part (one of 0 blocks is a whole drive, whose size is asked of the drive). A number read from a damaged disk
+    /// comes through here, and without this its last byte would name another drive.
+    pub fn on_drive(self, drive: u8, lba: u64, count: u64) -> Option<u64> {
+        let end = lba.checked_add(count)?;
+        if self.blocks != 0 && end > self.blocks { return None; }
+        let last = self.first.checked_add(end)?;
+        (last <= 1 << 56).then(|| self.first + lba | u64::from(drive) << 56)
+    }
+}
+
 fn u64_at(b: &[u8], at: usize) -> u64 { let mut v = [0; 8]; v.copy_from_slice(&b[at..at + 8]); u64::from_le_bytes(v) }
 fn u32_at(b: &[u8], at: usize) -> u32 { u64_at(b, at) as u32 }
 fn put(b: &mut [u8], at: usize, v: &[u8]) { b[at..at + v.len()].copy_from_slice(v); }
@@ -131,6 +143,18 @@ mod tests {
         let p = find(blocks, crc, |at| { assert!(at < blocks); reads += 1; Some(d.get(&at).copied().unwrap_or([0; BLOCK])) });
         assert!(reads <= 70, "{reads}");
         p
+    }
+
+    #[test]
+    fn a_block_past_the_part_is_on_no_drive() {
+        let p = Part { first: 2048, blocks: 100 };
+        assert_eq!(p.on_drive(0, 99, 1), Some(2147));
+        assert_eq!(p.on_drive(2, 0, 100), Some(2 << 56 | 2048));
+        for (lba, count) in [(100, 1), (99, 2), (1 << 56, 1), (1 << 56 | 5, 1), (u64::MAX, 1), (0, u64::MAX)] { assert_eq!(p.on_drive(0, lba, count), None); }
+        // A whole drive: its size is asked of it, but no block of it may name another.
+        let whole = Part { first: 0, blocks: 0 };
+        assert_eq!(whole.on_drive(1, 5, 1), Some(1 << 56 | 5));
+        for lba in [1 << 56, 1 << 56 | 5, 3 << 56, u64::MAX] { assert_eq!(whole.on_drive(0, lba, 1), None); }
     }
 
     #[test]

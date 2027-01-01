@@ -1179,7 +1179,9 @@ pub fn run(ctx: &ServiceContext, hba: &Registers) -> ! {
                 crate::answer_disk(ctx, kind, said.map_or(0, |s| s.turns), sectors, said.as_ref().map_or(&[], |s| &s.model[..]), to);
             }
             _ => match disks.get(disk_of(body)).and_then(Option::as_ref) {
-                Some(d) if d.first || d.same() => d.serve(ctx, body, to),
+                Some(d) if d.first => d.serve(ctx, body, to),
+                // The others are only read. Held here too, so that no mistake of a caller's can write to a disk that is not in use.
+                Some(d) if d.same() && matches!(body.first(), Some(&(crate::OP_READ_BLOCK | crate::OP_READ_BLOCKS | crate::OP_CAPACITY))) => d.serve(ctx, body, to),
                 _ => to.send(ctx, &[crate::STATUS_ERR]),
             },
         }

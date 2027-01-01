@@ -12,6 +12,8 @@ A formatted drive has `/users/default` for the one person there is. The shell st
   since whoever installs it may not be who uses it, and renames the one folder. So no account is left over.
 - **That first person is given everything the machine can hand out**, since somebody has to be able to give it to others.
 
+- **The folder stays `/users/default`** until there is a name for it (2027-01-01).
+
 ## Proposed, not decided
 
 <!-- doc-command-ok: a mock-up of what is not built -->
@@ -27,7 +29,24 @@ gsh> users give ben everything
 - The last one who has it cannot lose it.
 - Everyone sees their own capabilities. Whoever has `users` sees everybody's. That others cannot tell who has it is no protection, and nothing rests on it.
 - A forgotten passphrase: the way back is the install stick, at the machine. So whoever can reach the machine can do the same, unless the drive is encrypted, which nothing does yet.
-- The folder's name. `default` was a placeholder, and on Windows `Default` is the template for new accounts. `me` is proposed.
+
+## The login, proposed
+
+<!-- doc-command-ok: a mock-up of what is not built -->
+```
+GodspeedOS 1.0.0
+username: anna
+password:
+gsh>
+```
+
+- It is a program of its own, and there is no shell until it is answered. The shell is then started with that person's capabilities, and never held more.
+- Nothing is shown while a password is typed, and a wrong name and a wrong password get the same answer. Each wrong one makes the next wait longer.
+- Somebody with no password is asked for none, and with one person on the machine and no password, it starts at `gsh>` as today.
+- `logout` ends the session and its programs. `lock` keeps them, and asks for the password again.
+- Over `remote` the key says who it is, and there is no password.
+- What is kept of a password is a slow hash, in `/system/services/login/`, and only once folder capabilities keep every other program out of there.
+- It protects a running machine. Somebody with the drive in their hands can read it, until drives are encrypted.
 
 ## What to build
 
