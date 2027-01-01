@@ -449,6 +449,8 @@ pub struct ShellCtx {
     fs_tag: core::cell::Cell<u8>,
     /// Whether this instance has emptied and made its scratch folder yet (`ensure_scratch`).
     scratch_ready: core::cell::Cell<bool>,
+    /// What each drive that is not in use was called when it was last named, by its number (`shown`).
+    drive_words: core::cell::RefCell<[FixedStr<32>; DISKS_MAX]>,
     /// The net-stack request correlation tag (see `next_net_tag`). A SECOND counter, not a shared
     /// one: the two channels are independent, and a tag only has to be unique against the other
     /// requests on its own channel. Sharing one would also make an fs request advance the net tag,
@@ -740,6 +742,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         tap: term::Tap::new(),
         fs_tag: core::cell::Cell::new(0),
         scratch_ready: core::cell::Cell::new(false),
+        drive_words: core::cell::RefCell::new([const { FixedStr { buf: [0; 32], len: 0 } }; DISKS_MAX]),
         net_tag: core::cell::Cell::new(0),
         pipe_stack_hwm: core::cell::Cell::new(0),
         last_write_err: core::cell::RefCell::new(LastWriteErr::new()),
@@ -3131,7 +3134,7 @@ fn cmd_run(ctx: &ShellCtx, cwd: &mut Cwd, arg: &str, depth: u8, save: Option<&st
         return Err(ShellError::Unknown);
     }
     if code == 0 {
-        term::println_fmt(ctx, format_args!("run: not found or empty: {}", str_of(path)));
+        term::println_fmt(ctx, format_args!("run: not found or empty: {}", shown(ctx, path)));
         return Err(ShellError::FileNotFound);
     }
     if truncated {
@@ -5933,10 +5936,10 @@ fn run_and_save(ctx: &ShellCtx, cwd: &mut Cwd, parts: &[(&str, &[u8])], depth: u
             "save: report exceeded {} KiB - saved truncated to {}", REPORT_MAX / 1024, str_of(path)));
     }
     if !save_report(ctx, path, rb.bytes()) {
-        term::println_fmt(ctx, format_args!("save: could not write {} (storage, or bad path?)", str_of(path)));
+        term::println_fmt(ctx, format_args!("save: could not write {} (storage, or bad path?)", shown(ctx, path)));
         return Err(ShellError::Unknown);
     }
-    term::println_fmt(ctx, format_args!("saved report ({} bytes) to {}", rb.bytes().len(), str_of(path)));
+    term::println_fmt(ctx, format_args!("saved report ({} bytes) to {}", rb.bytes().len(), shown(ctx, path)));
     result
 }
 
@@ -17059,7 +17062,7 @@ fn build_dir_table(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Option<Table> {
         Ok(_) => Some(t),
         Err(gs::Error::Cancelled) => None,
         Err(gs::Error::NotFound) => {
-            term::println_fmt(ctx, format_args!("dir: not a directory: {}", str_of(path)));
+            term::println_fmt(ctx, format_args!("dir: not a directory: {}", shown(ctx, path)));
             None
         }
         Err(gs::Error::NoFilesystem) => {
@@ -22816,7 +22819,7 @@ fn stream_overwrite(ctx: &ShellCtx, p: &[u8], data: &[u8]) {
         let mut g = ctx.fs();
         let r = g.write(p, data);
         match r {
-            Ok(()) => term::println_fmt(ctx, format_args!("piped {} bytes -> {}", data.len(), str_of(p))),
+            Ok(()) => term::println_fmt(ctx, format_args!("piped {} bytes -> {}", data.len(), shown(ctx, p))),
             // A LOST REPLY IS NOT A FAILED WRITE, and neither is an fs that died holding the request
             // (PeerDied). The bytes may be on the disk; saying the write failed would send the operator
             // to re-run a pipe that already ran.
@@ -22846,7 +22849,7 @@ fn stream_overwrite(ctx: &ShellCtx, p: &[u8], data: &[u8]) {
         }
         return;
     }
-    term::println_fmt(ctx, format_args!("piped {} bytes -> {}", data.len(), str_of(p)));
+    term::println_fmt(ctx, format_args!("piped {} bytes -> {}", data.len(), shown(ctx, p)));
 }
 
 /// Append or prepend `new` to file `p`, streaming through a temp file: the original is read (via
@@ -24380,7 +24383,7 @@ fn resolve_path(cwd: &str, input: &str, out: &mut [u8; PATH_MAX]) -> Option<usiz
     let mut len = match drive {
         None | Some(IN_USE) => { out[0] = b'/'; 1 }
         // `disc:`, or a drive by its number, `1:`.
-        Some(d) if is_drive_name(d) && d.len() <= 3 => { out[..d.len()].copy_from_slice(d.as_bytes()); out[d.len()] = b':'; d.len() + 1 }
+        Some(d) if d == "disc" || NUMBERS.contains(&d) => { out[..d.len()].copy_from_slice(d.as_bytes()); out[d.len()] = b':'; d.len() + 1 }
         Some(_) => return None,
     };
     let root = len;
@@ -24505,7 +24508,13 @@ fn drive_root(ctx: &ShellCtx, word: &str) -> Option<&'static str> {
         Which::Disk(i) => {
             use gs::fs::DiskHolds::*;
             let d = disks.all[i].as_ref()?;
-            if matches!(d.holds, Ours | Marked | Next) { return NUMBERS.get(i).copied(); }
+            if matches!(d.holds, Ours | Marked | Next) {
+                use core::fmt::Write;
+                let mut said = FixedStr::new();
+                let _ = said.write_str(word);
+                if let Some(w) = ctx.drive_words.borrow_mut().get_mut(i) { *w = said; }
+                return NUMBERS.get(i).copied();
+            }
             if d.holds == Theirs { term::println_fmt(ctx, format_args!("{}: it holds {}, which cannot be read yet", disks.called(i).as_str(), d.name())); }
             else { term::println_fmt(ctx, format_args!("{}: {}", disks.called(i).as_str(), disk_note(d))); }
             None
@@ -24515,6 +24524,24 @@ fn drive_root(ctx: &ShellCtx, word: &str) -> Option<&'static str> {
 
 /// The word `resolve_path` and `gs::fs` have for a drive that is not in use: its number.
 const NUMBERS: [&str; DISKS_MAX] = ["0", "1", "2", "3", "4", "5", "6", "7"];
+
+/// A path as a person is told it: `archive:notes.txt` by the word they used for that drive, where `resolve_path` and `gs::fs` have `0:notes.txt`.
+struct Shown<'a> { ctx: &'a ShellCtx, path: &'a [u8] }
+
+fn shown<'a>(ctx: &'a ShellCtx, path: &'a [u8]) -> Shown<'a> { Shown { ctx, path } }
+
+impl core::fmt::Display for Shown<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let path = str_of(self.path);
+        if let Some((n, rest)) = path.split_once(':') {
+            let words = self.ctx.drive_words.borrow();
+            if let Some(w) = NUMBERS.iter().position(|d| *d == n).and_then(|i| words.get(i)).filter(|w| w.len > 0) {
+                return write!(f, "{}:{}", w.as_str(), rest);
+            }
+        }
+        f.write_str(path)
+    }
+}
 
 /// The same, for a command that changes drive `at` or looks it over: `1:`, and nothing for the one in use.
 fn drive_path(c: &Chosen) -> FixedStr<4> {
@@ -25632,7 +25659,7 @@ fn cmd_dir(ctx: &ShellCtx, cwd: &Cwd, args: &[&str], out: &mut Out) -> Result<()
     // No pager here. Long output is handled by the console's scrollback (passive) and by
     // `paginate` when it is asked for (explicit) - never by a command deciding on its own to hold
     // the shell, which is what would break `dir | write`.
-    out.line_fmt(ctx, format_args!("{}", str_of(path)));
+    out.line_fmt(ctx, format_args!("{}", shown(ctx, path)));
     let mut listed = 0usize;
     let mut header_done = false;
     let mut truncated = false;
@@ -25708,7 +25735,7 @@ fn cmd_dir(ctx: &ShellCtx, cwd: &Cwd, args: &[&str], out: &mut Out) -> Result<()
         // The operator's own `q`. Not a fault, so not an error line and not a failing exit.
         Err(gs::Error::Cancelled) => return Ok(()),
         Err(gs::Error::NotFound) => {
-            term::println_fmt(ctx, format_args!("dir: not a directory: {}", str_of(path)));
+            term::println_fmt(ctx, format_args!("dir: not a directory: {}", shown(ctx, path)));
             return Err(ShellError::FileNotFound);
         }
         Err(gs::Error::NoFilesystem) => {
@@ -26144,11 +26171,11 @@ fn cmd_seal(ctx: &ShellCtx, cwd: &Cwd, arg: &str, yes: bool) -> Result<(), Shell
     let r = gfs.seal(path);
     let out = match r {
         Ok(()) => {
-            term::println_fmt(ctx, format_args!("sealed {}", str_of(path)));
+            term::println_fmt(ctx, format_args!("sealed {}", shown(ctx, path)));
             Ok(())
         }
         Err(gs::Error::NotFound) => {
-            term::println_fmt(ctx, format_args!("seal: not found: {}", str_of(path)));
+            term::println_fmt(ctx, format_args!("seal: not found: {}", shown(ctx, path)));
             Err(ShellError::FileNotFound)
         }
         _ => {
@@ -27298,7 +27325,7 @@ fn cmd_edit(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> {
     // (created on first save); a file of ANY size opens - it's read in windows, never up front.
     let orig_size = match fs_stat_r(ctx, path) {
         Ok(st) if st.is_dir => {
-            term::println_fmt(ctx, format_args!("edit: {} is a directory", str_of(path)));
+            term::println_fmt(ctx, format_args!("edit: {} is a directory", shown(ctx, path)));
             return Err(ShellError::Unknown);
         }
         Ok(st) => st.size as usize,
@@ -27361,11 +27388,11 @@ fn cmd_read(ctx: &ShellCtx, cwd: &Cwd, arg: &str, out: &mut Out) -> Result<(), S
         Ok(st) if !st.is_dir => st.size,
         // A directory IS found - saying "not found" about it was false (`backlog/fixed/80` H21).
         Ok(_) => {
-            term::println_fmt(ctx, format_args!("read: {} is a directory - `dir {}` lists it", str_of(path), str_of(path)));
+            term::println_fmt(ctx, format_args!("read: {} is a directory - `dir {}` lists it", shown(ctx, path), shown(ctx, path)));
             return Err(ShellError::Unknown);
         }
         Err(gs::Error::NotFound) => {
-            term::println_fmt(ctx, format_args!("read: not found: {}", str_of(path)));
+            term::println_fmt(ctx, format_args!("read: not found: {}", shown(ctx, path)));
             return Err(ShellError::FileNotFound);
         }
         Err(gs::Error::Cancelled) => return Ok(()),
@@ -27437,7 +27464,7 @@ fn cmd_write(ctx: &ShellCtx, cwd: &Cwd, rest: &str) -> Result<(), ShellError> {
     let r = gfs.write(p, content.as_bytes());
     let out = match r {
         Ok(()) => {
-            term::println_fmt(ctx, format_args!("wrote {} ({} bytes)", str_of(p), content.len()));
+            term::println_fmt(ctx, format_args!("wrote {} ({} bytes)", shown(ctx, p), content.len()));
             Ok(())
         }
         // THE DEADLINE PASSED, OR `fs` DIED HOLDING THE REQUEST (PeerDied) - NEITHER IS A FAILURE. The
@@ -27576,10 +27603,10 @@ fn fmt_one(ctx: &ShellCtx, cwd: &Cwd, check: bool, pathstr: &str) -> Result<(), 
 
     let total = match fmt_to_temp(ctx, p, tmp) {
         Ok(t) => t,
-        Err(FmtErr::Unparseable) => { term::println_fmt(ctx, format_args!("fmt: {} won't parse (unbalanced braces?) - left untouched", str_of(p))); return Err(ShellError::Unknown); }
-        Err(FmtErr::UnitTooLong) => { term::println_fmt(ctx, format_args!("fmt: {} has a statement too long to format - left untouched", str_of(p))); return Err(ShellError::Unknown); }
-        Err(FmtErr::Write)       => { term::println_fmt(ctx, format_args!("fmt: write failed - {} left untouched", str_of(p))); return Err(ShellError::Unknown); }
-        Err(FmtErr::Read)        => { term::println_fmt(ctx, format_args!("fmt: could not read all of {} - left untouched", str_of(p))); return Err(ShellError::Unknown); }
+        Err(FmtErr::Unparseable) => { term::println_fmt(ctx, format_args!("fmt: {} won't parse (unbalanced braces?) - left untouched", shown(ctx, p))); return Err(ShellError::Unknown); }
+        Err(FmtErr::UnitTooLong) => { term::println_fmt(ctx, format_args!("fmt: {} has a statement too long to format - left untouched", shown(ctx, p))); return Err(ShellError::Unknown); }
+        Err(FmtErr::Write)       => { term::println_fmt(ctx, format_args!("fmt: write failed - {} left untouched", shown(ctx, p))); return Err(ShellError::Unknown); }
+        Err(FmtErr::Read)        => { term::println_fmt(ctx, format_args!("fmt: could not read all of {} - left untouched", shown(ctx, p))); return Err(ShellError::Unknown); }
     };
 
     if check {
@@ -27588,7 +27615,7 @@ fn fmt_one(ctx: &ShellCtx, cwd: &Cwd, check: bool, pathstr: &str) -> Result<(), 
         let canonical = fmt_compare_files(ctx, tmp, p);
         let _ = sh_delete(ctx, tmp);
         if canonical { return Ok(()); } // silent Ok
-        term::println_fmt(ctx, format_args!("fmt: {} is not canonical (run: fmt {})", str_of(p), str_of(p)));
+        term::println_fmt(ctx, format_args!("fmt: {} is not canonical (run: fmt {})", shown(ctx, p), shown(ctx, p)));
         return Err(ShellError::Unknown);
     }
 
@@ -27598,10 +27625,10 @@ fn fmt_one(ctx: &ShellCtx, cwd: &Cwd, check: bool, pathstr: &str) -> Result<(), 
     let base = &p[bstart..];
     let _ = sh_delete(ctx, p);
     if sh_rename(ctx, tmp, base) {
-        term::println_fmt(ctx, format_args!("fmt {} ({} bytes)", str_of(p), total));
+        term::println_fmt(ctx, format_args!("fmt {} ({} bytes)", shown(ctx, p), total));
         Ok(())
     } else {
-        term::println_fmt(ctx, format_args!("fmt: rename failed - formatted content is in {}.fmt~", str_of(p)));
+        term::println_fmt(ctx, format_args!("fmt: rename failed - formatted content is in {}.fmt~", shown(ctx, p)));
         Err(ShellError::Unknown)
     }
 }
@@ -27624,7 +27651,7 @@ fn mkdir_one(ctx: &ShellCtx, cwd: &Cwd, arg: &str, parents: bool) -> Result<(), 
     let why = g.reason();
     let answer = match r {
         Ok(()) => {
-            term::println_fmt(ctx, format_args!("created {}", str_of(path)));
+            term::println_fmt(ctx, format_args!("created {}", shown(ctx, path)));
             Ok(())
         }
         // A DIRECTORY IS A MUTATION TOO. If the reply was lost, or fs died holding the request
@@ -27688,11 +27715,11 @@ fn cmd_cd(ctx: &ShellCtx, cwd: &mut Cwd, arg: &str) -> Result<(), ShellError> {
             Ok(())
         }
         Ok(_) => {
-            term::println_fmt(ctx, format_args!("cd: not a directory: {}", str_of(path)));
+            term::println_fmt(ctx, format_args!("cd: not a directory: {}", shown(ctx, path)));
             Err(ShellError::Unknown)
         }
         Err(gs::Error::NotFound) => {
-            term::println_fmt(ctx, format_args!("cd: no such directory: {}", str_of(path)));
+            term::println_fmt(ctx, format_args!("cd: no such directory: {}", shown(ctx, path)));
             Err(ShellError::FileNotFound)
         }
         // The operator's own `q`. Nothing failed, so nothing is reported - and the working
@@ -27732,7 +27759,7 @@ fn cmd_copy(ctx: &ShellCtx, cwd: &Cwd, src: &str, dst: &str) -> Result<(), Shell
     let st = match stat_src {
         Some(st) => st,
         None => {
-            term::println_fmt(ctx, format_args!("copy: source not found: {}", str_of(&sp[..sl])));
+            term::println_fmt(ctx, format_args!("copy: source not found: {}", shown(ctx, &sp[..sl])));
             return Err(ShellError::FileNotFound);
         }
     };
@@ -27748,7 +27775,7 @@ fn cmd_copy(ctx: &ShellCtx, cwd: &Cwd, src: &str, dst: &str) -> Result<(), Shell
     dp[..dl].copy_from_slice(dpath);
     match copy_file_streaming(ctx, &sp[..sl], &dp[..dl]) {
         Some(bytes) => {
-            term::println_fmt(ctx, format_args!("copied {} -> {} ({} bytes)", str_of(&sp[..sl]), str_of(&dp[..dl]), bytes));
+            term::println_fmt(ctx, format_args!("copied {} -> {} ({} bytes)", shown(ctx, &sp[..sl]), shown(ctx, &dp[..dl]), bytes));
             Ok(())
         }
         None if said_stopped(ctx, "copy", "the destination is incomplete; delete it, or copy again") => Ok(()),
@@ -27792,7 +27819,7 @@ fn cmd_copy_tree(ctx: &ShellCtx, cwd: &Cwd, src: &str, dst: &str) -> Result<(), 
     match stat_kind(ctx, &sp[..sl]) {
         Some(false) => { return cmd_copy(ctx, cwd, src, dst); }
         Some(true)  => {}
-        None        => { term::println_fmt(ctx, format_args!("copy: source not found: {}", str_of(&sp[..sl]))); return Err(ShellError::FileNotFound); }
+        None        => { term::println_fmt(ctx, format_args!("copy: source not found: {}", shown(ctx, &sp[..sl]))); return Err(ShellError::FileNotFound); }
     }
 
     // Create the destination root, then walk the source depth-first (`PathStack` is a stack).
@@ -27820,7 +27847,7 @@ fn cmd_copy_tree(ctx: &ShellCtx, cwd: &Cwd, src: &str, dst: &str) -> Result<(), 
         // `break 'pages`, NOT `continue` - see `find`. This is the page loop now. A listing that failed
         // is a directory not copied, and is counted and said.
         if p.first() != Some(&FS_OK) || p.len() < 2 {
-            term::println_fmt(ctx, format_args!("copy: could not list {} - its contents were NOT copied", str_of(&sbuf[..slen])));
+            term::println_fmt(ctx, format_args!("copy: could not list {} - its contents were NOT copied", shown(ctx, &sbuf[..slen])));
             skipped += 1;
             break 'pages;
         }
@@ -27842,7 +27869,7 @@ fn cmd_copy_tree(ctx: &ShellCtx, cwd: &Cwd, src: &str, dst: &str) -> Result<(), 
             let mut dchild = [0u8; PATH_MAX];
             let dclen = match remap(&dp[..dl], &sp[..sl], &schild[..clen], &mut dchild) {
                 Some(c) => c,
-                None => { term::println_fmt(ctx, format_args!("copy: skipped (destination path too long): {}", str_of(&schild[..clen]))); skipped += 1; continue }
+                None => { term::println_fmt(ctx, format_args!("copy: skipped (destination path too long): {}", shown(ctx, &schild[..clen]))); skipped += 1; continue }
             };
             if is_dir {
                 if mkdir_at(ctx, &dchild[..dclen]) {
@@ -27850,7 +27877,7 @@ fn cmd_copy_tree(ctx: &ShellCtx, cwd: &Cwd, src: &str, dst: &str) -> Result<(), 
                     stack.push(&schild[..clen]);
                 } else {
                     // Not walked: its files would have nowhere to go.
-                    term::println_fmt(ctx, format_args!("copy: skipped (could not create {}): {}", str_of(&dchild[..dclen]), str_of(&schild[..clen])));
+                    term::println_fmt(ctx, format_args!("copy: skipped (could not create {}): {}", shown(ctx, &dchild[..dclen]), shown(ctx, &schild[..clen])));
                     skipped += 1;
                 }
             } else if copy_one(ctx, &schild[..clen], &dchild[..dclen]) {
@@ -27875,7 +27902,7 @@ fn cmd_copy_tree(ctx: &ShellCtx, cwd: &Cwd, src: &str, dst: &str) -> Result<(), 
             "copy: INCOMPLETE - a directory was too large to read fully ({} pages); some files were NOT copied", DIR_PAGE_MAX));
     }
     term::println_fmt(ctx, format_args!(
-        "copied {} -> {} ({} dirs, {} files)", str_of(&sp[..sl]), str_of(&dp[..dl]), dirs, files));
+        "copied {} -> {} ({} dirs, {} files)", shown(ctx, &sp[..sl]), shown(ctx, &dp[..dl]), dirs, files));
     if skipped > 0 || short || stack.overflow {
         if skipped > 0 {
             term::println_fmt(ctx, format_args!("copy: INCOMPLETE - {} item(s) were NOT copied (each named above)", skipped));
@@ -27943,7 +27970,7 @@ fn copy_chunks(ctx: &ShellCtx, src: &[u8], dst: &[u8], size: u64) -> Option<()> 
 fn copy_one(ctx: &ShellCtx, src: &[u8], dst: &[u8]) -> bool {
     match copy_file_streaming(ctx, src, dst) {
         Some(_) => true,
-        None => { term::println_fmt(ctx, format_args!("copy: skipped (copy failed): {}", str_of(src))); false }
+        None => { term::println_fmt(ctx, format_args!("copy: skipped (copy failed): {}", shown(ctx, src))); false }
     }
 }
 
@@ -29185,7 +29212,7 @@ fn cmd_rename(ctx: &ShellCtx, cwd: &Cwd, path: &str, newname: &str) -> Result<()
     let r = g.rename(&pp[..pl], newname.as_bytes());
     let out = match r {
         Ok(()) => {
-            term::println_fmt(ctx, format_args!("renamed {} -> {}", str_of(&pp[..pl]), newname));
+            term::println_fmt(ctx, format_args!("renamed {} -> {}", shown(ctx, &pp[..pl]), newname));
             Ok(())
         }
         // A RENAME IS DESTRUCTIVE AND WAS NOT RE-SENT. It may have happened; saying it failed would
@@ -29250,7 +29277,7 @@ fn delete_one(ctx: &ShellCtx, cwd: &Cwd, arg: &str, recursive: bool) -> Result<(
     let answer = match r {
         Ok(()) => {
             let what = if recursive { "deleted (recursive)" } else { "deleted" };
-            term::println_fmt(ctx, format_args!("{} {}", what, str_of(&pp[..pl])));
+            term::println_fmt(ctx, format_args!("{} {}", what, shown(ctx, &pp[..pl])));
             Ok(())
         }
         // THE WORST CASE IN THE SHELL for a lost reply, or an fs that died mid-delete (PeerDied). A
@@ -29319,7 +29346,7 @@ fn cmd_move(ctx: &ShellCtx, cwd: &Cwd, src: &str, dst: &str) -> Result<(), Shell
     let r = g.move_to(&sp[..sl], &dp[..dl]);
     let out = match r {
         Ok(()) => {
-            term::println_fmt(ctx, format_args!("moved {} -> {}", str_of(&sp[..sl]), str_of(&dp[..dl])));
+            term::println_fmt(ctx, format_args!("moved {} -> {}", shown(ctx, &sp[..sl]), shown(ctx, &dp[..dl])));
             Ok(())
         }
         // The distinction this command used to read off `ctx.fs_unknown` arrives IN THE ANSWER now.
@@ -29387,7 +29414,7 @@ fn cmd_find(ctx: &ShellCtx, cwd: &Cwd, target: &str, start: &str, out: &mut Out)
                 let hit = if is_glob { glob_match(target, e.name) } else { contains(e.name, target) };
                 if hit {
                     // The matched paths are the pipe data; the summary below is metadata.
-                    out.line(ctx, str_of(&child[..clen]));
+                    out.line_fmt(ctx, format_args!("{}", shown(ctx, &child[..clen])));
                     matches += 1;
                 }
                 if e.is_dir {
@@ -29404,13 +29431,13 @@ fn cmd_find(ctx: &ShellCtx, cwd: &Cwd, target: &str, start: &str, out: &mut Out)
             // error used to be reported as "a directory was too large", then `0 match(es)` and Ok
             // (`backlog/fixed/80` H19).
             Err(gs::Error::NotFound) if is_start => {
-                term::println_fmt(ctx, format_args!("find: not a directory: {}", str_of(&dir[..dlen])));
+                term::println_fmt(ctx, format_args!("find: not a directory: {}", shown(ctx, &dir[..dlen])));
                 return Err(ShellError::FileNotFound);
             }
             // An unreadable directory ends THIS directory, not the search - and is said as what it is.
             Err(e) => {
                 unreadable += 1;
-                term::println_fmt(ctx, format_args!("find: could not read {} - {}", str_of(&dir[..dlen]), e.as_str()));
+                term::println_fmt(ctx, format_args!("find: could not read {} - {}", shown(ctx, &dir[..dlen]), e.as_str()));
             }
         }
     }
@@ -29456,7 +29483,7 @@ fn cmd_tree(ctx: &ShellCtx, cwd: &Cwd, arg: &str, out: &mut Out) -> Result<(), S
     match stat_kind(ctx, start) {
         Some(true)  => {}
         Some(false) => { out.line(ctx, str_of(start)); out.line(ctx, ""); out.line(ctx, "0 directories, 1 file"); return Ok(()); }
-        None        => { term::println_fmt(ctx, format_args!("tree: not found: {}", str_of(start))); return Err(ShellError::FileNotFound); }
+        None        => { term::println_fmt(ctx, format_args!("tree: not found: {}", shown(ctx, start))); return Err(ShellError::FileNotFound); }
     }
     let mut stack = TreeStack::new();
     stack.push(start, true, 0, true);
@@ -29735,7 +29762,7 @@ fn filter_read(ctx: &ShellCtx, verb: &str, path: &[u8], buf: &mut [u8]) -> Resul
     match r {
         Ok(n) => Ok(n),
         Err(gs::Error::NotFound) => {
-            term::println_fmt(ctx, format_args!("{}: not found: {}", verb, str_of(path)));
+            term::println_fmt(ctx, format_args!("{}: not found: {}", verb, shown(ctx, path)));
             Err(())
         }
         // THE ANSWER THAT USED TO BE A LIE: the file is there, it does not fit.

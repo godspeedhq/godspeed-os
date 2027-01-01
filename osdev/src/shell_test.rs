@@ -2861,6 +2861,7 @@ pub fn run_drives(image_path: &Path, persist_path: &str, smp: u32) {
     check!(a[10].contains("ssd, labelled 'first', is in use"), "several: `drives use` says which is in use");
     check!(row(&a[12], &["* 0  ssd ", "first", "GSFS"]) && row(&a[12], &["  2  ssd2 ", "second"]), "several: the one in use is marked, and the other is not");
     check!(a[13].contains("second") && a[13].contains("SECOND-SSD"), "several: the records have the model");
+    check!(a[7].contains("the package that reads discs is not running"), "several: a path on the disc goes to the package that reads discs");
     check!(row(&a[14], &["ssd ", " of "]) && row(&a[14], &["ssd2 ", "not in use"]), "several: `hardware status` has a line for each");
     check!(std::fs::read(&theirs).is_ok_and(|now| now == ext) && std::fs::read(&second).is_ok_and(|now| now == kept), "several: not a byte of the others changed");
 
@@ -2878,6 +2879,21 @@ pub fn run_drives(image_path: &Path, persist_path: &str, smp: u32) {
     // `block-driver` started again counts from nothing, and is told by `fs` which it is before it writes.
     let g = boot(&first, as_first, &beside, &["read /b.txt", "kill block-driver", "wait 3", "write /g.txt after-the-driver", "read /g.txt"]);
     check!(g[1].contains("on-the-second") && g[5].contains("after-the-driver"), "in use: and it stays so over a restart of the disk driver");
+
+    // A drive that says of itself that it is next, as anybody can write on a stick (backlog/288). The one in use names no other, and stays.
+    let real = std::fs::read(&first).expect("read the disk");
+    let mut said = real.clone();
+    for at in [0, said.len() - 512] {
+        said[at + 72] |= 2;
+        let sum = crate::crc32::crc32(&said[at..at + 136]).to_le_bytes();
+        said[at + 136..at + 140].copy_from_slice(&sum);
+    }
+    std::fs::write(&first, &said).expect("write the disk");
+    let s = boot(&first, as_first, &beside, &["drives", "read /b.txt"]);
+    check!(s[0].contains("does not name it") || s[1].contains("does not name it"), "in use: a drive that calls itself next is not believed, and it is said");
+    check!(row(&s[1], &["* 2  ssd2 "]) && !s[1].contains("from the next start") && s[2].contains("on-the-second"), "in use: and the one in use stays");
+    check!(std::fs::read(&first).is_ok_and(|now| now == said), "in use: and not a byte of the other changed");
+    std::fs::write(&first, &real).expect("write the disk");
 
     // Two of them marked, as when a drive of another machine is plugged in.
     let mut disk = std::fs::read(&first).expect("read the disk");
@@ -2904,6 +2920,7 @@ pub fn run_drives(image_path: &Path, persist_path: &str, smp: u32) {
           "rename ssd:deep/moved.txt m2.txt", "find m2 ssd:", "delete ssd: recursive", "delete ssd:deep/here.txt", "drives check ssd", "drives scrub ssd", "dir /", "about sbom | write /big.txt",
           "copy /big.txt ssd:big.txt", "read /big.txt | count", "read ssd:big.txt | count", "kill block-driver", "wait 3", "read ssd:deep/back.txt", "write ssd:after.txt and-after", "read ssd:after.txt",
           "write /home.txt at-home", "read /home.txt", "drives", "dir 7:", "copy ssd:deep /deep recursive", "read /deep/back.txt"]);
+    check!(h[2].contains("wrote archive:new.txt") && h[11].contains("/b.txt -> ssd:deep/back.txt"), "beside: a drive is called what it was called in the command");
     check!(h[1].contains("ssd: first -> archive"), "beside: a label for a drive that is not in use");
     check!(h[3].contains("on-another"), "beside: written by its label and read by its name");
     check!(h[5].contains("gsh:archive>") || h[5].contains("archive:deep"), "beside: `cd` goes there, and the prompt says so");
@@ -6702,7 +6719,8 @@ pub fn run_fs_check_names(image_path: &Path, persist_path: &str, smp: u32) {
         "rename /many/name-0 kept-0", "rename /many/name-0 kept-7", "read /many/kept-0", "read /many/kept-7", "read /many/name-0",
         "drives check",
         "rename /many/deep/er/twin-a kept-a", "drives check",
-        "rename /system system-live", "delete /system", "delete /system", "rename /system-live system", "drives check", "dir /system",
+        // On one line, because `time` keeps its files in `/system` and writes them into whichever folder has the name just then.
+        "rename /system system-live; delete /system; delete /system; rename /system-live system", "drives check", "dir /system",
     ]));
     let _ = std::fs::write("build/tests/fs_check_names_serial.log", &whole);
     check!(o[0].contains("5 duplicate name(s), the first "), "all five duplicates are counted, across blocks and in a folder below");
@@ -6716,8 +6734,8 @@ pub fn run_fs_check_names(image_path: &Path, persist_path: &str, smp: u32) {
            "`rename` on the first makes the next one answer, and every file still holds its own content");
     check!(o[8].contains("3 duplicate name(s), the first /many/deep/er/twin-a"), "the first that is left is named on the screen");
     check!(o[10].contains("2 duplicate name(s), the first /system"), "one in the top folder is named by its path");
-    check!(o[16].contains("services"), "two empty folders named `system` go, and the one in use stays");
-    check!(o[15].contains(ok), "with every name different the volume is consistent again");
+    check!(o[13].contains("services"), "two empty folders named `system` go, and the one in use stays");
+    check!(o[12].contains(ok), "with every name different the volume is consistent again");
     // A disk prepared elsewhere: the shared name clears the screen when it is printed as it is.
     let evil = &b"e\x1b[2J1"[..];
     give(&[(b"esc-a1", evil), (b"esc-b1", evil)]);

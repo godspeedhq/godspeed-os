@@ -343,8 +343,34 @@ const OP_USE: u8 = 37;
 const OP_ON: u8 = 38;
 /// In a superblock's flags: this is the drive in use. `drives use` puts it there, and formatting does not (`backlog/282`).
 const FLAG_IN_USE: u32 = 1;
-/// It is to be the one in use from the next start: `drives use` while another is in use. A start that finds it on one drive makes that the one in use.
+/// It is to be the one in use from the next start: `drives use` while another is in use. It counts only when the drive in use names this one
+/// (`SB_IDS`), since anybody can write it on a stick.
 const FLAG_NEXT: u32 = 2;
+/// Two numbers of eight bytes after the superblock's sum, with a sum of their own at `SB_IDS_CRC`: which volume this is, and which is to be in use
+/// after it. A volume from before they were there has neither, and is given the first when it is next in use (`backlog/288`).
+const SB_IDS: usize = 140;
+const SB_IDS_CRC: usize = 156;
+
+/// Which volume a superblock says it is, and which is to follow it. 0 is none.
+fn ids_of(sb: &[u8; BLOCK]) -> (u64, u64) {
+    if u32_at(sb, SB_IDS_CRC) == crc32(&sb[SB_IDS..SB_IDS_CRC]) { (u64_at(sb, SB_IDS), u64_at(sb, SB_IDS + 8)) } else { (0, 0) }
+}
+
+fn put_ids(sb: &mut [u8; BLOCK], id: u64, then: u64) {
+    sb[SB_IDS..SB_IDS + 8].copy_from_slice(&id.to_le_bytes());
+    sb[SB_IDS + 8..SB_IDS_CRC].copy_from_slice(&then.to_le_bytes());
+    let sum = crc32(&sb[SB_IDS..SB_IDS_CRC]).to_le_bytes();
+    sb[SB_IDS_CRC..SB_IDS_CRC + 4].copy_from_slice(&sum);
+}
+
+/// A number for a volume that has none: the processor's count of ticks, stirred. It is no secret kept with a cipher. It need only differ from every
+/// other volume's, and be one that whoever prepares a stick elsewhere does not know.
+fn new_id(ctx: &Disk) -> u64 {
+    let mut x = gs::driver::wait::ticks(ctx).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    x = (x ^ x >> 30).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ x >> 27).wrapping_mul(0x94D0_49BB_1331_11EB);
+    (x ^ x >> 31).max(1)
+}
 /// How long a quiesce refuses writes. The power-off follows within about three seconds (`power` starts its tidy-up
 /// three out); ten is the margin, and a cancelled shutdown ends it at once (`[op, 0, 1]`).
 const QUIESCE_SECS: i64 = 10;
@@ -420,6 +446,8 @@ pub struct Disk {
     settled: core::cell::Cell<[Option<u64>; DISKS_MAX as usize]>,
     /// How often `block-driver` has been found to have started again. It forgets every drive it was told of, so one opened before that is opened anew.
     restarts: core::cell::Cell<u32>,
+    /// Which volume is the one in use (`ids_of`), to know it by when `block-driver` has started again.
+    id: core::cell::Cell<u64>,
 }
 
 /// Where the requests of one volume go.
@@ -469,7 +497,25 @@ impl Visit {
 
 /// Which drives have a mark, a bit for each.
 #[derive(Clone, Copy)]
-struct Marks { now: u8, next: u8, unread: u8 }
+struct Marks { now: u8, next: u8, unread: u8, ids: [(u64, u64); DISKS_MAX as usize] }
+
+impl Marks {
+    /// The drive that is to be in use from this start: the one the drive in use names. With none in use, as when the power went while one took over
+    /// from another, any that was may name it.
+    fn chosen(&self) -> Option<u8> {
+        if self.now.count_ones() > 1 { return None; }
+        let mut found = None;
+        for m in 0..DISKS_MAX {
+            if self.now != 0 && self.now != 1 << m { continue; }
+            let then = self.ids[m as usize].1;
+            if then == 0 { continue; }
+            for n in (0..DISKS_MAX).filter(|&n| n != m && self.next & 1 << n != 0 && self.ids[n as usize].0 == then) {
+                if found.replace(n).is_some_and(|was| was != n) { return None; }
+            }
+        }
+        found
+    }
+}
 const _: () = assert!(DISKS_MAX == 8);
 
 /// The whole drive, whatever its size is: `blocks` is only asked of a part.
@@ -566,7 +612,8 @@ impl Disk {
             Some(k) if k == 2 + BLOCK && r[1] == BLK_OK => sb.copy_from_slice(&r[2..2 + BLOCK]),
             _ => return false,
         }
-        let ours = Fs::sb_valid(&sb) && u32_at(&sb, 72) & FLAG_IN_USE != 0
+        // The mark alone is on every drive that is in use in some machine.
+        let ours = Fs::sb_valid(&sb) && u32_at(&sb, 72) & FLAG_IN_USE != 0 && ids_of(&sb).0 == self.id.get()
             && matches!(block_exchange(self, &[BLK_USE, n], &mut r), Some(k) if k > 1 && r[1] == BLK_OK);
         self.log_fmt(format_args!("fs: block-driver started again, and drive {} {}", n, if ours { "is the one in use still" } else { "is not the one that was in use" }));
         ours
@@ -601,9 +648,10 @@ impl Disk {
     /// 0 apart from the others: another that cannot be read keeps nothing waiting, and is looked at again when somebody asks for the list.
     #[inline(never)]
     fn marks(&self) -> Marks {
-        let mut m = Marks { now: 0, next: 0, unread: 0 };
+        let mut m = Marks { now: 0, next: 0, unread: 0, ids: [(0, 0); DISKS_MAX as usize] };
         let asked = self.each(|n| match self.superblock_of(n) {
             Ok(Some(sb)) => {
+                if let Some(at) = m.ids.get_mut(n as usize) { *at = ids_of(&sb); }
                 if u32_at(&sb, 72) & FLAG_IN_USE != 0 { m.now |= 1 << n; }
                 if u32_at(&sb, 72) & FLAG_NEXT != 0 { m.next |= 1 << n; }
             }
@@ -804,6 +852,7 @@ struct SbFields {
     flags: u32,
     label_len: u8,
     label: [u8; LABEL_MAX],
+    ids: (u64, u64),
     feat_compat: u32,
     feat_ro_compat: u32,
     feat_incompat: u32,
@@ -824,6 +873,9 @@ struct Fs {
     flags: u32,
     label: [u8; LABEL_MAX],
     label_len: u8,
+    /// Which volume it is, and which is to be in use after it (`ids_of`).
+    id: u64,
+    then: u64,
     // Feature masks (GSFS0008, §6.15). Preserved across `persist_super`; `feat_incompat` gains
     // FEAT_INCOMPAT_EXTENTS the first time a file fragments. `read_only` is set at mount when the
     // disk carries an unknown `ro_compat` bit (mount degraded rather than refuse), and gates every
@@ -1052,7 +1104,7 @@ const MOUNT_RETRY_MS: u64 = 20;
 #[no_mangle]
 pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     let ctx = Disk { ctx, part: core::cell::Cell::new(WHOLE), drive: core::cell::Cell::new(0), named: core::cell::Cell::new(false), begun: core::cell::Cell::new(false), visiting: core::cell::Cell::new(false),
-        settled: core::cell::Cell::new([None; DISKS_MAX as usize]), restarts: core::cell::Cell::new(0) };
+        settled: core::cell::Cell::new([None; DISKS_MAX as usize]), restarts: core::cell::Cell::new(0), id: core::cell::Cell::new(0) };
     let mut visits = [const { Visit { vol: None, at: Place { drive: 0, part: WHOLE, named: false }, asked: 0, restarts: 0 } }; VISITS];
     let mut asked = 0u64;
     // Name this service in the trace ring. It cannot ask what it is called (identity is not ambient),
@@ -2772,8 +2824,11 @@ impl Fs {
     fn mount_into(ctx: &Disk, out: &mut Option<Fs>) -> Result<(), &'static str> {
         // Exactly one that is marked, or none is in use: no other is taken for it.
         let mut marks = ctx.marks();
-        if !ctx.begun.get() && marks.next.count_ones() == 1 {
-            let n = marks.next.trailing_zeros() as u8;
+        let chosen = marks.chosen().filter(|_| !ctx.begun.get());
+        if !ctx.begun.get() && marks.next & !chosen.map_or(0, |n| 1 << n) != 0 {
+            ctx.log("fs: a drive says that it is to be in use from this start, and the one that is in use does not name it - left as it is");
+        }
+        if let Some(n) = chosen {
             let done = settle(ctx, out, n, marks);
             match done {
                 Ok(()) => { ctx.begun.set(true); return Ok(()); }
@@ -2795,6 +2850,14 @@ impl Fs {
         };
         ctx.turn_to(drive)?;
         Self::mount_this(ctx, out)?;
+        if let Some(f) = out.as_mut().filter(|f| f.id == 0 && !f.read_only && !f.replay_owed.get()) {
+            f.id = new_id(ctx);
+            f.begin_txn();
+            let r = f.persist_super(ctx);
+            // Without one it is used as before, and cannot be known again after a restart of `block-driver`.
+            if f.end_txn(ctx, r).is_err() { f.id = 0; ctx.log("fs: the drive in use could not be given a number to know it by"); }
+            ctx.id.set(f.id);
+        }
         ctx.begun.set(true);
         Ok(())
     }
@@ -2837,6 +2900,7 @@ impl Fs {
             Ok(again) => (again, !recovered),
             Err(_) => (sb, true),
         };
+        if !ctx.visiting.get() { ctx.id.set(ids_of(&sb).0); }
         let mut label = [0u8; LABEL_MAX];
         let ll = (sb[76] as usize).min(LABEL_MAX);
         label[..ll].copy_from_slice(&sb[77..77 + ll]);
@@ -2850,6 +2914,8 @@ impl Fs {
             root_block_count: u64_at(&sb, 56),
             free_blocks: u64_at(&sb, 64),
             flags: u32_at(&sb, 72),
+            id: ids_of(&sb).0,
+            then: ids_of(&sb).1,
             label,
             label_len: ll as u8,
             feat_compat,
@@ -3512,6 +3578,9 @@ fn replay_window(_ctx: &Disk) {}
         sb[FEAT_INCOMPAT_OFF..FEAT_INCOMPAT_OFF + 4].copy_from_slice(&0u32.to_le_bytes());
         let sb_crc = crc32(&sb[..SB_CRC_OFF]);
         sb[SB_CRC_OFF..SB_CRC_OFF + 4].copy_from_slice(&sb_crc.to_le_bytes());
+        let id = new_id(ctx);
+        put_ids(&mut sb, id, 0);
+        if !ctx.visiting.get() { ctx.id.set(id); }
         // Write the superblock to BOTH the primary (LBA 0) and the backup (last LBA) copies.
         if !block_write(ctx, 0, &sb) { return Err("superblock write failed"); }
         if !block_write(ctx, backup_lba, &sb) { return Err("backup superblock write failed"); }
@@ -3581,6 +3650,8 @@ fn replay_window(_ctx: &Disk) {}
             root_block_count,
             free_blocks,
             flags,
+            id,
+            then: 0,
             label: lbl,
             label_len: ll as u8,
             feat_compat: FEAT_COMPAT_BACKUP_SB,
@@ -3652,6 +3723,7 @@ fn replay_window(_ctx: &Disk) {}
             flags: self.flags,
             label_len: self.label_len,
             label: self.label,
+            ids: (self.id, self.then),
             feat_compat: self.feat_compat,
             feat_ro_compat: self.feat_ro_compat,
             feat_incompat: self.feat_incompat,
@@ -3677,6 +3749,7 @@ fn replay_window(_ctx: &Disk) {}
         // Re-stamp the integrity CRC over the updated superblock - now covering the masks (§3.12).
         let sb_crc = crc32(&sb[..SB_CRC_OFF]);
         sb[SB_CRC_OFF..SB_CRC_OFF + 4].copy_from_slice(&sb_crc.to_le_bytes());
+        put_ids(&mut sb, self.id, self.then);
         // Write BOTH copies - primary (LBA 0) and backup (last LBA) - staged in the same
         // transaction, so they commit atomically and the backup never lags the primary.
         if !self.tb_write(ctx, 0, &sb) { return Err("superblock write failed"); }
@@ -6051,14 +6124,25 @@ fn use_drive(ctx: &Disk, vol: &mut Option<Fs>, n: u8) -> Result<(), &'static str
     }
     let here = ctx.drive.get();
     let wanted = if n == here { 0 } else { 1 << n };
-    if marks.next == wanted { return Ok(()); }
+    if marks.next == wanted && marks.chosen().map_or(0, |n| 1 << n) == wanted { return Ok(()); }
     // Another drive is written to by mounting it, which finishes what its own journal holds, and there is room for one. What was open on this one is
     // opened again by whoever had it, as after a restart of `fs`.
     if let Some(f) = vol.as_mut() { f.revoke_all_open(ctx); }
     let done = (0..DISKS_MAX).filter(|m| marks.next & !wanted & 1 << m != 0).try_for_each(|m| mark(ctx, vol, m, 0, FLAG_NEXT))
         .and_then(|()| if wanted == 0 { Ok(()) } else { mark(ctx, vol, n, FLAG_NEXT, 0) });
+    let then = if wanted == 0 || done.is_err() { 0 } else { vol.as_ref().map_or(0, |f| f.id) };
     *vol = None;
     let back = ctx.turn_to(here).and_then(|()| Fs::mount_this(ctx, vol));
+    // The drive in use names it last, and until it does nothing has been chosen.
+    let done = done.and_then(|()| back).and_then(|()| {
+        let f = vol.as_mut().ok_or("it could not be mounted")?;
+        f.then = then;
+        f.begin_txn();
+        let r = f.persist_super(ctx);
+        f.end_txn(ctx, r)?;
+        let _ = f.durable_or_warn(ctx);
+        Ok(())
+    });
     if let Err(e) = back {
         *vol = None;
         ctx.log_fmt(format_args!("fs: the drive in use could not be mounted again ({})", e));
@@ -6084,6 +6168,7 @@ fn mark(ctx: &Disk, vol: &mut Option<Fs>, n: u8, put: u32, take: u32) -> Result<
     let f = vol.as_mut().ok_or("it could not be mounted")?;
     if f.read_only || f.replay_owed.get() { return Err("it cannot be written to"); }
     f.flags = f.flags & !take | put;
+    if f.id == 0 { f.id = new_id(ctx); ctx.id.set(f.id); }
     f.begin_txn();
     let r = f.persist_super(ctx);
     f.end_txn(ctx, r)?;
@@ -6127,7 +6212,7 @@ fn disk_request(ctx: &Disk, vol: &mut Option<Fs>, n: u8, send: &mut dyn FnMut(&[
                 Ok(Some(sb)) => {
                     named(&sb[77..77 + (sb[76] as usize).min(LABEL_MAX)]);
                     free = u64_at(&sb, 64);
-                    match u32_at(&sb, 72) { f if f & FLAG_IN_USE != 0 => DISK_MARKED, f if f & FLAG_NEXT != 0 && vol.is_some() => DISK_NEXT, _ => DISK_OURS }
+                    match u32_at(&sb, 72) { f if f & FLAG_IN_USE != 0 => DISK_MARKED, f if f & FLAG_NEXT != 0 && vol.as_ref().is_some_and(|v| v.then != 0 && v.then == ids_of(&sb).0) => DISK_NEXT, _ => DISK_OURS }
                 }
                 _ => DISK_OURS,
             },
