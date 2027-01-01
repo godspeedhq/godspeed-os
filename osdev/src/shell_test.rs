@@ -620,10 +620,24 @@ pub fn run(image_path: &Path, smp: u32) {
     send(&mut write_half, b"\x1b[5~");
     let s5 = collect_until(&buf, &mut cursor, FRAME_END, Duration::from_secs(10)).unwrap_or_default();
     check!(s5.contains("scrollback"), "scrollback: PgUp at the prompt opens the view");
+    // A TERMINAL'S ANSWER IS NOT KEYS (`backlog/fixed/264`). Forty bytes, each of which once drew the page again, with a press waiting
+    // behind them all. The page moves once, for the press, and is drawn once.
+    const ANSWER: &[u8] = b"\x1b[?61;4;6;7;14;21;22;23;24;28;32;42;52c";
+    send(&mut write_half, ANSWER);
+    send(&mut write_half, b"\x1b[A");
+    let moved = collect_until(&buf, &mut cursor, FRAME_END, Duration::from_secs(10)).unwrap_or_default();
+    let more = collect_until(&buf, &mut cursor, FRAME_END, Duration::from_secs(2));
+    check!(moved.contains("[up/down] line") && more.is_none(), "scrollback: a terminal's answer draws nothing, and the press after it is drawn once");
     // Esc leaves as well, like `help` and `docs`.
     send(&mut write_half, b"\x1b");
     let s6 = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(10));
     check!(s6.is_some(), "scrollback: Esc also leaves");
+    // And at the prompt none of it is typed.
+    send(&mut write_half, ANSWER);
+    send(&mut write_half, b"echo zz-only-this\r");
+    let typed = collect_until(&buf, &mut cursor, b"\nzz-only-this", Duration::from_secs(10)).unwrap_or_default();
+    check!(!typed.is_empty() && !typed.contains("52c") && !typed.contains(";4;"), "prompt: a terminal's answer is not typed onto the line");
+    let _ = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(10));
 
     // WHAT IS ON THE SCREEN IS PART OF IT (`backlog/fixed/259`). It was not, so PgUp skipped a whole screen, and leaving the view left an empty one.
     // The line typed is not the marker: what `echo` prints begins a row, and the typed one does not.
@@ -1671,7 +1685,8 @@ pub fn run(image_path: &Path, smp: u32) {
     let rows = r.lines().filter(|l| ["kernel", "service", "library", "crate", "build", "font", "firmware", "bootloader"]
         .iter().any(|k| l.trim_end().ends_with(&format!(" {k}")))).count();
     check!(rows > 90 && r.contains(&format!("{rows} components")), "about sbom: every component, and the count it gives");
-    check!(r.lines().any(|l| l.starts_with("limine") && l.contains("BSD-2-Clause")) && !r.contains("brcm43455"),
+    // The last of the components, so what follows its name is its row, whatever a log line did to it. (`limine` is a crate's name too.)
+    check!(r.rsplit_once("\nlimine").is_some_and(|(_, row)| row.contains("BSD-2-Clause") && row.contains("bootloader")) && !r.contains("brcm43455"),
            "about sbom: the x86 bootloader is listed and the Pi 4's firmware is not");
     let r = say("about sbom | count");
     check!(r.lines().any(|l| l.trim() == rows.to_string()) && !r.contains("truncated"),

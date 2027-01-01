@@ -135,6 +135,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [260](fixed/260-a-utility-that-speaks-at-once-is-taken-for-refused.md) A utility that speaks at once is taken for refused: FIXED
 - [261](fixed/261-a-driver-for-a-device-the-machine-has-not-got.md) A driver for a device the machine has not got fails with `InvalidArgument`: FIXED
 - [262](262-one-utility-many-drivers.md) One utility cannot ask whichever driver the machine has: OPEN
+- [264](fixed/264-a-terminals-answer-is-taken-for-keys.md) A terminal's answer is taken for keys: FIXED
 - [263](fixed/263-a-dying-driver-could-take-the-stick-bus-back.md) T630: a driver being killed could take the memory sticks' bus back: FIXED
 - [204](fixed/204-x201-a-package-that-needs-a-usb-driver-was-not-started-at-boot.md) X201: a package that needs a USB device's driver was not started at boot: FIXED
 - [206](fixed/206-a-small-register-window-began-at-its-page.md) a register window smaller than a page began at the start of the page

@@ -182,6 +182,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     let mut scroll_said = false;
     // Passes that ended with the escape parser mid-sequence. See the watch in the loop.
     let mut stranded: u64 = 0;
+    let mut stranded_owed = None;
     // ADAPTIVE PAINT CADENCE, derived from what a paint actually costs on THIS display.
     //
     // A full repaint costs the same whether it shows one new line or sixteen, so batching longer is
@@ -359,12 +360,15 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         let esc = term.esc_state();
         if esc != 0 {
             stranded += 1;
-            if stranded <= 5 || stranded % 64 == 0 {
-                ctx.log_fmt(format_args!(
-                    "console: escape parser mid-sequence (state {}) at end of pass {} - {} passes so far",
-                    esc, passes, stranded
-                ));
-            }
+            if stranded <= 5 || stranded % 64 == 0 { stranded_owed = Some((esc, passes)); }
+        } else if let Some((esc, at)) = stranded_owed.take() {
+            // SAID ONCE THE SEQUENCE IS WHOLE, and not in the middle of it. A log line goes to the serial line the sequence is
+            // still on: `ESC [` and then this line's `c` is the question "what terminal are you", which the terminal at the
+            // other end answers with 40 bytes that look typed (`backlog/fixed/264`). The next byte drawn ends any sequence.
+            ctx.log_fmt(format_args!(
+                "console: escape parser mid-sequence (state {}) at end of pass {} - {} passes so far",
+                esc, at, stranded
+            ));
         }
         let t0 = gs::driver::wait::Since::now(&ctx);
         let whole = term.flush();

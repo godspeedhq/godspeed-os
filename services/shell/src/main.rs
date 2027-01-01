@@ -1228,33 +1228,57 @@ fn read_escape_byte(ctx: &ShellCtx) -> Option<u8> {
     None
 }
 
+/// One CSI sequence, read to its end.
+struct Csi {
+    /// Its number, or the last of them.
+    param: u16,
+    have_param: bool,
+    /// It began with a mark such as `?`: what a terminal ANSWERS with, and never a key.
+    answer: bool,
+    fin: u8,
+}
+
+/// Read what follows `ESC [`, all of it, whatever it is.
+///
+/// A terminal asked what it is answers with some 40 bytes, `ESC [ ? 61 ; 4 ; ... c`, on the line the keys come by. Every
+/// reader here once stopped at the `?` or after eight bytes and took the rest for keys (`backlog/fixed/264`). Bounded: a sequence
+/// that never ends is given up.
+fn read_csi(ctx: &ShellCtx) -> Csi {
+    const CSI_MAX: usize = 96;
+    const NONE: Csi = Csi { param: 0, have_param: false, answer: false, fin: 0 };
+    let mut k = NONE;
+    let mut begun = false;
+    for _ in 0..CSI_MAX {
+        let c = ctx.console_read();
+        match c {
+            b'0'..=b'9' => {
+                k.have_param = true;
+                k.param = k.param.saturating_mul(10).saturating_add((c - b'0') as u16);
+            }
+            // The numbers of a sequence with more than one run together, as they always have: no key here has two.
+            b';' | b':' | 0x20..=0x2F => {}
+            0x3C..=0x3F => k.answer = true,
+            // A key pressed while an answer was coming in: the answer is lost, and the key is what counts.
+            0x1B => { k = NONE; begun = true; continue; }
+            b'[' | b'O' if begun => {}
+            _ => { k.fin = c; return k; }
+        }
+        begun = false;
+    }
+    k
+}
+
 /// Handle a CSI sequence (everything after `ESC [`). Reads the optional numeric
 /// parameter and the final byte, then dispatches the key. Covers the arrows (history +
 /// cursor), Home/End, and the `~`-terminated navigation keys (Insert/Delete/Home/End/
 /// PageUp/PageDown) and function keys an extended keyboard sends. Unknown sequences are
-/// consumed and ignored - never smeared onto the line. Bounded: a final byte must arrive
-/// within `CSI_MAX` bytes or we stop (defensive against a malformed serial stream).
+/// consumed and ignored - never smeared onto the line ([`read_csi`]).
 ///
 /// The `SCROLL_*` action bytes that used to sit here are gone with the code that sent them: the
 /// shell no longer drives the console's view, it opens `scrollback` and reads the ring as data.
 fn handle_csi(ctx: &ShellCtx, line: &mut Line, hist: &mut History, nav: &mut usize) -> bool {
-    const CSI_MAX: usize = 8;
-    let mut param: u16 = 0;
-    let mut have_param = false;
-    let mut final_byte = 0u8;
-    for _ in 0..CSI_MAX {
-        let c = ctx.console_read();
-        if c.is_ascii_digit() {
-            have_param = true;
-            param = param.saturating_mul(10).saturating_add((c - b'0') as u16);
-        } else if c == b';' {
-            // Multi-parameter (e.g. modified keys): we only act on the first; keep reading.
-            continue;
-        } else {
-            final_byte = c; // 0x40..=0x7E terminates a CSI
-            break;
-        }
-    }
+    let Csi { param, have_param, answer, fin: final_byte } = read_csi(ctx);
+    if answer { return false; }
     match final_byte {
         b'A' => { // Up - older command
             if *nav > 0 {
@@ -8084,14 +8108,8 @@ enum HelpKey { Up, Down, PageUp, PageDown, Top, End }
 
 /// The body of an escape sequence, as a browser key.
 fn help_csi(ctx: &ShellCtx) -> Option<HelpKey> {
-    let mut param: u16 = 0;
-    let mut fin = 0u8;
-    for _ in 0..8 {
-        let c = ctx.console_read();
-        if c.is_ascii_digit() { param = param.saturating_mul(10).saturating_add((c - b'0') as u16); }
-        else if c == b';' { continue; }
-        else { fin = c; break; }
-    }
+    let Csi { param, answer, fin, .. } = read_csi(ctx);
+    if answer { return None; }
     match fin {
         b'A' => Some(HelpKey::Up),
         b'B' => Some(HelpKey::Down),
@@ -8352,32 +8370,38 @@ fn scrollback_show(ctx: &ShellCtx, depth: u8, at_prompt: Option<usize>, t: &mut 
     let mut top = if at_prompt.is_some() { total.saturating_sub(body * 2) } else { max_top };
 
     term::print(ctx, "\x1b[?25l");
+    // What is on the screen. A key that moves nothing draws nothing: a page costs 60 ms on a laptop and 130 on a serial line,
+    // and the next press waited behind every one of them.
+    let mut drawn = None;
     loop {
         top = top.min(max_top);
-        term::print(ctx, "\x1b[H");
-        term::print_fmt(ctx, format_args!(
-            "scrollback {} - what has scrolled off the screen\x1b[K\n", UTIL_VERSION));
+        if drawn != Some(top) {
+            term::print(ctx, "\x1b[H");
+            term::print_fmt(ctx, format_args!(
+                "scrollback {} - what has scrolled off the screen\x1b[K\n", UTIL_VERSION));
 
-        // PAINT ONLY. No request is made anywhere in this loop, which is the whole point.
-        let mut frame = FrameBuf::new();
-        let end = (top + body).min(total);
-        for r in top..end {
-            let text = t.line(r);
-            // Clipped, never wrapped: a wrapped line pushes every row below it down and makes the
-            // count in the status line a lie about what is on the screen.
-            let fits = text.char_indices().nth(clip).map_or(text.len(), |(i, _)| i);
-            frame.put(ctx, &text.as_bytes()[..fits]);
-            if fits < text.len() { frame.put(ctx, b">"); }
-            frame.put(ctx, b"\x1b[K\n");
+            // PAINT ONLY. No request is made anywhere in this loop, which is the whole point.
+            let mut frame = FrameBuf::new();
+            let end = (top + body).min(total);
+            for r in top..end {
+                let text = t.line(r);
+                // Clipped, never wrapped: a wrapped line pushes every row below it down and makes the
+                // count in the status line a lie about what is on the screen.
+                let fits = text.char_indices().nth(clip).map_or(text.len(), |(i, _)| i);
+                frame.put(ctx, &text.as_bytes()[..fits]);
+                if fits < text.len() { frame.put(ctx, b">"); }
+                frame.put(ctx, b"\x1b[K\n");
+            }
+            for _ in end - top..body { frame.put(ctx, b"\x1b[K\n"); }
+            frame.flush(ctx);
+
+            term::print_fmt(ctx, format_args!(
+                "[ {}-{} of {}{} ]  [up/down] line  [PgUp/PgDn] page  [Home/End] ends  [q] quit",
+                top + 1, end, total,
+                if t.short { ", truncated" } else if t.aged { ", older lines aged out" } else { "" }));
+            term::print(ctx, "\x1b[J");
+            drawn = Some(top);
         }
-        for _ in end - top..body { frame.put(ctx, b"\x1b[K\n"); }
-        frame.flush(ctx);
-
-        term::print_fmt(ctx, format_args!(
-            "[ {}-{} of {}{} ]  [up/down] line  [PgUp/PgDn] page  [Home/End] ends  [q] quit",
-            top + 1, end, total,
-            if t.short { ", truncated" } else if t.aged { ", older lines aged out" } else { "" }));
-        term::print(ctx, "\x1b[J");
 
         let c = ctx.console_read();
         match c {
@@ -8562,15 +8586,8 @@ enum PagerKey { LineUp, LineDown, PageUp, PageDown, Top, Bottom, Other }
 /// Parse the body of an escape sequence (after `ESC [` or `ESC O`) into a `PagerKey`.
 /// Mirrors `handle_csi`'s reader but maps to scrolling: arrows, Home/End, PageUp/Down.
 fn pager_csi(ctx: &ShellCtx) -> PagerKey {
-    const CSI_MAX: usize = 8;
-    let mut param: u16 = 0;
-    let mut final_byte = 0u8;
-    for _ in 0..CSI_MAX {
-        let c = ctx.console_read();
-        if c.is_ascii_digit() { param = param.saturating_mul(10).saturating_add((c - b'0') as u16); }
-        else if c == b';' { continue; }
-        else { final_byte = c; break; }
-    }
+    let Csi { param, answer, fin: final_byte, .. } = read_csi(ctx);
+    if answer { return PagerKey::Other; }
     match final_byte {
         b'A' => PagerKey::LineUp,
         b'B' => PagerKey::LineDown,
@@ -26856,14 +26873,8 @@ fn edit_save(ctx: &ShellCtx, ed: &mut Editor) -> bool {
 /// Decode a CSI sequence (after `ESC [`) into an editor cursor/edit action. Mirrors the shell's
 /// line-editor `handle_csi`, but the actions move the document cursor instead of the prompt.
 fn edit_csi(ctx: &ShellCtx, ed: &mut Editor) {
-    let mut param: u16 = 0;
-    let mut fb = 0u8;
-    for _ in 0..8 {
-        let c = ctx.console_read();
-        if c.is_ascii_digit() { param = param.saturating_mul(10).saturating_add((c - b'0') as u16); }
-        else if c == b';' { continue; }
-        else { fb = c; break; }
-    }
+    let Csi { param, answer, fin: fb, .. } = read_csi(ctx);
+    if answer { return; }
     match fb {
         b'A' => ed.move_up(ctx),
         b'B' => ed.move_down(ctx),
@@ -30150,9 +30161,7 @@ fn read_confirm(ctx: &ShellCtx) -> bool {
                 // A nav key (arrow / Home: ESC [ ... or ESC O ...) - a confirm does not navigate, so drain
                 // the rest of the sequence (to its final byte, 0x40..=0x7e) and ignore it, so no stray bytes
                 // leak into the answer. The sequence's bytes are already queued (atomic keyboard push).
-                Some(b'[') | Some(b'O') => {
-                    for _ in 0..8 { let c = ctx.console_read(); if (0x40..=0x7e).contains(&c) { break; } }
-                }
+                Some(b'[') | Some(b'O') => { let _ = read_csi(ctx); }
                 Some(_) => {} // ESC + a lone byte: ignore both, keep waiting for y/n
             }
             _ => {}

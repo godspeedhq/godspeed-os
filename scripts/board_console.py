@@ -98,6 +98,28 @@ def refusal(line):
     return None
 
 
+class Unasked:
+    """What the board printed, without the questions a terminal would answer.
+
+    The answer to one arrives as if it had been typed, and would be sent to the board. A board asks none on purpose: a log line
+    that begins with `c` after half a sequence is one, `ESC [` and then `c`, and 40 bytes came back (`backlog/fixed/264`).
+    """
+    ASKS = re.compile(r"\x1b(?:\[[0-9;:<=>?]*[ -/]*([cnx])|\[[0-9;:<=>?]*\$p|\[>[0-9]*q|Z)|\x05")
+    PART = re.compile(r"\x1b(?:\[[0-9;:<=>?]*[ -/]*)?$")
+
+    def __init__(self):
+        self.held = ""
+
+    def feed(self, text):
+        text = self.held + text
+        part = self.PART.search(text)
+        # Half of one waits for the rest. One that never ends is not waited for: 64 is longer than any of these.
+        cut = part.start() if part and len(text) - part.start() < 64 else len(text)
+        self.held = text[cut:]
+        # The letter is kept: it is the first of the line that ended the sequence.
+        return self.ASKS.sub(lambda m: m.group(1) or "", text[:cut])
+
+
 class Cleaner:
     """Drops escape sequences and control bytes from a stream, whatever the chunks it arrives in."""
 
@@ -379,8 +401,9 @@ class Console:
         # Decoded here, not written as bytes: Python's console writer never returns from a write that ends part
         # way through a UTF-8 character, and a board prints raw bytes.
         text = codecs.getincrementaldecoder("utf-8")("replace")
+        asked = Unasked()
         while True:
-            sys.stdout.write(text.decode(self.screen.get()))
+            sys.stdout.write(asked.feed(text.decode(self.screen.get())))
             sys.stdout.flush()
 
     def run_port(self):
