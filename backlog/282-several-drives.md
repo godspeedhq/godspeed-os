@@ -1,6 +1,6 @@
 # 282. Several drives: names from the hardware, one in use, and what each holds
 
-**Status: OPEN.** 2027-01-01. Steps 1 and 2 of [what to build](#what-to-build) are written. The first SATA port that has a disk is still the machine's storage, so one put in an earlier
+**Status: OPEN.** 2027-01-01. Steps 1 and 2 of [what to build](#what-to-build) are built. The first SATA port that has a disk is still the machine's storage, so one put in an earlier
 socket takes the first one's place without a word, and `drives use` can only say which one that is.
 
 ## The list
@@ -74,13 +74,32 @@ somebody wants it there (`backlog/150`), so a drive that only holds files loses 
   `/` would be two trees joined, which is mounting.
 - Putting the system in again, or a newer one, writes its own part only.
 
-**Another system's disk can have several parts.** The first step reads the largest one that it knows, as `ssd:`. How the others are reached is not decided.
+**Another system's disk can have several parts** (decided 2027-01-01, not built). `drives show` lists them, and a part is reached by its number after a dot:
+
+<!-- doc-command-ok: a mock-up of what is not built -->
+```
+gsh> drives show ssd2
+  PART  FORMAT   SIZE         LABEL
+  1     FAT32    100 MiB      -
+  2     NTFS     228300 MiB   Windows
+  3     NTFS     530 MiB      -
+gsh> cd ssd2.2:Users
+```
+
+- Parts are counted from 1, in the order of the drive's own table. `1.2:` is the same place, by the drive's number.
+- `ssd2:` with no part is the largest one that can be read.
+- A label finds its part, whichever drive that is on, and two with the same one are refused, as for drives. The prompt is `gsh:ssd2.2>`.
+- **Only files are reached so.** `drives flash` and `drives reset` take a whole drive and refuse a part, so that a mistyped number erases nothing.
+
+**There is no `drives partition`.** The two needs for one are met: `drives flash` for files, and `os install` for the system. Sizes chosen beforehand leave one part full and another empty. To
+share a drive with another system, its files have to be made smaller first, which its own tools do. What may come, when somebody needs it, is `drives flash` or `os install` into space that is
+already empty.
 
 ## What to build
 
 1. **Built 2027-01-01.** `drives flash` writes the table, with GSFS in a part of its own (`services/fs/src/parts.rs`, `docs/persistence.md` 6.19), on a drive of 1 GiB or more. In QEMU on a 120,000 MiB
    drive: formatted twice, read after a restart with its first table damaged, reset. The X201's disk, flashed the old way, was read and checked with it: 966 files, none bad. Not yet done to a real disk.
-2. **Written 2027-01-01.** `block-driver` finds every SATA disk, up to 8, and serves each by its number, with memory of its own. `drives` and its records list them by name and model, with what each
+2. **Built 2027-01-01**, and tried in QEMU with three disks and a disc, and on the X201 and the T630, which have one disk each. `block-driver` finds every SATA disk, up to 8, and serves each by its number, with memory of its own. `drives` and its records list them by name and model, with what each
    holds. Nothing but drive 0 can be changed, checked or opened by a path, and that is said.
    - The first disk is found at the start, as before. The others are looked for when somebody asks for the list, so a start is no slower, and a disk plugged in later is found too.
    - **One that lets a command run out of time is left alone** until the list is asked for again. While that one command runs, the others do wait: the driver does one thing at a time.

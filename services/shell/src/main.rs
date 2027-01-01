@@ -30255,7 +30255,7 @@ struct DiscHere {
     status: &'static str,
     mib: Option<u64>,
     label: [u8; 32],
-    drive: [u8; 24],
+    drive: [u8; 25],
 }
 impl DiscHere {
     /// The drive's own maker and model.
@@ -30276,8 +30276,11 @@ fn disc_here(ctx: &ShellCtx) -> Option<DiscHere> {
         gs::task::sleep_ms(ctx, 100);
         d = fs.disc().ok()?;
     }
-    let mut here = DiscHere { status: "", mib: None, label: [b' '; 32], drive: [b' '; 24] };
-    for (to, c) in here.drive.iter_mut().zip(d.drive().bytes()) { *to = if (0x20..0x7F).contains(&c) { c } else { b'?' }; }
+    let mut here = DiscHere { status: "", mib: None, label: [b' '; 32], drive: [b' '; 25] };
+    // Its maker is in the first 8 letters and its model in the others, which run together when the maker's name has all 8.
+    let (maker, model) = d.drive().as_bytes().split_at(d.drive().len().min(8));
+    let maker = maker.trim_ascii_end();
+    for (to, &c) in here.drive.iter_mut().zip(maker.iter().chain(b" ").chain(model)) { *to = if (0x20..0x7F).contains(&c) { c } else { b'?' }; }
     here.status = match d.state {
         DiscState::NoDrive => return None,
         DiscState::Empty => "empty",

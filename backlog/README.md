@@ -147,6 +147,8 @@ stays in CLAUDE.md and is not a backlog item.
 - [276](276-a-stick-from-another-system-cannot-be-read.md) A stick from Windows, a Mac or a camera cannot be read, and is called "not formatted": OPEN
 - [282](282-several-drives.md) Several drives: names from the hardware, one in use, and what each holds
 - [284](284-a-served-folder-used-as-a-drive.md) A folder served by another GodspeedOS machine, used as a drive
+- [285](285-there-are-no-users-yet.md) There are no users yet: a person is a folder and a set of capabilities
+- [286](286-one-refused-read-by-the-t630s-network-card-at-start.md) T630: the network card makes one read that the IOMMU refuses, at each start
 - [283](fixed/283-the-prompt-does-not-say-that-you-are-on-another-drive.md) The prompt does not say that you are on another drive
 - [281](fixed/281-an-installed-utility-did-not-say-its-version.md) An installed utility did not say its version
 - [277](277-x201-the-movement-sensor.md) X201: the movement sensor: OPEN, designed
