@@ -97,6 +97,8 @@ pub struct Ids { id: [(u16, u16); IDS_MAX], n: usize }
 
 impl Ids {
     pub const NONE: Ids = Ids { id: [(0, 0); IDS_MAX], n: 0 };
+    /// Any device of a class, as `usbdev::any_of` has it: no maker has the number 0.
+    fn any_of(class: u8) -> Ids { let mut a = Ids::NONE; a.id[0] = (0, class as u16); a.n = 1; a }
     pub fn is_empty(&self) -> bool { self.n == 0 }
     pub fn iter(&self) -> impl Iterator<Item = (u16, u16)> + '_ { self.id[..self.n].iter().copied() }
     pub fn has(&self, id: (u16, u16)) -> bool { self.iter().any(|x| x == id) }
@@ -134,7 +136,8 @@ impl Ids {
 impl core::fmt::Display for Ids {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         for (i, (v, d)) in self.iter().enumerate() {
-            write!(f, "{}{:04x}:{:04x}", if i > 0 { " or " } else { "" }, v, d)?;
+            let or = if i > 0 { " or " } else { "" };
+            if v == 0 { write!(f, "{}any USB stick or disk", or)?; } else { write!(f, "{}{:04x}:{:04x}", or, v, d)?; }
         }
         Ok(())
     }
@@ -191,8 +194,8 @@ pub struct Contract {
     pub console_push: bool,
     /// `hw_usb_class`: a USB DISK, by its interface class - `08`, mass storage, the one class the USB hosts report
     /// (`usbdev::STORAGE`). The supervisor grants a USB host named in `ipc_send` while that host reports a disk bound,
-    /// and none where this machine has the PCI device the contract also names. SYSTEM-ONLY (operator, 2026-12-06):
-    /// it is the system's one disk, the stick `fs` keeps its files on, and no package is given it.
+    /// and none where this machine has the PCI device the contract also names. A driver PACKAGE that names it is for any
+    /// stick or disk a host has bound for a driver of its own (2027-01-02), which the one the system keeps its files on never is.
     pub usb_class: Option<u8>,
     /// `hw_confine`: whether its PCI device is to be confined by the IOMMU where one can (CLAUDE.md 6.4). True unless
     /// the contract says `false`, which is SYSTEM-ONLY (operator, 2026-12-04): honoured only for a built-in the
@@ -584,7 +587,7 @@ pub fn package(ctx: &ServiceContext, publisher: &str, name: &str, version: &str,
         return Err(text(format_args!("contract.toml is not the contract the manifest names")));
     }
     let ctext = core::str::from_utf8(&c[..cl]).map_err(|_| text(format_args!("contract.toml is not text")))?;
-    let (cname, cver, requested) = contract(ctext)?;
+    let (cname, cver, mut requested) = contract(ctext)?;
     if cname != name || cver != version {
         return Err(text(format_args!("the contract names another service or version than the package")));
     }
@@ -616,8 +619,13 @@ pub fn package(ctx: &ServiceContext, publisher: &str, name: &str, version: &str,
     if requested.net_frames && !requested.usb.is_empty() {
         return Err(text(format_args!("its contract says net_frames and names a USB device - a package can carry the network only from a card that is not on USB")));
     }
-    if requested.usb_class.is_some() {
-        return Err(text(format_args!("its contract asks for hw_usb_class, the USB disk the system keeps its files on - that is the system's storage driver's alone, and no package is given it")));
+    // Any stick, where a package must name one model with `hw_usb`. The disk the system keeps its files on is not among them: the host that
+    // has it serves it itself, and never reports it for a driver of its own (`usbdev::STORAGE`).
+    if let Some(class) = requested.usb_class {
+        if man.kind != Kind::Driver || !requested.usb.is_empty() {
+            return Err(text(format_args!("its contract asks for hw_usb_class, any USB stick or disk - that is for a driver, in place of hw_usb and not beside it")));
+        }
+        requested.usb = Ids::any_of(class);
     }
     if !requested.confine {
         return Err(text(format_args!("its contract asks not to be confined by the IOMMU (hw_confine = false) - only a built-in driver with a recorded reason may be, and no package is")));

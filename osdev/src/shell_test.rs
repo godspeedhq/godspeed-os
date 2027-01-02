@@ -13656,6 +13656,8 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     }; }
     let disk = std::fs::canonicalize(persist_path).unwrap_or_else(|_| std::path::PathBuf::from(persist_path));
     let disk_str = disk.to_string_lossy().replace('\\', "/");
+    // The test key `kind-any` is signed with.
+    const ANY_KEY: &str = "ed25519:d3bf7df7281cf20879a57d0a66bd9ea62b1fa7182941c193417104e802abaf68";
     const KEY: &str = "ed25519:7721d3618c7946587c59ce0693e08876368b5cc371f06105953e68d1a1396b3d";
     // The stick on the USB 2.0 controller: a blank megabyte, since only its INQUIRY answer is read.
     let stick = "build/tests/ehci_stick.img";
@@ -14249,6 +14251,8 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     let _ = collect_until(&buf, &mut cursor, b"on root port 3 bound", Duration::from_secs(30));
     // The supervisor's report of it is a later line, which the check below reads too.
     let _ = collect_until(&buf, &mut cursor, b"46f4:0001 attached on ehci", Duration::from_secs(30));
+    // And the screen says it after that.
+    let _ = collect_until(&buf, &mut cursor, b"nothing here drives it (ehci)", Duration::from_secs(10));
     let log = String::from_utf8_lossy(&buf.lock().unwrap()).to_string();
     let moved = log.rfind("ehci: root port 1 is empty").map(|i| &log[i..]).unwrap_or("");
     check!(moved.contains("ehci: USB device 46f4:0001 on root port 3 bound for a driver of its own")
@@ -14286,6 +14290,19 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
            "a high-speed device this host does not bind is moved off address 0");
     check!(beside.contains("ehci: USB device 46f4:0001 on root port 4 bound for a driver of its own"),
            "and a device plugged in after it is read as itself and bound, not answered for by the one not bound");
+
+    // ANY STICK (`hw_usb_class = "08"`): `kind-any` names no model. Another package has the disk beside it, so it is given the one that is free.
+    let _ = run!(b"godspeed install /users/kind-uas-0.1.0.gsp yes\r", 240);
+    let _ = run!(format!("godspeed trust add godspeed {ANY_KEY} yes\r").as_bytes(), 60);
+    let any = run!(b"godspeed install /users/kind-any-0.1.0.gsp yes\r", 240);
+    let _ = collect_until(&buf, &mut cursor, b"kind-any: drove", Duration::from_secs(30));
+    let log = String::from_utf8_lossy(&buf.lock().unwrap()).to_string();
+    check!(any.contains("any USB stick or disk"), "a package for any stick is asked about in those words");
+    check!(log.contains("kind-any: drove 46f4:0001 through ehci - INQUIRY 36 bytes: vendor \"QEMU\""),
+           "and is given the stick that no other package drives");
+    let out = run!(b"godspeed uninstall godspeed/kind-any yes\r", 120);
+    check!(out.contains("uninstalled"), "kind-any uninstalls");
+    let _ = run!(format!("godspeed trust remove godspeed {ANY_KEY}\r").as_bytes(), 60);
 
     // THE HARDWARE CARD'S PACKAGE, in QEMU: `kind-rtl` uses the RTL8168's interrupt and DMA, and QEMU has no RTL8168 -
     // its e1000 has no MSI, so no interrupt is routed either. What QEMU can show is the path to it: a driver asking

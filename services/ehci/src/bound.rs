@@ -290,7 +290,7 @@ impl Host {
     fn state(&self) -> usbdev::Report {
         let mut r = usbdev::Report::new(self.me);
         for b in self.dev.iter().flatten() {
-            r.push(usbdev::Bound { gen: b.gen, vid: b.vid, pid: b.pid }); // as many places as this table
+            r.push(usbdev::Bound { gen: b.gen, vid: b.vid, pid: b.pid, class: b.class }); // as many places as this table
         }
         r
     }

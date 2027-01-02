@@ -715,7 +715,7 @@ pub fn answer_absent(ctx: &ServiceContext, from: &Request) -> bool {
 /// there is nothing to start (none today: every image with `xhci` embeds `wifi-usb` since section 27 of
 /// `docs/wifi-usb.md`).
 pub fn report_device(ctx: &ServiceContext, radio: Option<&Radio>) {
-    let r = usbdev::Report::one(usbdev::HOST_XHCI, radio.map(|r| usbdev::Bound { gen: r.gen, vid: r.vid(), pid: r.pid() }));
+    let r = usbdev::Report::one(usbdev::HOST_XHCI, radio.map(|r| usbdev::Bound { gen: r.gen, vid: r.vid(), pid: r.pid(), class: 0xFF }));
     let (b, n) = usbdev::encode(&r);
     let msg = Message::from_bytes(&b[..n]);
     let sent = gs::ipc::try_send(ctx, SUPERVISOR, &msg).is_ok()

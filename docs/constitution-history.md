@@ -1459,6 +1459,14 @@ rule in the same change, with its date added to that section's History line.
 > no longer to `wifi-usb`. The Raspberry Pi 2's USB host is also its network card, so its USB driver packages were asked the network question for reaching it;
 > they no longer do, and the question is the contract's alone on every board. No syscall, privilege or kernel change.
 
+> **Amendment 2027-01-02 (backlog/276), 14.1 item 5: a driver package may ask for any USB stick or disk.** A package named its USB
+> device by maker and part, so one that reads sticks read only the models its author had listed, and nobody can list every stick.
+> `hw_usb_class = "08"`, until now the system storage driver's alone, may be named by a driver package in place of `hw_usb`. It is
+> given ONE device, the first a host has bound for a driver of its own that no other package drives, by a capability to that
+> device and nothing else, as before, and the operator is asked at install in those words. The disk the system keeps its files on
+> cannot be given: the host that has it serves it itself and never reports it for a driver. Where a package names a stick's own model,
+> that one is given the stick when it is plugged in.
+
 ## 14.4 Supervisor API
 
 > **Amendment 2026-12-13 (backlog/fixed/118): the supervisor asks whether a command's sender holds `service_control`.**

@@ -693,10 +693,12 @@ impl Installed {
     /// Host `host` has bound a device it had not bound before, or bound it afresh. True when an installed package
     /// drives that device - it is started now if it is not running, and the caller starts no built-in driver for it.
     pub fn usb_arrived(&mut self, ctx: &ServiceContext, host: u8, dev: usbdev::Bound) -> bool {
-        let usbdev::Bound { gen, vid, pid } = dev;
+        let usbdev::Bound { gen, vid, pid, class } = dev;
         // Of two alike, a package drives the first: this is the other.
         if self.usb.get(host as usize).and_then(|r| r.of((vid, pid))) != Some(&dev) { return false; }
-        let Some(i) = self.e.iter().position(|x| x.is_some_and(|x| x.usb_named.has((vid, pid)))) else { return false };
+        // One that names this very model comes before one for any device of its class.
+        let names = |id| self.e.iter().position(|x| x.is_some_and(|x| x.usb_named.has(id)));
+        let Some(i) = names((vid, pid)).or_else(|| names(usbdev::any_of(class))) else { return false };
         let Some(mut e) = self.e[i] else { return false };
         if alive(ctx, e.name()) {
             if e.usb == Some((vid, pid)) && e.usb_gen == gen { return true; }
@@ -1139,8 +1141,11 @@ impl Installed {
             }
             self.usb_of(pkg, named, named.first());
             // The host that HAS its device - on a PC, `xhci` or `ehci` - not one named in advance.
-            let Some((h, (vid, pid))) = named.iter().find_map(|d| self.host_of(d).map(|h| (h, d))) else {
-                ctx.log_fmt(format_args!("supervisor: installed {} {} checked from disk - it starts when a USB host reports its USB device {}",
+            // Not one that another package drives: of several sticks, one that names any of them is given the first that is free.
+            let free = |b: &&usbdev::Bound| !self.e.iter().flatten().any(|x| x.name() != pkg && x.usb == Some((b.vid, b.pid)));
+            let Some((h, usbdev::Bound { vid, pid, .. })) = named.iter().find_map(|d| (0u8..).zip(&self.usb).find_map(|(h, r)|
+                r.iter().filter(|b| b.is(d)).find(free).map(|b| (h, *b)))) else {
+                ctx.log_fmt(format_args!("supervisor: installed {} {} checked from disk - it starts when a USB host reports its device: {}",
                     pkg, version, named));
                 return Ok(((utility, app), None, (false, 0)));
             };

@@ -134,7 +134,7 @@
         },
         "hw_usb_class": {
           "type": "string",
-          "description": "SYSTEM-ONLY: the system's storage driver's USB disk, by interface class - `08`, mass storage, the one class the USB hosts report (the supervisor's contract reader refuses any other, naming it). The supervisor grants a USB host named in `ipc_send` only while that host reports a disk bound, and none where the machine has the PCI device the contract also names (docs/driver-library.md, \"`block-driver`'s USB host from the device report\", 2026-12-06). A package that asks for it is refused."
+          "description": "A USB disk or stick of any make, by interface class - `08`, mass storage, the one class there is a use for (the contract reader refuses any other, naming it). For an INSTALLED driver package, in place of `hw_usb` and not beside it: it is given the first one that a USB host has bound for a driver of its own and no other package drives, one at a time, through `gs::driver::bus`. The disk the system keeps its files on is never among them: its host serves it itself. For the system's storage driver: the supervisor grants it a USB host named in `ipc_send` only while that host reports a disk bound, and none where the machine has the PCI device the contract also names (docs/driver-library.md, \"`block-driver`'s USB host from the device report\", 2026-12-06)."
         },
         "hw_clock_hz": {
           "type": "integer",

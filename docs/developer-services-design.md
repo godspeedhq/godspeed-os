@@ -1259,7 +1259,7 @@ rest is `feat/driver-packages` (2026-10-23):
   supervisor reads a running driver package's contract from the disk again and stands the in-tree driver down
   once more. What the in-tree driver's CLIENTS do is unchanged: they reach it by name, and the package has its
   own name, so `net-stack` does not talk to a package that took the NIC.
-- **A USB device**: `hw_usb = "0403:6001"`, by vendor and product, instead of a PCI class. A USB device has no
+- **A USB device**: `hw_usb = "0403:6001"`, by vendor and product, instead of a PCI class, or `hw_usb_class = "08"`, any one stick or disk (since 2027-01-02). A USB device has no
   registers of its own, so the package is the CLIENT of the host that binds it: `xhci` and `dwc2` bind, beside the
   WiFi dongle, any device whose first interface is vendor-specific (class 0xFF), and `ehci` up to eight, of any class but a hub, a HID or a disk (since 2026-12-30;
   `docs/usb-device-drivers.md` 4c), and each reports it as the dongle is reported (`usbdev`, naming the host); the supervisor starts the package when its device is reported, with a

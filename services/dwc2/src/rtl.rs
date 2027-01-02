@@ -573,7 +573,7 @@ pub fn forget(ctx: &ServiceContext, radio: Option<Radio>) {
 /// `usbdev::ASK` is answered by sending it again. `try_send`, reacquired by name once - the supervisor is
 /// restartable (6.2) - and never waited on (8.9). (`report` above is the radio's statistics, not this.)
 pub fn report_device(ctx: &ServiceContext, radio: Option<&Radio>) {
-    let r = usbdev::Report::one(usbdev::HOST_DWC2, radio.map(|r| usbdev::Bound { gen: r.gen, vid: r.vid, pid: r.pid }));
+    let r = usbdev::Report::one(usbdev::HOST_DWC2, radio.map(|r| usbdev::Bound { gen: r.gen, vid: r.vid, pid: r.pid, class: 0xFF }));
     let (b, n) = usbdev::encode(&r);
     let msg = Message::from_bytes(&b[..n]);
     let sent = gs::ipc::try_send(ctx, SUPERVISOR, &msg).is_ok()

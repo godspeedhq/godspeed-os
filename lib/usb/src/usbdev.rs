@@ -10,7 +10,7 @@
 //! Moved here from the SDK on 2026-12-08 with the HID decoding: the format is the USB hosts' and the
 //! supervisor's, a domain protocol rather than the kernel's (docs/driver-library.md).
 
-/// The report's opcode, after `supcmd::MARKER`: `[MARKER, REPORT, host, count, (gen(4 LE), vid(2 LE), pid(2 LE))*]`.
+/// The report's opcode, after `supcmd::MARKER`: `[MARKER, REPORT, host, count, (gen(4 LE), vid(2 LE), pid(2 LE), class)*]`.
 pub const REPORT: u8 = b'U';
 /// Supervisor to host, one byte and no reply capability: send your report again. How a respawned
 /// supervisor learns what is attached (6.2). In the host's request space beside `usbfn`'s ops (0x20 up),
@@ -19,7 +19,7 @@ pub const ASK: u8 = 0x26;
 /// The most devices one host binds for drivers of their own (`docs/usb-device-capability-design.md`, 6).
 pub const MAX: usize = 8;
 const HEAD: usize = 4;
-const ENTRY: usize = 8;
+const ENTRY: usize = 9;
 /// The longest report.
 pub const LEN_MAX: usize = HEAD + MAX * ENTRY;
 
@@ -85,7 +85,20 @@ pub struct Bound {
     pub gen: u32,
     pub vid: u16,
     pub pid: u16,
+    /// Its first interface's class: [`DISK`] for a stick.
+    pub class: u8,
 }
+
+impl Bound {
+    /// Is it the device `id` names, by maker and part or by its class ([`any_of`])?
+    pub fn is(&self, id: (u16, u16)) -> bool { (self.vid, self.pid) == id || any_of(self.class) == id }
+}
+
+/// The class of a USB disk, which a stick is.
+pub const DISK: u8 = 0x08;
+
+/// Any device of a class, where a device is named by maker and part: no maker has the number 0.
+pub const fn any_of(class: u8) -> (u16, u16) { (0, class as u16) }
 
 /// One report: every device the host has bound, in the order it bound them in its table.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -115,8 +128,8 @@ impl Report {
 
     pub fn iter(&self) -> impl Iterator<Item = &Bound> { self.dev.iter().flatten() }
 
-    /// The binding of the first `(vid, pid)` this host has, if any.
-    pub fn of(&self, id: (u16, u16)) -> Option<&Bound> { self.iter().find(|b| (b.vid, b.pid) == id) }
+    /// The binding of the first `(vid, pid)` this host has, or of the first of a class ([`any_of`]), if any.
+    pub fn of(&self, id: (u16, u16)) -> Option<&Bound> { self.iter().find(|b| b.is(id)) }
 
     /// Is binding `gen` in it?
     pub fn has(&self, gen: u32) -> bool { self.iter().any(|b| b.gen == gen) }
@@ -133,6 +146,7 @@ pub fn encode(r: &Report) -> ([u8; LEN_MAX], usize) {
         b[at..at + 4].copy_from_slice(&d.gen.to_le_bytes());
         b[at + 4..at + 6].copy_from_slice(&d.vid.to_le_bytes());
         b[at + 6..at + 8].copy_from_slice(&d.pid.to_le_bytes());
+        b[at + 8] = d.class;
         at += ENTRY;
         b[3] += 1;
     }
@@ -175,6 +189,7 @@ pub fn decode(p: &[u8]) -> Option<Report> {
             gen: u32::from_le_bytes([e[0], e[1], e[2], e[3]]),
             vid: u16::from_le_bytes([e[4], e[5]]),
             pid: u16::from_le_bytes([e[6], e[7]]),
+            class: e[8],
         });
     }
     Some(r)
