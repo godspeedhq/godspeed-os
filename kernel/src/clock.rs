@@ -27,6 +27,21 @@ pub fn second_is_fresh(cycles_since: u64, ticks_since: u64, cycles_per_quantum: 
     ticks_since == 0 && cycles_since < cycles_per_quantum
 }
 
+/// Whether the core that is looking was itself away for too long to judge another: half the deadline or more since
+/// its own last tick. A PC that holds a whole emulated machine still, or firmware that takes every core, stops all of
+/// them at once; the first one back then finds the others silent and would call them stuck (`backlog/fixed/287`).
+pub fn was_away(now: u64, own_last: u64, deadline: u64) -> bool {
+    own_last != 0 && now.saturating_sub(own_last) > deadline / 2
+}
+
+/// How long another core has been silent: since its last tick, or since the whole machine was last found to have been
+/// away, whichever is later. So a core that stays silent after that is still caught, one deadline later. `0` while it
+/// has not ticked yet.
+pub fn silent_for(now: u64, its_last: u64, away_until: u64) -> u64 {
+    if its_last == 0 { return 0; }
+    now.saturating_sub(its_last.max(away_until))
+}
+
 /// Seconds since the Unix epoch for a `read_datetime`/`boot_datetime`-packed value (leap-year correct,
 /// Howard Hinnant's days_from_civil - matches the SDK's `Datetime::epoch_secs`). Pure bit-unpack + civil
 /// date math, so it lives here (host-testable) and is re-exported by `arch/x86_64/rtc.rs`. Packed layout
@@ -55,7 +70,33 @@ pub const CLOCK_MAX_PLAUSIBLE: i64 = 4_102_444_800;
 
 #[cfg(test)]
 mod tests {
-    use super::{deglitch_epoch, second_is_fresh};
+    use super::{deglitch_epoch, second_is_fresh, silent_for, was_away};
+
+    /// The figures of the run that found it: core 1 had not run for 5.40 s, core 0 not for 5.51 s, 3 s allowed.
+    #[test]
+    fn a_machine_held_still_is_not_a_stuck_core() {
+        let (core0, core1) = (32_087_287_693u64, 32_389_697_162u64);
+        let (now, deadline) = (46_376_081_174u64, 7_773_690_600u64);
+        assert!(now - core0 > deadline);
+        assert!(was_away(now, core1, deadline));
+        assert_eq!(silent_for(now, core0, now), 0);
+        // Core 0 never comes back: caught one deadline after.
+        let tick = deadline / 300;
+        let mut at = now;
+        while silent_for(at, core0, now) <= deadline { at += tick; }
+        assert!(at - now <= deadline + tick);
+    }
+
+    /// With the looking core ticking as it should, a silent one is judged exactly as before.
+    #[test]
+    fn a_stuck_core_is_still_caught() {
+        let deadline = 3_000u64;
+        assert!(!was_away(10_000, 9_990, deadline));
+        assert!(!was_away(10_000, 0, deadline));
+        assert_eq!(silent_for(10_000, 6_000, 0), 4_000);
+        assert_eq!(silent_for(10_000, 0, 0), 0);
+        assert_eq!(silent_for(10_000, 10_005, 0), 0);
+    }
     const DAY: i64 = 86_400;
     const T: i64 = 1_800_000_000; // a plausible ~2027 epoch (seconds)
 

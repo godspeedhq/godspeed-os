@@ -1052,6 +1052,29 @@ pub fn core_idle_halts(core_id: usize) -> u64 {
     CORE_IDLE_HALTS.get(core_id).0.load(Ordering::Relaxed)
 }
 
+/// When a core last found that it had itself been away, as `read_cycle_counter` counts: no core is judged on the time
+/// before it (`clock::silent_for`). `0` = never.
+static LIVENESS_AWAY_UNTIL: AtomicU64 = AtomicU64::new(0);
+
+/// Record that this core is running, and answer the moment recorded.
+///
+/// A core that was away itself cannot say that another is stuck: whatever held it may have held them all. So every
+/// core is then given a fresh start, said once for each time, by the first core back. It is done HERE, where the last
+/// moment is replaced, because a yield may be the first thing a core does when it comes back, and the tick after it
+/// would find nothing wrong with itself.
+fn stamp_progress(cid: usize) -> u64 {
+    let now = crate::arch::imp::read_cycle_counter();
+    let own_last = CORE_LAST_TICK_TSC.get(cid).0.swap(now, Ordering::Relaxed);
+    let deadline = crate::arch::imp::liveness_deadline_cycles();
+    if deadline > 0 && crate::clock::was_away(now, own_last, deadline)
+        && LIVENESS_AWAY_UNTIL.swap(now, Ordering::Relaxed) <= own_last
+    {
+        crate::kprintln!("kernel: core {} did not run for {} counter ticks, more than half of the {} allowed; \
+                          every core is given a fresh start", cid, now.saturating_sub(own_last), deadline);
+    }
+    now
+}
+
 /// Has the liveness watchdog announced itself? Only so the arming line is printed once, not per tick.
 static LIVENESS_ARMED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
@@ -2220,8 +2243,7 @@ pub extern "C" fn timer_tick_from_irq(_interrupted_rip: u64, _interrupted_cs: u6
         // minimum fail loud. Armed only once the TSC quantum is calibrated (real hardware, TSC-Deadline
         // mode); QEMU's periodic tick has no calibrated rate (0), so it is skipped - and a normal
         // critical section is milliseconds, so the ~3 s deadline cannot false-fire.
-        let now = crate::arch::imp::read_cycle_counter();
-        CORE_LAST_TICK_TSC.get(cid).0.store(now, Ordering::Relaxed);
+        let now = stamp_progress(cid);
         // What this core had taken at this stamp, so a panic can say what came AFTER it (see
         // `CORE_IRQS_AT_STAMP`). Two relaxed stores per tick; the reader is a panic.
         let (irqs_now, _) = crate::arch::imp::core_irq_debug(cid as u32);
@@ -2248,12 +2270,13 @@ pub extern "C" fn timer_tick_from_irq(_interrupted_rip: u64, _interrupted_cs: u6
             crate::kprintln!("kernel: liveness watchdog ARMED - a core dark for {} counter ticks panics", deadline);
         }
         if deadline > 0 {
+            let away_until = LIVENESS_AWAY_UNTIL.load(Ordering::Relaxed);
             for other in 0..ncores {
                 if other == cid || !crate::smp::core::is_ready(other as u32) { continue; }
                 let last = CORE_LAST_TICK_TSC.get(other).0.load(Ordering::Relaxed);
-                // saturating_sub: if now < last (small cross-core TSC skew, or it stamped a hair ago)
+                // Saturating: if now < last (small cross-core TSC skew, or it stamped a hair ago)
                 // this reads 0, never a spurious huge delta - so skew cannot false-fire the panic.
-                let dark = now.saturating_sub(last);
+                let dark = crate::clock::silent_for(now, last, away_until);
                 if last != 0 && dark > deadline {
                     let stuck_task = CORE_CURRENT.get(other).load(Ordering::Relaxed);
                     // Report the overrun as a MULTIPLE of the deadline rather than in quanta: the
@@ -2565,7 +2588,7 @@ pub fn yield_current() {
         // A yield IS forward progress - stamp the liveness heartbeat too, so the cross-core watchdog
         // (timer_tick_from_irq) never mistakes a heavily-yielding core (one making progress via syscalls
         // rather than timer preemption) for a stalled one.
-        CORE_LAST_TICK_TSC.get(cid).0.store(crate::arch::imp::read_cycle_counter(), Ordering::Relaxed);
+        let _ = stamp_progress(cid);
         // The time up to here, so a task that runs for long is counted while it does and not only when it stops.
         charge_time(cid);
 
