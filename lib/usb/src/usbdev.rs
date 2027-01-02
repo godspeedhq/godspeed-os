@@ -90,8 +90,11 @@ pub struct Bound {
 }
 
 impl Bound {
-    /// Is it the device `id` names, by maker and part or by its class ([`any_of`])?
-    pub fn is(&self, id: (u16, u16)) -> bool { (self.vid, self.pid) == id || any_of(self.class) == id }
+    /// Is it the device `id` names, by maker and part or by its class ([`any_of`])? A device says its own maker and
+    /// part, so one that claims the maker number 0 is never found by them: it would answer for a whole class.
+    pub fn is(&self, id: (u16, u16)) -> bool {
+        if id.0 == 0 { any_of(self.class) == id } else { (self.vid, self.pid) == id }
+    }
 }
 
 /// The class of a USB disk, which a stick is.

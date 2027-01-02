@@ -1143,7 +1143,7 @@ impl Installed {
             // The host that HAS its device - on a PC, `xhci` or `ehci` - not one named in advance.
             // Not one that another package drives: of several sticks, one that names any of them is given the first that is free.
             let free = |b: &&usbdev::Bound| !self.e.iter().flatten().any(|x| x.name() != pkg && x.usb == Some((b.vid, b.pid)));
-            let Some((h, usbdev::Bound { vid, pid, .. })) = named.iter().find_map(|d| (0u8..).zip(&self.usb).find_map(|(h, r)|
+            let Some((h, usbdev::Bound { gen, vid, pid, .. })) = named.iter().find_map(|d| (0u8..).zip(&self.usb).find_map(|(h, r)|
                 r.iter().filter(|b| b.is(d)).find(free).map(|b| (h, *b)))) else {
                 ctx.log_fmt(format_args!("supervisor: installed {} {} checked from disk - it starts when a USB host reports its device: {}",
                     pkg, version, named));
@@ -1152,7 +1152,8 @@ impl Installed {
             self.usb_of(pkg, named, Some((vid, pid)));
             let host = usbdev::host_name(h).unwrap_or("xhci");
             // It gives the driver a capability to the device alone, once that runs (`give_usb`), and is not its peer.
-            usb_by_cap = Some((host, self.usb[h as usize].of((vid, pid)).map_or(0, |b| b.gen)));
+            // The very binding chosen above, not looked up again by what the device says it is.
+            usb_by_cap = Some((host, gen));
             // Its host's answers and notices arrive as messages, so it needs an endpoint of its own to receive them.
             req.flags |= SPAWN_FLAG_REQ_RECV;
             usb_host = Some(host);
