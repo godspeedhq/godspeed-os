@@ -125,7 +125,7 @@ impl Clock {
     /// The current epoch: the network's, once there is one, and the time since; then the machine's own clock; then the persisted floor; then nothing.
     ///
     /// The machine's own clock came first until 2027-01-01, so on a PC the network's time was forgotten at the next reading. The T630, whose own is 56
-    /// minutes fast, said the wrong time and `ntp` beside it (`backlog/289`).
+    /// minutes fast, said the wrong time and `ntp` beside it (`backlog/fixed/289`).
     fn now(&mut self, ctx: &ServiceContext) -> i64 {
         let mono = gs::task::epoch_secs_monotonic(ctx);
         let raw = gs::task::datetime(ctx).epoch_secs();
@@ -674,7 +674,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 }
             }
         }
-        let wake_ms = if unsynced || !floor_settled || store_left > 0 || ntp_cfg == NtpCfg::Unread {
+        let wake_ms = if unsynced || (!floor_settled && tries_left > 0) || store_left > 0 || ntp_cfg == NtpCfg::Unread {
             FLOOR_RETRY_MS
         } else {
             SETTLED_WAKE_MS
@@ -707,7 +707,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 //
                 // Only the network's time. A floor-derived reading would just rewrite what it was handed, an unset one has nothing to write, and
                 // the machine's own clock may be fast: recorded, it would hold the right time off at every start after.
-                if store_left == 0 && clock.source == SRC_NTP {
+                // Never before the recorded one has been read, which a write would lose.
+                if floor_settled && store_left == 0 && clock.source == SRC_NTP {
                     let reading = clock.now(&ctx);
                     if reading > 0 && reading - store_epoch >= FLOOR_REFRESH_SECS {
                         store_epoch = reading;
@@ -844,10 +845,16 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                                 if clock.set_network(&ctx, epoch) {
                                     // The clock just became known: persist the floor, handed to the loop so
                                     // nothing waits on the disk (see `floor_store`).
-                                    store_epoch = clock.now(&ctx);
-                                    store_left = FLOOR_STORE_TRIES;
-                                    let _ = floor_store(&ctx, store_epoch);
-                                    floor_settled = true;
+                                    // Not before the recorded one has been read: the network may answer before
+                                    // the disk does, and a write now would put an earlier time in its place. It is
+                                    // asked for again, and the heartbeat writes once it is known.
+                                    if floor_settled {
+                                        store_epoch = clock.now(&ctx);
+                                        store_left = FLOOR_STORE_TRIES;
+                                        let _ = floor_store(&ctx, store_epoch);
+                                    } else {
+                                        tries_left = tries_left.max(3);
+                                    }
                                     last_nudge = gs::task::epoch_secs_monotonic(&ctx);
                                 }
                             }
@@ -912,7 +919,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 // KEEP THE FLOOR FRESH, on the back of a question somebody was already asking. See
                 // `FLOOR_REFRESH_SECS`. Only the network's time, as above, and only when
                 // nothing is already owed, so this never competes with the retry machinery.
-                if store_left == 0 && clock.source == SRC_NTP
+                if floor_settled && store_left == 0 && clock.source == SRC_NTP
                     && now > 0 && now - store_epoch >= FLOOR_REFRESH_SECS {
                     store_epoch = now;
                     store_left = FLOOR_STORE_TRIES;

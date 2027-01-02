@@ -118,4 +118,4 @@ already empty.
    time it opens one, and a request that fails closes it, but it has no mark to know the disk by, as it has for the one in use. Left: the parts of a drive (`ssd2.2:`), which needs a package that reads another system's files and is given a part of a disk, as `usb-stick` is given a stick.
 5. The stick the machine was started from: how the system knows which one it was is not looked at yet.
 
-An NVMe disk has no driver at all, which is separate work: a machine whose only disks are NVMe starts with no storage.
+An NVMe disk has no driver at all, which is separate work (`backlog/290`): a machine whose only disks are NVMe starts with no storage.

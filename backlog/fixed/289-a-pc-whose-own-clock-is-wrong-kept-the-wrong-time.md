@@ -1,6 +1,6 @@
 # 289. A PC whose own clock is wrong kept the wrong time, and said it was the network's
 
-**Status: OPEN.** 2027-01-01, found on the T630. Fixed in the tree; the T630 is still to show it.
+**Status: CLOSED 2027-01-02.** Found on the T630 on 2027-01-01. Once the wrongly recorded hour had passed, its `date` and a PC's agreed to the second.
 
 Its own clock is 56 minutes fast. At each start the network's time came and was right, and `date` went on 56 minutes fast, with `(ntp, synced ...)` beside it:
 
@@ -18,6 +18,9 @@ Two things were wrong in `services/time`:
 
 - **The network does not move the clock back past the recorded one**, which was so before and stays: whoever can answer for the time server could otherwise turn it back to when an old certificate
   was good. It is now said in the log, with the file to delete. So on the T630 the last wrong record holds for up to an hour after the new version starts, and is then passed.
+- A review of the change asked whether the recorded time can be lost. It could: when the network answered before the disk did, it was never read, and was written over. It is now read first. (2027-01-02)
+- **While the machine runs, a later answer may set the clock back**, but never before the time recorded when it started. Raising that limit with each answer was considered and not done: one wrong answer
+  from far ahead would then hold the clock there for good, where today the next right one corrects it.
 - Until the network answers, a few seconds after a start, the time is still the machine's own, and `date` says `rtc`. A file written in that time has that date.
 - GodspeedOS does not set the machine's own clock (`utilities/`, `date`).
 

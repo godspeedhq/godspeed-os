@@ -149,8 +149,8 @@ stays in CLAUDE.md and is not a backlog item.
 - [284](284-a-served-folder-used-as-a-drive.md) A folder served by another GodspeedOS machine, used as a drive
 - [285](285-there-are-no-users-yet.md) There are no users yet: a person is a folder and a set of capabilities
 - [286](286-one-refused-read-by-the-t630s-network-card-at-start.md) T630: the network card makes one read that the IOMMU refuses, at each start
+- [289](fixed/289-a-pc-whose-own-clock-is-wrong-kept-the-wrong-time.md) a PC whose own clock is wrong kept the wrong time, and said it was the network's
 - [287](fixed/287-a-machine-held-still-was-taken-for-a-stuck-core.md) a machine held still from outside was taken for one with a stuck core, and stopped
-- [289](289-a-pc-whose-own-clock-is-wrong-kept-the-wrong-time.md) a PC whose own clock is wrong kept the wrong time, and said it was the network's
 - [283](fixed/283-the-prompt-does-not-say-that-you-are-on-another-drive.md) The prompt does not say that you are on another drive
 - [281](fixed/281-an-installed-utility-did-not-say-its-version.md) An installed utility did not say its version
 - [277](277-x201-the-movement-sensor.md) X201: the movement sensor: OPEN, designed
@@ -251,6 +251,7 @@ Each file's name says what it was.
 [135](fixed/135-the-visionfive-s-radio-ran-at-400-khz-on-one-line.md) [137](fixed/137-the-pi-2-s-cable-takes-a-tenth-of-its-link.md) [169](fixed/169-selfcheck-ran-the-shell-off-its-stack-on-the-pi-4.md) [170](fixed/170-turning-the-keyboard-off-left-the-wifi-dongle-dead.md) [167](fixed/167-the-first-net-use-wifi-after-a-boot-is-refused.md) [156](fixed/156-net-hides-the-choice-while-the-cable-carries.md) [163](fixed/163-the-machine-cannot-say-what-it-is-made-of.md)
 - [168](fixed/168-a-usb-device-cannot-be-turned-off-from-the-shell.md) A USB device cannot be turned off from the shell: `hardware <device> off` and `on`
 - [288](fixed/288-a-stick-could-call-itself-the-next-drive.md) a stick could call itself the next drive in use
+- [290](290-no-driver-for-an-nvme-disk.md) There is no driver for an NVMe disk
 [75](fixed/75-one-directory-lists-the-same-name-twice.md) [127](fixed/127-a-pci-driver-package-cannot-name-its-device.md)
 [214](fixed/214-after-a-restart-net-stack-opens-from-the-port-it-opened-from-before.md) [215](fixed/215-a-lost-syn-ack-was-never-sent-again.md)
 
