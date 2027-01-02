@@ -1111,15 +1111,17 @@ impl<'a> Fs<'a> {
         SystemVersion::of(self.call(OP_UPGRADE, path, &[older as u8], secs)?.body())
     }
 
-    /// Put the system in the release file `path` on the drive in use, beside the one it has, and have it start from then on. The running system is never
+    /// Put the system `version`, which [`system_in`](Self::system_in) found in the release file `path`, on the drive in use, beside the one it has, and have it start from then on. The running system is never
     /// written over. The file is believed for its signature, and its bytes are checked as they are written. `older` allows an older release than the one
     /// that stays. `told` is as in [`install_system`](Self::install_system); after `false` the drive starts the one that stayed.
     ///
     /// # Errors
     /// [`Error::Failed`] from a program that does not hold `service_control`, for a file that is no release for this machine, and for a drive that has no
     /// system, and [`reason`](Self::reason) says which; the no-answer errors of every request.
-    pub fn upgrade_system(&mut self, path: &[u8], older: bool, told: impl FnMut(u32, u32) -> bool) -> Result<bool, Error> {
-        self.system_steps(OP_UPGRADE, path, &[older as u8], told)
+    pub fn upgrade_system(&mut self, path: &[u8], version: &SystemVersion, older: bool, told: impl FnMut(u32, u32) -> bool) -> Result<bool, Error> {
+        let (mut rest, n) = ([older as u8; 33], version.len as usize);
+        rest[1..1 + n].copy_from_slice(&version.text[..n]);
+        self.system_steps(OP_UPGRADE, path, &rest[..1 + n], told)
     }
 
     /// Have the system called `version` start, of the two that the drive in use has.
@@ -1146,7 +1148,7 @@ impl<'a> Fs<'a> {
     fn system_steps(&mut self, op: u8, path: &[u8], rest: &[u8], mut told: impl FnMut(u32, u32) -> bool) -> Result<bool, Error> {
         let mut at = 0u32;
         loop {
-            let mut tail = [0u8; 4 + 32];
+            let mut tail = [0u8; 4 + 33];
             tail[..4].copy_from_slice(&at.to_le_bytes());
             tail.get_mut(4..4 + rest.len()).ok_or(Error::InvalidInput)?.copy_from_slice(rest);
             let secs = self.secs();

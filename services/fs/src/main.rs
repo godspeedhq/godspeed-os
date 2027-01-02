@@ -2189,7 +2189,7 @@ fn serve_once(ctx: &Disk, vol: &mut Option<Fs>, capacity: u64, unreadable: bool,
     // they parse anything, so refusing them here loses none of the walk's coverage, and it means no
     // future edit to an arm (a capacity re-derived inside it, as on 2026-09-20) can make the boot-time
     // selftest format or erase the disk. `protocol_selftest` counts these refusals and says so once.
-    if caller == Caller::Probe && matches!(p[0] & 0x7F, OP_FLASH | OP_RESET | OP_USE | OP_INSTALL) {
+    if caller == Caller::Probe && writes_a_drive(p[0] & 0x7F) {
         send(&[FS_ERR]);
         return;
     }
@@ -2197,7 +2197,7 @@ fn serve_once(ctx: &Disk, vol: &mut Option<Fs>, capacity: u64, unreadable: bool,
     // flash, label, reset and check arms below write the volume too, so they are refused with the file ops.
     if let Some(f) = vol.as_ref() {
         let op = p[0] & 0x7F;
-        let writes = op_is_mutating(op) || matches!(op, OP_FLASH | OP_LABEL | OP_RESET | OP_CHECK | OP_USE | OP_INSTALL);
+        let writes = op_is_mutating(op) || writes_a_drive(op) || matches!(op, OP_LABEL | OP_CHECK);
         if writes && f.quiesced_until > gs::task::epoch_secs_monotonic(ctx) {
             ctx.log("fs: write refused - the machine is shutting down or rebooting");
             send_res!(send, Err::<(), &str>("the machine is shutting down or rebooting"));
@@ -2263,7 +2263,7 @@ fn serve_once(ctx: &Disk, vol: &mut Option<Fs>, capacity: u64, unreadable: bool,
             return;
         }
         OP_CHOOSE => {
-            send_res!(send, upgrade::choose(ctx, p.get(2..).unwrap_or(&[])));
+            send_res!(send, upgrade::choose(ctx, vol, p.get(2..).unwrap_or(&[])));
             return;
         }
         OP_UPGRADE => {
@@ -2280,7 +2280,7 @@ fn serve_once(ctx: &Disk, vol: &mut Option<Fs>, capacity: u64, unreadable: bool,
                     }
                     return;
                 }
-                Some((path, &[a, b, c, d, older])) => upgrade::step(ctx, vol, u32::from_le_bytes([a, b, c, d]), older == 1, path),
+                Some((path, &[a, b, c, d, older, ref version @ ..])) => upgrade::step(ctx, vol, u32::from_le_bytes([a, b, c, d]), older == 1, path, version),
                 _ => Err("the request is not whole"),
             };
             match did {
@@ -6057,6 +6057,10 @@ fn is_file(itype: u8) -> bool {
 fn walk_miss(reason: &str) -> bool {
     matches!(reason, "not found" | "path not found" | "source not found" | "dest path not found" | "entry not found")
 }
+
+/// The requests that change a drive as such: format it, erase it, or change what it is used for or what it starts. One list, for the two places that
+/// refuse them, so that a new one cannot be in the one and not in the other.
+fn writes_a_drive(op: u8) -> bool { matches!(op, OP_FLASH | OP_RESET | OP_USE | OP_INSTALL | OP_UPGRADE | OP_CHOOSE) }
 
 fn op_is_mutating(op: u8) -> bool {
     // OP_SEAL writes too - it flags a file record and so the directory block - and was missing, so a

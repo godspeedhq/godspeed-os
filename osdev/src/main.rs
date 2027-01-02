@@ -156,6 +156,9 @@ enum Commands {
         /// Where to write it.
         #[arg(long, default_value = "build/godspeed-system.gsp")]
         out: String,
+        /// Sign an image that was built with `--development`, for trying one out. A release never is.
+        #[arg(long)]
+        development: bool,
     },
 }
 
@@ -187,7 +190,7 @@ fn main() {
         Commands::Mkfs { image }     => cmd_mkfs(&image),
         Commands::ScriptDisk { out, script } => cmd_script_disk(&out, &script),
         Commands::ServiceFile { service, board, stuck } => { service_file::cmd(&service, &board, stuck.as_deref()); }
-        Commands::SystemFile { kernel, out } => service_file::system_cmd(&kernel, &out),
+        Commands::SystemFile { kernel, out, development } => service_file::system_cmd(&kernel, &out, development),
     }
 }
 

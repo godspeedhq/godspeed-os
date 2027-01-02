@@ -1,6 +1,6 @@
 # 150. Trying a new kernel or supervisor needs a card or stick swap
 
-**Status: OPEN (2026-12-28): the VisionFive, the Pi 2, the Pi 4, the T630, the Wyse and a ThinkPad X201 boot an image over the network, in one command each. `os` and `os install` are built for PCs (2027-01-02), and a T630 starts from its own disk. Updating, two copies and the other boards are left.**
+**Status: OPEN (2026-12-28): the VisionFive, the Pi 2, the Pi 4, the T630, the Wyse and a ThinkPad X201 boot an image over the network, in one command each. `os` and `os install` are built for PCs (2027-01-02), and a T630 starts from its own disk. It takes a second version from a signed file and goes back. A registry for them and the other boards are left.**
 
 ## What is true today
 
@@ -281,4 +281,12 @@ Found on the way, and fixed before it was ever in a commit:
 - **An install went on after somebody else had formatted the drive** (this one was in `os install`, pushed the same day): the rest went where files were then. Each request asks anew whether it is the
   same filesystem with the same table. Shown once by a build whose shell formats the drive in the middle of its own install; no test in the tree has two programs at it.
 
-**Left:** on a PC; from a registry; a release in the release workflow, with the real key; `os remove`.
+**On a PC, 2027-01-02.** The HP T630, started from its own disk, took a second version as a signed file of 4.3 MiB, listed both, restarted into the new one with its files, was sent back with `os use`,
+and restarted into the first. Nothing was offered over the network, and nobody was at the machine. `drives check` was clean after it. Both were signed with a key made for the trial.
+
+- **With the system on its disk the T630 no longer asks the network first.** To start it over the network again, `drives reset` its disk.
+
+**Fixed after a security review of the commit:** the two new requests were not among those refused while the machine shuts down; the file could be exchanged between the question and the writing, so
+the version that was agreed to is now part of the request; and `osdev system-file` signs a development image only when told to.
+
+**Left:** from a registry; a release in the release workflow, with the real key; `os remove`.

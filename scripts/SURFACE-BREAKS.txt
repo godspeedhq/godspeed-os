@@ -205,3 +205,7 @@
 + gs fs method Fs::fn upgrade_system(&mut self,_:&[u8],_:bool,_:impl FnMut(u32,u32)->bool)->Result<bool,Error>
 + gs fs method Fs::fn use_system(&mut self,_:&str)->Result<(),Error>
 + record services/shell/src/os.rs:table starts
+
+## 2027-01-02: upgrade_system takes the version that was agreed to, so that a file exchanged after the question is refused; a day old and in no release
+- gs fs method Fs::fn upgrade_system(&mut self,_:&[u8],_:bool,_:impl FnMut(u32,u32)->bool)->Result<bool,Error>
++ gs fs method Fs::fn upgrade_system(&mut self,_:&[u8],_:&SystemVersion,_:bool,_:impl FnMut(u32,u32)->bool)->Result<bool,Error>

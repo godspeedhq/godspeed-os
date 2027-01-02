@@ -63,11 +63,13 @@ fn keeps(v: &Volume) -> Which {
 
 /// One request: `at` is 0 to begin, and what the last answer said after that. The answer is the next block, and how many are written and of how many.
 #[inline(never)]
-pub fn step(ctx: &Disk, vol: &mut Option<Fs>, at: u32, older: bool, path: &[u8]) -> Result<[u32; 3], &'static str> {
+pub fn step(ctx: &Disk, vol: &mut Option<Fs>, at: u32, older: bool, path: &[u8], version: &[u8]) -> Result<[u32; 3], &'static str> {
     let f = vol.as_mut().ok_or("there is no filesystem")?;
     if f.read_only || f.replay_owed.get() { return Err("the drive can only be read"); }
-    let mut u = if at == 0 { begin(ctx, f, older, path)? } else { ctx.upgrade.take().ok_or("it was not begun, or the filesystem started again: ask for it again")? };
+    let mut u = if at == 0 { begin(ctx, f, older, path, version)? } else { ctx.upgrade.take().ok_or("it was not begun, or the filesystem started again: ask for it again")? };
     if u.id != f.id || install::room_now(ctx) != Some(u.room) { return Err(install::CHANGED); }
+    // Two programs may ask at once, each about a file of its own.
+    if u.path[..u.path_len] != *path || u.release.version.as_str().as_bytes() != version { return Err("another upgrade was begun: ask for it again"); }
     let of = u.release.bytes.div_ceil(BLOCK as u32);
     // Asked for twice, as when an answer was lost: it is where it is. A failure ends it, and the drive then starts the copy that stayed.
     if at != 0 && at == u.at {
@@ -102,9 +104,11 @@ fn weigh(ctx: &Disk, f: &Fs, older: bool, path: &[u8]) -> Result<Weighed, &'stat
     Ok(Weighed { release, from, room, v, keep, stays })
 }
 
-fn begin(ctx: &Disk, f: &Fs, older: bool, path: &[u8]) -> Result<Upgrade, &'static str> {
+fn begin(ctx: &Disk, f: &Fs, older: bool, path: &[u8], version: &[u8]) -> Result<Upgrade, &'static str> {
     ctx.upgrade.set(None);
     let Weighed { release, from, room, v, keep, stays } = weigh(ctx, f, older, path)?;
+    // What somebody said yes to. The file may have been exchanged since it was looked at.
+    if release.version.as_str().as_bytes() != version { return Err("the file has another version in it than it had"); }
     let which = other(keep);
     let to = v.with(which, Some(System { version: release.version, bytes: release.bytes }), which).ok_or("the system in it is too large for its place")?;
     let without = v.with(which, None, keep).ok_or(E_IO)?;
@@ -191,7 +195,8 @@ fn menu(ctx: &Disk, room: parts::Part, v: &Volume) -> Result<(), &'static str> {
 
 /// `os use <version>`: that one of the two starts from now on.
 #[inline(never)]
-pub fn choose(ctx: &Disk, version: &[u8]) -> Result<(), &'static str> {
+pub fn choose(ctx: &Disk, vol: &Option<Fs>, version: &[u8]) -> Result<(), &'static str> {
+    if vol.as_ref().is_none_or(|f| f.read_only || f.replay_owed.get()) { return Err("the drive can only be read"); }
     let want = core::str::from_utf8(version).ok().and_then(Version::new).ok_or("that is no version")?;
     let (room, v) = here(ctx)?;
     let w = [Which::A, Which::B].into_iter().find(|w| v.copy(*w).is_some_and(|s| s.version == want)).ok_or("the drive in use does not have that version")?;

@@ -90,12 +90,15 @@ pub fn pack_system(seed: &[u8; 32], version: &str, arch: &str, image: &[u8]) -> 
 
 /// `osdev system-file <kernel>`. The key is the SYSTEM key, which signs nothing else: `GODSPEED_SYSTEM_KEY_FILE`, or
 /// `godspeed-system/godspeed/signing-key.toml` under the user's configuration folder.
-pub fn system_cmd(kernel: &str, out: &str) {
+pub fn system_cmd(kernel: &str, out: &str, development: bool) {
     let image = std::fs::read(kernel).unwrap_or_else(|e| fail(format!("{kernel}: {e}")));
     let arch = godspeed_bootvol::release::arch_of(&image).unwrap_or_else(|| fail(format!("{kernel} is not a system for any machine")));
     let version = system_version();
     // A file that was built from another commit would be signed as something it is not.
     if !image.windows(version.len()).any(|w| w == version.as_bytes()) { fail(format!("{kernel} does not say that it is {version}: build it again from this commit")) }
+    // Words that only the development shell holds (`scripts/board.py` looks for the same).
+    const MARK: &[u8] = b"development image - every service is this image's own";
+    if !development && image.windows(MARK.len()).any(|w| w == MARK) { fail(format!("{kernel} is a development image, whose services can be replaced: build it without --development, or sign it with --development to try it")) }
     let file = pack_system(&seed_in("GODSPEED_SYSTEM_KEY_FILE", "godspeed-system"), &version, arch, &image);
     std::fs::write(out, &file).unwrap_or_else(|e| fail(format!("{out}: {e}")));
     println!("system-file: {out} ({} bytes), GodspeedOS {version} for {arch}", file.len());

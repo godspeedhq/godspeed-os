@@ -130,6 +130,8 @@ network it started from that disk, the older way: the first line of the kernel c
 
 A stop anywhere leaves a menu that names copies which are whole. The copy that goes is the one that is not running, and when neither runs, as on a PC started over the network, the one that does not start.
 
+Checked in QEMU by `osdev test os`, and on the T630 on 2027-01-02: to a second version and back, each time started from its own disk.
+
 ## 7. Left out
 
 - **Mounting.** There is no tree to join a drive to.

@@ -106,7 +106,7 @@ fn upgrade(ctx: &ShellCtx, cwd: &super::Cwd, file: &str, older: bool, yes: bool)
     }
     let mut bar: Option<Bar> = None;
     drain_stale_fs_replies(ctx);
-    let did = fs.upgrade_system(path, older, |done, of| {
+    let did = fs.upgrade_system(path, &new, older, |done, of| {
         bar.get_or_insert_with(|| Bar::new(ctx, "writing", of as u64 * BLOCK)).at(ctx, done as u64 * BLOCK);
         !ctx.quit.get()
     });
