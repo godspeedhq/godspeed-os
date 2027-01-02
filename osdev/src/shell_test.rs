@@ -15302,7 +15302,8 @@ pub fn run_os(image_path: &Path) {
                     // One that ends with ` ?` is answered by the next.
                     send(&mut w, format!("{}\r", c.trim_end_matches(" ?")).as_bytes());
                     let until = cut.filter(|_| k + 1 == cmds.len()).unwrap_or(if c.ends_with('?') { "[y/N]" } else { "gsh>" });
-                    said[k + 1] = words(collect_until(&buf, &mut cursor, until.as_bytes(), Duration::from_secs(240)).unwrap_or_default());
+                    // Half a gigabyte is written by one of them, which takes minutes on a PC that has other work.
+                    said[k + 1] = words(collect_until(&buf, &mut cursor, until.as_bytes(), Duration::from_secs(900)).unwrap_or_default());
                 }
             }
         }
@@ -15317,7 +15318,7 @@ pub fn run_os(image_path: &Path) {
     // A blank drive.
     let a = blank("first", 1200);
     let r = boot(true, None, &[&a], &["os", "os install on nothing yes", "os install drive", "os install on drive as data ?", "n", "drives",
-        "os install on drive as data yes", "os", "os | where drive=drive", "os install on drive yes", "os install on drive as other yes", "drives show drive",
+        "os install on drive as data yes", "os", "os | where drive=drive", "os install on drive yes", "os install on drive as data yes", "drives show drive",
         "write /here.txt put-here-first", "drives check"], None);
     check!(show(r[1].contains("running GodspeedOS") && r[1].contains("no drive has GodspeedOS on it"), &r), "`os` says what is running, and that no drive has it");
     check!(show(r[2].contains("no drive 'nothing'") && r[3].contains("usage: os"), &r), "a drive that is not there is refused, and a line without `on` too");
@@ -15325,8 +15326,8 @@ pub fn run_os(image_path: &Path) {
     check!(show(r[7].contains("is formatted as GSFS") && r[7].contains("is on drive. Set the PC"), &r), "a blank drive is formatted and gets the system, with one question");
     check!(show(r[8].contains("DRIVE VERSION") && r[8].contains("data") && r[9].contains("data"), &r), "and `os` lists it, in a pipe too");
     check!(show(r[10].contains("on it already"), &r), "asked again it says that it is there already");
-    check!(show(r[11].contains("drives set label other for drive"), &r), "a label is not changed by it");
-    check!(show(r[12].contains("GSFS") && r[12].contains("512 MiB"), &r), "the drive has a part for the files and one for the system");
+    check!(show(r[11].contains("on it already") && !r[11].contains("[y/N]"), &r), "and with the label it has too, before any question");
+    check!(show(r[12].contains("GSFS") && r[12].contains("512 MiB") && r[12].contains("boot loader"), &r), "the drive has a part for the files, one for the system and one for the loader");
     check!(show(r[14].contains("filesystem is consistent"), &r), "and its files are in order");
 
     // A machine that has that drive and no stick. It puts the system on a second one, which another system had.
@@ -15361,13 +15362,14 @@ pub fn run_os(image_path: &Path) {
     let mut f = std::fs::OpenOptions::new().write(true).open(&c).expect("open the drive");
     f.seek(SeekFrom::Start(goes)).and_then(|_| f.write_all(&[0xAA; 64 << 10])).expect("write what a file held");
     drop(f);
-    let r = boot(true, None, &[&c], &["drives flash drive as kept yes", "drives use drive", "write /kept.txt still-here", "os install on drive yes"], Some("fs: putting GodspeedOS"));
-    check!(show(r[4].contains("The files stay"), &r), "on a drive with files it says that they stay");
+    let r = boot(true, None, &[&c], &["drives flash drive as kept yes", "drives use drive", "write /kept.txt still-here", "os install on drive as other yes", "os install on drive as kept yes"], Some("fs: putting GodspeedOS"));
+    check!(show(r[4].contains("drives set label other for drive"), &r), "a label is not changed by it");
+    check!(show(r[5].contains("The files stay"), &r), "on a drive with files, named with the label it has, it says that they stay");
     let mut left = vec![0xAAu8; 64 << 10];
     std::fs::File::open(&c).and_then(|mut f| { f.seek(SeekFrom::Start(goes))?; f.read_exact(&mut left) }).expect("read the drive");
     check!(left[..512].iter().all(|b| *b == 0) && !left.chunks(512).any(|b| b.iter().all(|x| *x == 0xAA)), "what was there before is cleared first, so a PC cannot start from it");
     let r = boot(true, None, &[&c], &["read /kept.txt", "os", "drives check", "os install on drive yes", "read /kept.txt"], None);
-    check!(show(r[1].contains("still-here") && r[2].contains("no drive has") && r[3].contains("filesystem is consistent"), &r), "after a power cut in the middle the files are there, and it starts no PC");
+    check!(show(r[1].contains("still-here") && r[2].contains("no drive has") && r[3].contains("filesystem is consistent") && !r[3].contains("a leak"), &r), "after a power cut in the middle the files are there, and it starts no PC");
     check!(show(r[4].contains("is on drive. Set the PC") && r[5].contains("still-here"), &r), "and the same command does it from the beginning");
     let r = boot(false, None, &[&c], &["read /kept.txt", "drives check"], None);
     check!(show(r[1].contains("still-here") && r[2].contains("filesystem is consistent"), &r), "a PC starts from it, with the files that were there before");

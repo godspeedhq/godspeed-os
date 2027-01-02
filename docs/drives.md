@@ -119,6 +119,9 @@ The last two rows of the table cost a start without storage. A guess there could
 Checked in QEMU by `osdev test os`: a blank drive, one with files, one with files in the way, another system's, and a power cut in the middle; then machines started from those drives alone,
 the older way and by UEFI.
 
+**On a PC, 2027-01-02.** The HP T630's own disk, a 120 GB SSD in the layout from before partition tables, was refused, then flashed, given a file and the system. With nothing offered over the
+network it started from that disk, the older way: the first line of the kernel came 17 seconds after the restart was asked for, and the prompt within 25. The file was there.
+
 ## 7. Left out
 
 - **Mounting.** There is no tree to join a drive to.

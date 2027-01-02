@@ -1,6 +1,6 @@
 # 150. Trying a new kernel or supervisor needs a card or stick swap
 
-**Status: OPEN (2026-12-28): the VisionFive, the Pi 2, the Pi 4, the T630, the Wyse and a ThinkPad X201 boot an image over the network, in one command each. `os` and `os install` are built for PCs (2027-01-02) and not yet tried on one. Updating, two copies and the other boards are left.**
+**Status: OPEN (2026-12-28): the VisionFive, the Pi 2, the Pi 4, the T630, the Wyse and a ThinkPad X201 boot an image over the network, in one command each. `os` and `os install` are built for PCs (2027-01-02), and a T630 starts from its own disk. Updating, two copies and the other boards are left.**
 
 ## What is true today
 

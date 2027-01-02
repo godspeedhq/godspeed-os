@@ -3873,7 +3873,7 @@ fn replay_window(_ctx: &Disk) {}
     /// The filesystem is made smaller first, as one transaction, and the table says so after that is on the drive. A stop between the two leaves a
     /// filesystem smaller than its part, which is sound, and asking again goes on from there.
     fn make_room(&mut self, ctx: &Disk) -> Result<parts::Part, &'static str> {
-        const E_SMALL: &str = "it is too small, or was formatted before drives had a partition table";
+        const E_SMALL: &str = "it is too small, or has no partition table until it is flashed";
         if self.read_only || self.replay_owed.get() { return Err("it can only be read here"); }
         let blocks = drive_blocks(ctx).filter(|&n| n > 0).ok_or(E_IO)?;
         let (part, whole) = (ctx.part.get(), parts::layout(blocks).ok_or(E_SMALL)?);
@@ -3887,7 +3887,8 @@ fn replay_window(_ctx: &Disk) {}
             let was = (self.total_blocks, self.free_blocks);
             self.begin_txn();
             self.sb_persisted = None;
-            let made = self.bm_set_range(ctx, left.blocks - 1, 1, true).and_then(|()| {
+            // The second superblock has a new place, and the old one is no longer a block of it.
+            let made = self.bm_set_range(ctx, left.blocks - 1, 1, true).and_then(|()| self.bm_set_range(ctx, whole.blocks - 1, 1, false)).and_then(|()| {
                 self.total_blocks = left.blocks;
                 self.free_blocks = self.free_blocks.checked_sub(whole.blocks - left.blocks).ok_or("its count of free blocks is wrong: `drives check` mends it")?;
                 self.persist_super(ctx)
@@ -6350,7 +6351,8 @@ fn parts_request(ctx: &Disk, n: u8, send: &mut dyn FnMut(&[u8])) {
             if let Some(p) = p {
                 let sb = block_read(ctx, p.first).filter(Fs::sb_valid);
                 ours = sb.is_some();
-                let said = match &sb { Some(sb) => &sb[77..77 + (sb[76] as usize).min(LABEL_MAX)], None => holds::of_part(p.first, |b| block_read(ctx, b)).unwrap_or("").as_bytes() };
+                let said = match &sb { Some(sb) => &sb[77..77 + (sb[76] as usize).min(LABEL_MAX)], None if *p == parts::STAGE => b"boot loader",
+                    None => holds::of_part(p.first, |b| block_read(ctx, b)).unwrap_or("").as_bytes() };
                 len = said.len().min(LABEL_MAX);
                 for (to, c) in name.iter_mut().zip(said) { *to = if (0x20..0x7F).contains(c) { *c } else { b'?' }; }
             }

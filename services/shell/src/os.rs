@@ -86,7 +86,16 @@ fn install(ctx: &ShellCtx, chosen: Chosen, label: &str, force: bool, yes: bool) 
     if chosen.disk.sectors < SMALLEST {
         return no(format_args!("{} has {} MiB, and the system and its files need {}", name, chosen.disk.sectors / 2048, SMALLEST / 2048));
     }
-    if !erase && !label.is_empty() {
+    if !erase {
+        let mut fs = ctx.fs();
+        if let Ok(Some(v)) = fs.system_on(chosen.at as u8) { return no(format_args!("{} has GodspeedOS {} on it already", name, v.as_str())); }
+        if matches!(fs.parts(chosen.at as u8), Ok(p) if p[0].is_none()) {
+            term::println_fmt(ctx, format_args!("os: {} was formatted before drives had a partition table, so it has no room for the system, and nothing was done", name));
+            term::println_fmt(ctx, format_args!("  Copy off it what you want to keep. Then `drives flash {}`, which erases it, and this again", name));
+            return Err(ShellError::Unknown);
+        }
+    }
+    if !erase && !label.is_empty() && label != super::disk_label(&chosen.disk) {
         return no(format_args!("{} has files already, and its label is changed by `drives set label {} for {}`", name, label, name));
     }
     drives_what(ctx, &chosen, if erase { "GSFS with GodspeedOS" } else { "the same files, and GodspeedOS" });
