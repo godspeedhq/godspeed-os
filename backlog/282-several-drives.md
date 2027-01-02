@@ -74,9 +74,10 @@ somebody wants it there (`backlog/150`), so a drive that only holds files loses 
   `/` would be two trees joined, which is mounting.
 - Putting the system in again, or a newer one, writes its own part only.
 
-**Another system's disk can have several parts** (decided 2027-01-01, not built). `drives show` lists them, and a part is reached by its number after a dot:
+**Another system's disk can have several parts** (decided 2027-01-01). `drives show` lists them, and is built: of a disk by `fs` (`OP_PARTS`), and of a stick by the package that reads it. The label is that of a GSFS part;
+another system's is `-` for now. Reaching a part by its number after a dot is not built:
 
-<!-- doc-command-ok: a mock-up of what is not built -->
+<!-- doc-command-ok: a mock-up, of which `cd ssd2.2:` is not built -->
 ```
 gsh> drives show ssd2
   PART  FORMAT   SIZE         LABEL
@@ -114,7 +115,7 @@ already empty.
    - Every drive's first blocks are read at the start now, so one that answers slowly makes the start slower. Not measured on a machine with several.
 4. **Built 2027-01-01, in QEMU.** Paths to the other drives, and every command that changes or checks one (`docs/drives.md` 3 and 4). The request carries the drive's number before it (`OP_ON` in
    `services/fs`). A number is not the drive: where a disk is pulled and another gets its number between two requests of one command, the second goes to the other disk. `fs` asks what is there each
-   time it opens one, and a request that fails closes it, but it has no mark to know the disk by, as it has for the one in use. Left: `drives show`, and the parts of a drive (`ssd2.2:`).
+   time it opens one, and a request that fails closes it, but it has no mark to know the disk by, as it has for the one in use. Left: the parts of a drive (`ssd2.2:`), which needs a package that reads another system's files and is given a part of a disk, as `usb-stick` is given a stick.
 5. The stick the machine was started from: how the system knows which one it was is not looked at yet.
 
 An NVMe disk has no driver at all, which is separate work: a machine whose only disks are NVMe starts with no storage.

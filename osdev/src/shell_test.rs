@@ -2391,11 +2391,10 @@ pub fn run(image_path: &Path, smp: u32) {
             check!(r.contains("total:") && r.contains("rounds"), "chaos: max-carnage ran a bounded round count + self-terminated");
             check!(r.contains("kernel: alive"), "chaos: max-carnage - kernel survived the kill+flood carnage (shell included)");
             check!(r.contains("chaos: seed 4242 (given)") && r.contains("seed: 4242"), "chaos: a given seed is used, and said at the start and in the report");
-            // Rounds 2-5 fire a mem-pressure spawn while the first still runs; the supervisor names that
-            // refusal for what it is (the kernel's SPAWN_ALREADY_RUNNING), where it said InvalidArgument.
-            check!(r.contains("'mem-pressure' from image FAILED (AlreadyRunning)")
-                       && !r.contains("'mem-pressure' from image FAILED (InvalidArgument)"),
-                   "chaos: a mem-pressure spawn refused as already running is reported as AlreadyRunning");
+            // Each round kills the supervisor too, and a request it had not read dies with it (backlog/244). So that it NAMES such a refusal is asked
+            // of the spawn-storm below, which kills nothing; here only that it never gives the wrong name.
+            check!(!r.contains("'mem-pressure' from image FAILED (InvalidArgument)"),
+                   "chaos: a mem-pressure spawn refused as already running is not called an invalid argument");
         }
         None => { println!("shell-test: FAIL - chaos max-carnage (service) timed out (wedged / foreground stuck?)"); fail += 6; }
     }
@@ -2443,9 +2442,11 @@ pub fn run(image_path: &Path, smp: u32) {
     // To the report first: a `cores` asked again above leaves prompts of its own, and one of those was read as this command's end.
     send(&mut write_half, b"chaos spawn-storm 30\r");
     match collect_until(&buf, &mut cursor, b"chaos spawn-storm: report", Duration::from_secs(120))
-        .and_then(|_| collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(15))) {
+        .and_then(|a| collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(15)).map(|b| a + &b)) {
         Some(r) => {
             check!(r.contains("verdict: PASS"), "chaos: spawn-storm - ceiling held + full reclaim, PASS");
+            check!(r.contains("'mem-pressure' from image FAILED (AlreadyRunning)"),
+                   "chaos: a mem-pressure spawn refused as already running is reported as AlreadyRunning");
             check!(r.contains("ceiling: HIT"), "chaos: spawn-storm - the kernel REFUSED a spawn at the ceiling (loud, no panic)");
             check!(r.contains("kernel: alive"), "chaos: spawn-storm - kernel alive (no panic under the swarm)");
             check!(r.contains("hogs left 0"), "chaos: spawn-storm - every hog reclaimed (no leak at scale)");
@@ -2871,14 +2872,40 @@ pub fn run_drives(image_path: &Path, persist_path: &str, smp: u32) {
     check!(b[2].contains("ssd2, labelled 'second', is in use from the next start") && b[2].contains("ssd is until then"), "in use: another is chosen, and when that is so is said");
     check!(row(&b[3], &["* 0  ssd "]) && b[3].contains("ssd2: in use from the next start") && b[4].contains("on-the-first"), "in use: until then nothing moves");
     check!(b[5].contains("ssd2 was to be from the next start, and is not any more") && b[6].contains("ssd2: not in use"), "in use: and it can be taken back");
-    let c = boot(&first, as_first, &beside, &["drives", "read /a.txt", "write /b.txt on-the-second", "dir second:", "dir ssd:", "drives check ssd2"]);
+    let c = boot(&first, as_first, &beside, &["drives", "read /a.txt", "write /b.txt on-the-second", "dir second:", "dir ssd:", "drives check ssd2", "drives show second"]);
     check!(row(&c[1], &["* 2  ssd2 "]) && c[1].contains("ssd: not in use"), "in use: the one that was chosen is, from the next start");
     check!(!c[2].contains("on-the-first"), "in use: `/` is the other drive then");
     check!(c[4].contains("b.txt") && c[5].contains("a.txt"), "in use: a path names the drive it says");
     check!(c[6].contains("filesystem is consistent"), "in use: and it is the one checked");
+    check!(c[7].contains("ssd2 is not divided: it is one volume"), "show: one with no table is said to be one volume");
     // `block-driver` started again counts from nothing, and is told by `fs` which it is before it writes.
     let g = boot(&first, as_first, &beside, &["read /b.txt", "kill block-driver", "wait 3", "write /g.txt after-the-driver", "read /g.txt"]);
     check!(g[1].contains("on-the-second") && g[5].contains("after-the-driver"), "in use: and it stays so over a restart of the disk driver");
+
+    // `drives show`, of a drive divided by the older table, with a chain and a part that is not on it.
+    let divided = "build/tests/drives_divided.img";
+    let mut img = vec![0u8; 64 << 20];
+    let mut place = |at: usize, k: usize, kind: u8, first: u32, count: u32| {
+        let e = at * 512 + 446 + 16 * k;
+        img[e + 4] = kind;
+        img[e + 8..e + 12].copy_from_slice(&first.to_le_bytes());
+        img[e + 12..e + 16].copy_from_slice(&count.to_le_bytes());
+        img[at * 512 + 510..at * 512 + 512].copy_from_slice(&[0x55, 0xAA]);
+    };
+    place(0, 0, 0x0C, 2048, 20480);
+    place(0, 1, 0x07, 1 << 30, 2048);
+    place(0, 2, 0x0F, 40960, 61440);
+    place(40960, 0, 0x07, 2048, 40960);
+    for (at, what) in [(2048 * 512 + 82, &b"FAT32"[..]), (43008 * 512 + 3, b"NTFS    ")] {
+        img[at..at + what.len()].copy_from_slice(what);
+        let end = at / 512 * 512 + 510;
+        img[end..end + 2].copy_from_slice(&[0x55, 0xAA]);
+    }
+    std::fs::write(divided, &img).expect("write the disk");
+    let p = boot(divided, as_first, &[], &["drives show ssd", "drives show 0", "drives show nothing", "drives show"]);
+    check!(row(&p[1], &["  1 ", "FAT32", "10 MiB"]) && row(&p[1], &["  2 ", "not on it"]) && row(&p[1], &["  3 ", "NTFS", "20 MiB"]), "show: each part by its place in the table, and one that is not there keeps its number");
+    check!(row(&p[2], &["  3 ", "NTFS"]) && p[3].contains("no drive is called") && p[4].contains("usage: drives show"), "show: by number too, and a wrong word is answered");
+    check!(std::fs::read(divided).is_ok_and(|now| now == img), "show: not a byte of it changed");
 
     // A drive that says of itself that it is next, as anybody can write on a stick (backlog/fixed/288). The one in use names no other, and stays.
     let real = std::fs::read(&first).expect("read the disk");

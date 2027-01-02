@@ -341,6 +341,9 @@ const OP_DISK: u8 = 36;
 const OP_USE: u8 = 37;
 /// [tag, OP_ON, which:u8, tag, op, ...] - the request after it is for that drive (`gs::fs::request`), which is opened beside the one in use.
 const OP_ON: u8 = 38;
+/// [op, 0, which:u8] -> [FS_OK, how many:u8, and for each: sectors:u64 (0 is a place in the table that is not on the drive), ours:u8, name length:u8, name]: the
+/// parts of a drive in the order of its own table, and nothing is written to it. The name is the label of a GSFS part, and what another system's holds.
+const OP_PARTS: u8 = 39;
 /// In a superblock's flags: this is the drive in use. `drives use` puts it there, and formatting does not (`backlog/282`).
 const FLAG_IN_USE: u32 = 1;
 /// It is to be the one in use from the next start: `drives use` while another is in use. It counts only when the drive in use names this one
@@ -1813,7 +1816,7 @@ fn data_journal_test(ctx: &Disk, fs: &mut Fs) {
 /// still reports the failure and the caller decides - which is the honest split (§26.7).
 fn op_is_read_only(op: u8) -> bool {
     matches!(op & 0x7F,
-        OP_READ_FILE | OP_STAT_FILE | OP_LIST_DIR | OP_READ_AT | OP_DRIVES_INFO | OP_DISK | OP_SCRUB)
+        OP_READ_FILE | OP_STAT_FILE | OP_LIST_DIR | OP_READ_AT | OP_DRIVES_INFO | OP_DISK | OP_PARTS | OP_SCRUB)
 }
 
 /// Serve one request, retrying ONCE through a fresh mount if the attempt hit a device I/O error.
@@ -1972,7 +1975,7 @@ fn serve_elsewhere(ctx: &Disk, visit: &mut Visit, home: Option<&Fs>, n: u8, p: &
     // While the machine is going down nothing is opened that could be written to.
     let opened = if home.is_some_and(|f| f.quiesced_until > gs::task::epoch_secs_monotonic(ctx)) { Err("the machine is shutting down or rebooting") }
         // These are about the machine's drives, not about one.
-        else if matches!(op, OP_ON | OP_USE | OP_QUIESCE | OP_DISK | OP_DISC | OP_DISC_READ) { Err("not a request for a drive") }
+        else if matches!(op, OP_ON | OP_USE | OP_QUIESCE | OP_DISK | OP_PARTS | OP_DISC | OP_DISC_READ) { Err("not a request for a drive") }
         else { visit.open(ctx, n, erase, home) };
     let was = match opened {
         Ok(was) => was,
@@ -2207,6 +2210,10 @@ fn serve_once(ctx: &Disk, vol: &mut Option<Fs>, capacity: u64, unreadable: bool,
         }
         OP_DISK => {
             disk_request(ctx, vol, p.get(2).copied().unwrap_or(0), &mut send);
+            return;
+        }
+        OP_PARTS => {
+            parts_request(ctx, p.get(2).copied().unwrap_or(u8::MAX), &mut send);
             return;
         }
         OP_USE => {
@@ -6222,6 +6229,38 @@ fn disk_request(ctx: &Disk, vol: &mut Option<Fs>, n: u8, send: &mut dyn FnMut(&[
     out[61] = len as u8;
     out[62..62 + len].copy_from_slice(&name[..len]);
     send(&out[..62 + len]);
+}
+
+/// Answer `OP_PARTS`.
+#[inline(never)]
+fn parts_request(ctx: &Disk, n: u8, send: &mut dyn FnMut(&[u8])) {
+    const EACH: usize = 10 + LABEL_MAX;
+    let mut out = [0u8; 2 + parts::SHOWN * EACH];
+    let mut at = 2;
+    if n >= DISKS_MAX { send(&[FS_ERR]); return; }
+    let read = ctx.beside(n, || {
+        let list = drive_blocks(ctx).filter(|&b| b > 0).and_then(|blocks| parts::list(blocks, |b| block_read(ctx, b)))?;
+        for p in list.iter().rev().skip_while(|p| p.is_none()).count().checked_sub(1).map_or(&[][..], |last| &list[..=last]) {
+            let mut name = [0u8; LABEL_MAX];
+            let (mut ours, mut len) = (false, 0);
+            if let Some(p) = p {
+                let sb = block_read(ctx, p.first).filter(Fs::sb_valid);
+                ours = sb.is_some();
+                let said = match &sb { Some(sb) => &sb[77..77 + (sb[76] as usize).min(LABEL_MAX)], None => holds::of_part(p.first, |b| block_read(ctx, b)).unwrap_or("").as_bytes() };
+                len = said.len().min(LABEL_MAX);
+                for (to, c) in name.iter_mut().zip(said) { *to = if (0x20..0x7F).contains(c) { *c } else { b'?' }; }
+            }
+            out[at..at + 8].copy_from_slice(&p.map_or(0, |p| p.blocks).to_le_bytes());
+            (out[at + 8], out[at + 9]) = (ours as u8, len as u8);
+            out[at + 10..at + 10 + len].copy_from_slice(&name[..len]);
+            at += 10 + len;
+            out[1] += 1;
+        }
+        Some(())
+    });
+    if read.is_none() { send(&[FS_UNAVAIL]); return; }
+    out[0] = FS_OK;
+    send(&out[..at]);
 }
 
 /// `block_exchange`, and once more when the driver had to be told again which drive is in use.

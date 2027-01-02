@@ -40,7 +40,7 @@ impl Part {
 }
 
 fn u64_at(b: &[u8], at: usize) -> u64 { let mut v = [0; 8]; v.copy_from_slice(&b[at..at + 8]); u64::from_le_bytes(v) }
-fn u32_at(b: &[u8], at: usize) -> u32 { u64_at(b, at) as u32 }
+fn u32_at(b: &[u8], at: usize) -> u32 { let mut v = [0; 4]; v.copy_from_slice(&b[at..at + 4]); u32::from_le_bytes(v) }
 fn put(b: &mut [u8], at: usize, v: &[u8]) { b[at..at + v.len()].copy_from_slice(v); }
 
 /// Where the files go on a drive of so many blocks, or `None` when it is too small for a table.
@@ -121,6 +121,58 @@ fn table_at(blocks: u64, at: u64, crc: Crc, read: &mut impl FnMut(u64) -> Option
         }
     }
     (sum == u32_at(&h, 88)).then(|| files.filter(|_| ours))
+}
+
+/// The most parts of a drive that are told apart: a table can name 128, and a PC's disk has four or five.
+pub const SHOWN: usize = 16;
+
+/// The parts of any drive, in the order of its own table, so that the first is part 1. `None` when it could not be read; no part at all when it has
+/// no table that is known here, as one that is a single volume from its first block to its last.
+///
+/// What is in the table came from elsewhere. So a part that is not wholly on the drive is left out, and no more than `SHOWN` places are kept and 67
+/// blocks read, whatever it says. Its sums are not asked for: nothing is written by this, and a part whose place is wrong holds nothing that is known.
+pub fn list(blocks: u64, mut read: impl FnMut(u64) -> Option<Block>) -> Option<[Option<Part>; SHOWN]> {
+    let (mut out, mut n) = ([None; SHOWN], 0);
+    let mut add = |first: u64, count: u64| {
+        if n < SHOWN { out[n] = Some(Part { first, blocks: count }).filter(|_| first > 0 && count > 0 && first.checked_add(count).is_some_and(|end| end <= blocks)); }
+        n += 1;
+    };
+    let cover = read(0)?;
+    // A volume with no table ends its first block the same way, and has its own name in it where a table has none.
+    if cover[510..] != [0x55, 0xAA] || super::first_block(&cover).is_some() { return Some(out); }
+    if cover[450] == 0xEE {
+        let head = read(1)?;
+        let (from, count, size) = (u64_at(&head, 72), u32_at(&head, 80), u32_at(&head, 84));
+        if &head[..8] != b"EFI PART" || size != 128 || from < 2 || from >= blocks { return Some(out); }
+        for i in 0..u64::from(count.min(128)).div_ceil(4) {
+            if from + i >= blocks { break; }
+            for e in read(from + i)?.chunks_exact(128).filter(|e| e[..16] != [0; 16]) {
+                let (first, last) = (u64_at(e, 32), u64_at(e, 40));
+                add(first, last.checked_sub(first).map_or(0, |l| l.saturating_add(1)));
+            }
+        }
+        return Some(out);
+    }
+    // The older table: four places in block 0, one of which may hold a chain of further ones, each in a block of its own.
+    let places = |b: &Block, k: usize| { let e = 446 + 16 * k; (b[e + 4], u64::from(u32_at(b, e + 8)), u64::from(u32_at(b, e + 12))) };
+    let more = |kind: u8| matches!(kind, 0x05 | 0x0F | 0x85);
+    let mut chain = None;
+    for (kind, first, count) in (0..4).map(|k| places(&cover, k)).filter(|p| p.0 != 0) {
+        if more(kind) { chain = chain.or(Some(first)); } else { add(first, count); }
+    }
+    if let Some(top) = chain {
+        let mut at = top;
+        for _ in 0..SHOWN {
+            if at == 0 || at >= blocks { break; }
+            let b = read(at)?;
+            if b[510..] != [0x55, 0xAA] { break; }
+            let ((kind, first, count), (next, off, _)) = (places(&b, 0), places(&b, 1));
+            if kind != 0 && !more(kind) { add(at + first, count); }
+            if !more(next) || off == 0 { break; }
+            at = top + off;
+        }
+    }
+    Some(out)
 }
 
 #[cfg(test)]
@@ -226,5 +278,58 @@ mod tests {
         assert_eq!((u64_at(&d[&1], 24), u64_at(&d[&1], 32), u64_at(&d[&1], 40), u64_at(&d[&1], 48)), (1, N - 1, 34, N - 34));
         assert_eq!((u64_at(&d[&(N - 1)], 24), u64_at(&d[&(N - 1)], 72)), (N - 1, N - 33));
         assert_eq!(u32_at(&d[&0], 454), 1);
+    }
+
+    /// The same parts as `list` finds, and how many blocks it read.
+    fn listed(blocks: u64, d: &Drive) -> (Vec<(u64, u64)>, usize) {
+        let mut reads = 0;
+        let p = list(blocks, |at| { assert!(at < blocks); reads += 1; Some(d.get(&at).copied().unwrap_or([0; BLOCK])) }).unwrap();
+        (p.iter().flatten().map(|p| (p.first, p.blocks)).collect(), reads)
+    }
+    /// An old table's place: its kind, first block and count.
+    fn place(d: &mut Drive, at: u64, k: usize, kind: u8, first: u32, count: u32) {
+        let b = d.entry(at).or_insert([0; BLOCK]);
+        b[446 + 16 * k + 4] = kind;
+        put(b, 446 + 16 * k + 8, &first.to_le_bytes());
+        put(b, 446 + 16 * k + 12, &count.to_le_bytes());
+        put(b, 510, &[0x55, 0xAA]);
+    }
+
+    #[test]
+    fn our_own_drive_has_one_part() {
+        let p = layout(N).unwrap();
+        assert_eq!(listed(N, &made(N)).0, [(p.first, p.blocks)]);
+        assert_eq!(listed(N, &Drive::new()).0, []);
+    }
+
+    #[test]
+    fn the_old_table_and_its_chain_are_followed() {
+        let mut d = Drive::new();
+        place(&mut d, 0, 0, 0x07, 2048, 1000);
+        place(&mut d, 0, 2, 0x0F, 10_000, 50_000);
+        place(&mut d, 0, 3, 0x0C, 4096, 500);
+        place(&mut d, 10_000, 0, 0x83, 63, 100);
+        place(&mut d, 10_000, 1, 0x05, 20_000, 200);
+        place(&mut d, 30_000, 0, 0x83, 63, 77);
+        assert_eq!(listed(100_000, &d).0, [(2048, 1000), (4096, 500), (10_063, 100), (30_063, 77)]);
+        // A chain that goes round ends, and a part past the end is no part.
+        place(&mut d, 30_000, 1, 0x05, 20_000, 200);
+        assert!(listed(100_000, &d).1 <= 67);
+        assert_eq!(listed(3000, &d).0, []);
+    }
+
+    #[test]
+    fn a_spoiled_table_is_never_a_crash() {
+        let good = made(N);
+        for at in [0, 1, 2] {
+            for i in 0..BLOCK {
+                for v in [0, 1, 0x7F, 0x80, 0xFF] {
+                    let mut d = good.clone();
+                    d.get_mut(&at).unwrap()[i] = v;
+                    let (p, reads) = listed(N, &d);
+                    assert!(reads <= 67 && p.iter().all(|&(f, n)| f > 0 && n > 0 && f + n <= N), "block {at} byte {i}");
+                }
+            }
+        }
     }
 }

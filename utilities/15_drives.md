@@ -193,6 +193,7 @@ from the boot default - you might boot off drive 0 yet work on drive 1.)
 | Command | Effect | Persists? | Step |
 |---------|--------|-----------|------|
 | `drives` | list every drive: number, name, label, format, size, free space and model. The format is `GSFS`, `raw`, or the name of another system's file system (`FAT32`, `exFAT`, `NTFS`, `ext`, `FAT32+NTFS` for two partitions, `partitions` for a table whose contents are not known), which is not read yet | - | **3** |
+| `drives show <drive>` | the parts a drive is divided into, in the order of its own table: the older kind and the newer, at most 16. By name, number or label, since it changes nothing | data: yes | 2 |
 | `drives use <drive>` | the drive the system lives on: its settings and packages, and every path from `/`. By name, number or label, since it erases nothing. At once when none is in use, and otherwise from the next start (§3.2) | - | **3** |
 | `drives flash <drive> [as <label>] [force] [yes]` | format the drive as a GSFS data drive (asks `[y/N]` - it ERASES); optional label. It does not put the drive in use, which is `drives use`; the one that is in use stays so. `fs` REFUSES a disk that holds another system's files or partitions, and one it could not read; the word `force` formats it anyway. The word `yes` answers the `[y/N]` in advance (the warning still prints), as for `seal`; like `force` it is recognised anywhere, so neither can be a label | data: yes | **3** |
 | `drives set label <label> for <drive>`, `drives clear label for <drive>` | label a drive, label it anew, or take its label away; prints the old and the new. At most 31 plain characters, without `/` or `:`. Two drives may have the same one (§3) | data: yes | **3** |
@@ -283,6 +284,7 @@ drives 0.4.0 - manage attached disks (records when piped)
 usage:
   drives                        list attached drive(s)
   drives | <verb>               piped: records index/name/label/format/size_mib/free_mib/model
+  drives show <drive>                   the parts a drive is divided into (changes nothing)
   drives use <drive>                    the drive the system lives on: its settings and packages, and `/`
   drives flash <drive> [as <label>]     format a drive as GSFS (ERASES)
   drives set label <label> for <drive>  label a drive, or label it anew

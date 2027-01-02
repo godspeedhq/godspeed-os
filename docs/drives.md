@@ -59,6 +59,8 @@ cd ssd:
 always said**, since with two plugged in a default would sooner or later erase the wrong one. `flash` and `reset` show which drive it is in their question: its name, label, model, size, and what it holds now.
 All of them work on any drive that is listed, in use or not.
 
+`drives show <drive>` lists the parts of a drive, whoever divided it, and takes a label as it changes nothing. A place in the table that is not on the drive keeps its number and says `not on it`.
+
 `drives check` and `drives scrub` destroy nothing, and mean the one in use when no drive is said. `drives use` erases nothing either, and takes a label.
 
 `drives flash` needs no restart. `fs` refuses to format a disk that holds another system's files or partitions, or one that it could not read,

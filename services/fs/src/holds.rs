@@ -74,6 +74,11 @@ fn third_block(b: &[u8; BLOCK]) -> Option<&'static str> {
     None
 }
 
+/// Whose file system begins at block `at`, as a part of a drive does, if it is one that is known here. Ours is not said.
+pub fn of_part(at: u64, mut read: impl FnMut(u64) -> Option<[u8; BLOCK]>) -> Option<&'static str> {
+    first_block(&read(at)?).or_else(|| third_block(&read(at.checked_add(2)?)?))
+}
+
 /// What a disk of so many blocks holds. At most eleven blocks are read, and none past its end, wherever a table on it points.
 ///
 /// A table that could not be followed is still somebody's table: `Unread` is only for a disk that did not say whether it has one.

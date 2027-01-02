@@ -536,6 +536,8 @@ gs fs field Disk.holds:DiskHolds
 gs fs field Disk.sectors:u64
 gs fs field Disk.turns:u16
 gs fs field Disk.usb:bool
+gs fs field DiskPart.ours:bool
+gs fs field DiskPart.sectors:u64
 gs fs field Drive.capacity_sectors:u64
 gs fs field Drive.mounted:bool
 gs fs field Drive.total_blocks:u64
@@ -557,6 +559,7 @@ gs fs method Disc::fn drive(&self)->&str
 gs fs method Disc::fn kind(&self)->&'static str
 gs fs method Disk::fn model(&self)->&str
 gs fs method Disk::fn name(&self)->&str
+gs fs method DiskPart::fn name(&self)->&str
 gs fs method Drive::fn label(&self)->&[u8]
 gs fs method Fs::fn check(&mut self)->Result<Check,Error>
 gs fs method Fs::fn check_at(&mut self,_:impl AsRef<[u8]>)->Result<Check,Error>
@@ -578,6 +581,7 @@ gs fs method Fs::fn move_to(&mut self,_:impl AsRef<[u8]>,_:impl AsRef<[u8]>)->Re
 gs fs method Fs::fn new(_:&'a ServiceContext)->Fs<'a>
 gs fs method Fs::fn noticing(mut self,_:&'a dyn Fn())->Fs<'a>
 gs fs method Fs::fn open<'f>(&'f mut self,_:impl AsRef<[u8]>,_:u8)->Result<crate::file::File<'f,'a>,Error>
+gs fs method Fs::fn parts(&mut self,_:u8)->Result<[Option<DiskPart>;16],Error>
 gs fs method Fs::fn patience_secs(mut self,_:i64)->Fs<'a>
 gs fs method Fs::fn quiesce(&mut self)->Result<bool,Error>
 gs fs method Fs::fn read_at(&mut self,_:impl AsRef<[u8]>,_:u64,_:&mut[u8])->Result<usize,Error>
@@ -600,6 +604,7 @@ gs fs struct Check derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
 gs fs struct DirEntry<'n> derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
 gs fs struct Disc derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
 gs fs struct Disk derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
+gs fs struct DiskPart derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
 gs fs struct Drive derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
 gs fs struct Fs<'a>
 gs fs struct Listing derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
@@ -1425,6 +1430,7 @@ util sub drives flash
 util sub drives reset
 util sub drives scrub
 util sub drives set
+util sub drives show
 util sub drives use
 util sub events failures
 util sub events ipc

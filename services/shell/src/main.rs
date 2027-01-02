@@ -1556,7 +1556,7 @@ const SUBCMD_FIRST: &[(&str, &[&str])] = &[
     ("date",    &["epoch", "sync"]),
     ("random",  &["status"]),
     ("net",     &["list", "listen", "use", "dns", "stats", "arp", "scan", "renew", "lease", "speed"]),
-    ("drives",  &["use", "flash", "set", "clear", "reset", "check", "scrub"]),
+    ("drives",  &["show", "use", "flash", "set", "clear", "reset", "check", "scrub"]),
     ("wifi",    &["scan", "list", "join", "leave", "status", "info", "debug", "forget", "stored", "radio", "hardware"]),
     // Only the verbs that are BUILT: completing one that answers "not built yet" would teach a word
     // the utility cannot act on. `outputs`, `output`, `debug` and `system` join as they land. `play`
@@ -6832,6 +6832,7 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
         "drives" => help_block(ctx, "drives", "manage attached disks (records when piped)", &[
             ("drives", "list attached drive(s)", "drives"),
             ("drives | <verb>", "piped: records index/name/label/format/size_mib/free_mib/model", "drives | where free_mib>0"),
+            ("drives show <drive>", "the parts a drive is divided into", "drives show ssd"),
             ("drives use <drive>", "the drive the system lives on: its settings and packages, and `/`", "drives use data"),
             ("drives flash <drive> [as <label>]", "format a drive as GSFS (ERASES)", "drives flash ssd as data"),
             ("drives set label <label> for <drive>", "label a drive, or label it anew", "drives set label archive for ssd"),
@@ -7514,6 +7515,9 @@ fn sub_help(ctx: &ShellCtx, util: &str, sub: &str) -> bool {
         ("unique", "count") => help_block(ctx, "unique count", "how many there were of each", &[
             ("<records> | unique count", "a column `count` beside the rest", "hardware | select section | unique count"),
             ("<text> | unique count", "a table of `line` and `count`", "read /names.txt | unique count | sort reverse count"),
+        ], false),
+        ("drives", "show") => help_block(ctx, "drives show", "the parts a drive is divided into, in the order of its own table (changes nothing)", &[
+            ("drives show <drive>", "by its name, number or label", "drives show ssd"),
         ], false),
         ("drives", "use") => help_block(ctx, "drives use", "the drive the system lives on: its settings, its packages, and every path from `/`", &[
             ("drives use <drive>", "by its name, number or label; to look at another drive, `cd` to it", "drives use data"),
@@ -30220,6 +30224,10 @@ fn cmd_drives(ctx: &ShellCtx, args: &[&str], argc: usize) -> Result<(), ShellErr
             };
             match drive_to_change(ctx, sel) { Some(d) => drives_flash(ctx, &d, label, force, yes), None => Err(ShellError::Unknown) }
         }
+        "show"    => match args[2..argc] {
+            [d] => drives_show(ctx, d),
+            _ => { term::println(ctx, "usage: drives show <drive>    `drives` lists the drives, by number, name and label"); Err(ShellError::Unknown) }
+        },
         "use"     => match args[2..argc] {
             [d] => drives_use(ctx, d),
             _ => { term::println(ctx, "usage: drives use <drive>    `drives` lists the drives, by number, name and label"); Err(ShellError::Unknown) }
@@ -30431,6 +30439,62 @@ fn stick_here(ctx: &ShellCtx) -> Option<StickHere> {
 fn drives_unread(ctx: &ShellCtx) {
     term::println(ctx, "drives: REFUSED - the disk could not be read, so what it holds is not known.");
     term::println(ctx, "  Try again, or add the word `force` to erase it all the same.");
+}
+
+/// `drives show <drive>`: the parts it is divided into. It changes nothing, so a label will do.
+#[inline(never)]
+fn drives_show(ctx: &ShellCtx, sel: &str) -> Result<(), ShellError> {
+    use core::fmt::Write;
+    let disks = disks_here(ctx).ok_or(ShellError::Unknown)?;
+    let clip = match ctx.console_dims() { (_, 0) => usize::MAX, (_, c) => (c as usize).saturating_sub(1) };
+    let head = || term::println(ctx, fit::cut("  PART  FORMAT       SIZE         LABEL", clip));
+    let row = |n: &str, format: &str, mib: Option<u64>, label: &str| {
+        let mut size = FixedStr::<16>::new();
+        let _ = match mib { None => size.write_str("not on it"), Some(0) => size.write_str("under 1 MiB"), Some(n) => write!(size, "{} MiB", n) };
+        let mut line = FixedStr::<96>::new();
+        let _ = write!(line, "  {:<4}  {:<11}  {:<11}  {}", n, or_dash(format), size.as_str(), or_dash(label));
+        term::println(ctx, fit::cut(line.as_str(), clip));
+    };
+    match drive_meant(ctx, &disks, sel).ok_or(ShellError::Unknown)? {
+        Which::Disc => { term::println(ctx, "drives: a disc is not divided into parts"); return Ok(()); }
+        Which::Stick => {
+            // The maker, name and size on the first line, and then a line for each part: its number, first block, MiB and kind.
+            let said = ask_watched(ctx, gs::fs::served_by(gs::fs::STICK.as_bytes()), &Message::from_bytes(b"about"), 10);
+            let text = said.as_ref().map_or("", |m| str_of(m.payload_bytes()));
+            if !text.starts_with("ok\t") {
+                let why = text.split_once('\t').map_or("the package that reads it did not answer", |(_, w)| w.trim_end());
+                term::println_fmt(ctx, format_args!("drives: {}", why));
+                return Err(ShellError::Unknown);
+            }
+            if text.lines().nth(1).is_none() { term::println(ctx, "the stick is not divided: it is one volume, or holds nothing that is known here"); return Ok(()); }
+            head();
+            for l in text.lines().skip(1) {
+                let mut w = l.split('\t');
+                let [n, _, mib, kind] = core::array::from_fn(|_| w.next().unwrap_or(""));
+                row(n, kind, Some(mib.parse().unwrap_or(0)), "");
+            }
+        }
+        Which::Disk(i) => {
+            let Some(d) = &disks.all[i] else { return Err(ShellError::Unknown) };
+            drain_stale_fs_replies(ctx);
+            let parts = match ctx.fs().parts(i as u8) {
+                Ok(p) => p,
+                Err(e) => { term::println_fmt(ctx, format_args!("drives: {} did not say how it is divided: {}", disks.called(i).as_str(), e.as_str())); return Err(ShellError::Unknown); }
+            };
+            if parts[0].is_none() {
+                term::println_fmt(ctx, format_args!("{} is not divided: {}", disks.called(i).as_str(), match disk_format(d) { "raw" => "it holds nothing", _ => "it is one volume" }));
+                return Ok(());
+            }
+            head();
+            for (k, p) in parts.iter().flatten().enumerate() {
+                let mut n = FixedStr::<4>::new();
+                let _ = write!(n, "{}", k + 1);
+                let (format, label) = if p.ours { ("GSFS", p.name()) } else { (p.name(), "") };
+                row(n.as_str(), format, (p.sectors > 0).then_some(p.sectors / 2048), label);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `drives use <drive>`: the drive the system lives on. It erases nothing, so a label will do. `fs` marks the drive, at once when none is in use, and

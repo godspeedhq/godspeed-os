@@ -148,6 +148,25 @@ impl Disk {
     }
 }
 
+/// One part of a disk ([`Fs::parts`]).
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub struct DiskPart {
+    /// Its size in 512-byte sectors. Zero for a place in the table that is not on the disk, which keeps its number.
+    pub sectors: u64,
+    /// It holds GSFS.
+    pub ours: bool,
+    name: [u8; 31],
+    name_len: u8,
+}
+
+impl DiskPart {
+    /// The label of a GSFS part, or what another system's holds, as [`Disk::name`]. Empty when that is not known.
+    pub fn name(&self) -> &str {
+        core::str::from_utf8(&self.name[..self.name_len as usize]).unwrap_or("")
+    }
+}
+
 /// What a [`Disk`] holds.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 #[non_exhaustive]
@@ -301,6 +320,7 @@ const OP_WRITE_AT: u8 = 25;
 pub(crate) const OP_READ_AT: u8 = 26;
 const OP_DRIVES_INFO: u8 = 20;
 const OP_ON: u8 = 38;
+const OP_PARTS: u8 = 39;
 
 // The statuses a reply begins with, as `error::from_fs_status` reads them. Of these only `ERR` has words after it.
 pub(crate) const OK: u8 = 0;
@@ -1019,6 +1039,30 @@ impl<'a> Fs<'a> {
         let n = b[60] as usize;
         d.name[..n].copy_from_slice(&b[61..61 + n]);
         Ok(Some(d))
+    }
+
+    /// The parts of disk `which`, in the order of its own table, so that the first is part 1. None at all for a disk with no table, whose files begin at
+    /// its first sector. At most 16 are told apart. **Changes nothing** on it.
+    ///
+    /// # Errors
+    /// [`Error::Malformed`] on a reply that is not one; the no-answer errors of every request.
+    pub fn parts(&mut self, which: u8) -> Result<[Option<DiskPart>; 16], Error> {
+        let secs = self.secs();
+        let r = self.call(OP_PARTS, &[], &[which], secs)?;
+        let mut out = [None; 16];
+        let (&count, mut b) = r.body().split_first().ok_or(Error::Malformed)?;
+        if count as usize > out.len() { return Err(Error::Malformed); }
+        for to in &mut out[..count as usize] {
+            let (head, rest) = b.split_first_chunk::<10>().ok_or(Error::Malformed)?;
+            let n = head[9] as usize;
+            if n > 31 || rest.len() < n { return Err(Error::Malformed); }
+            let mut p = DiskPart { sectors: u64::from_le_bytes([head[0], head[1], head[2], head[3], head[4], head[5], head[6], head[7]]),
+                                   ours: head[8] == 1, name: [0; 31], name_len: head[9] };
+            p.name[..n].copy_from_slice(&rest[..n]);
+            *to = Some(p);
+            b = &rest[n..];
+        }
+        Ok(out)
     }
 
     /// The CD or DVD drive and the disc in it. **Changes nothing**, and is answered at once: [`DiscState::Busy`] means ask again, after a pause.

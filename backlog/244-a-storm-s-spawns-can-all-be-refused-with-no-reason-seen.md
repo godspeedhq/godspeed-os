@@ -20,6 +20,10 @@ what error, is not known: `chaos` counts a failed spawn and drops its error (`se
 The task stayed, holding 28 MiB, until the next command. `chaos spawn-storm` then could not start its own, and failed its verdict because one task fewer was there at the end. The storm now removes
 such a task first, and says so. That is no answer to item 2.
 
+**The reason, seen 2027-01-02.** The sweep kills the supervisor in every round, and a request it has not read yet dies with it. In that run each of five supervisors was killed while it was still
+starting services, so one request of five was carried out, and the other four were lost. It is what the storm asks for, and not a fault of the supervisor. The suite had asked for the word
+`AlreadyRunning` in this run, where it depends on how fast each supervisor is; it is asked of `chaos spawn-storm` now, which kills nothing. Item 1 stays: the report should say it.
+
 ## Next
 
 1. Have `chaos` say the error of the first refused spawn, so a report can be read without a guess.
