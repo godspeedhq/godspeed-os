@@ -75,6 +75,7 @@ POLICY = [
     # The supervisor links these, so each keeps a GPL-2.0-compatible option (rule 5).
     ("sdk/rust/", DUAL),
     ("stdlib/rust/", DUAL),
+    ("lib/bootvol/", DUAL),
     ("lib/supcmd/", DUAL),
     ("lib/usb/", DUAL),
     ("lib/churn/", DUAL),

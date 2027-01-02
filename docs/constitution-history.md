@@ -177,6 +177,13 @@ rule in the same change, with its date added to that section's History line.
 > A read of a fact the kernel holds and nobody else can: the device's class does not tell, since a machine with a COM1 leaves
 > such a port alone. No responsibility, no authority and no `unsafe` line is added (18.5).
 
+> **Amendment 2027-01-02 (backlog/150): InspectKernel query 33, the files the machine was started from.** `os install` puts the running
+> system on a drive, and a machine started over the network has that system nowhere but in memory, where the boot loader left the
+> file it read, beside the loader's own, which a drive needs to start. Only the kernel can reach them. Query 33 answers the size of
+> each and copies pieces of it out, gated by `INTROSPECT` like 27. It is read only, and the kernel does not know what the copies are for
+> or what the other files are. The loader keeps them in memory the kernel never hands out. Answered on x86-64; the other ports
+> answer a size of 0. No responsibility, no authority and no `unsafe` line is added (18.5).
+
 > **Amendment 2027-01-01 (backlog/fixed/174), 12.3: `CpuClock` (55) is answered on a PC.** A PC stays at the speed its firmware left it
 > at, which on one of ours is half of what it can do, and runs as fast idle as busy on others. The syscall, its capability and its one
 > holder (`power`) are as they were; what is new is a second platform's answer, in `arch/x86_64`. The choice stays between two ends the

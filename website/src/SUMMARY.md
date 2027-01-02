@@ -37,6 +37,7 @@
   - [`shutdown`](utilities/shutdown.md)
   - [`background`](utilities/background.md)
   - [`drives`](utilities/drives.md)
+  - [`os`](utilities/os.md)
   - [`dir`](utilities/dir.md)
   - [`cd`](utilities/cd.md)
   - [`pwd`](utilities/pwd.md)

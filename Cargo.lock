@@ -871,6 +871,7 @@ name = "fs"
 version = "0.1.0"
 dependencies = [
  "godspeed",
+ "godspeed-bootvol",
 ]
 
 [[package]]
@@ -992,6 +993,13 @@ name = "godspeed-audio"
 version = "0.1.0"
 dependencies = [
  "godspeed",
+]
+
+[[package]]
+name = "godspeed-bootvol"
+version = "0.1.0"
+dependencies = [
+ "fatfs",
 ]
 
 [[package]]

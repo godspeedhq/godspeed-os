@@ -33,7 +33,8 @@ from pi_netboot import MAGIC, options  # noqa: E402
 from visionfive_netboot import board, send  # noqa: E402
 
 KERNEL = "kernel.elf"
-CONF = b"timeout: 0\n\n/GodspeedOS\n    protocol: limine\n    kernel_path: boot():/kernel.elf\n"
+CONF = b"timeout: 0\n\n/GodspeedOS\n    protocol: limine\n    kernel_path: boot():/kernel.elf\n" + b"".join(
+    b"    module_path: boot():/%s\n" % n for n in (b"disk-uefi.bin", b"disk-bios.bin", b"disk-start.bin"))
 # A LIMINE OF ITS OWN, newer than the 12.3.1 on the stick, which crashes in a UEFI network boot as soon as it has the kernel
 # (Limine's own notes give 12.3.3 as the release that fixed it). Held to its checksum, since it is fetched by hand.
 LIMINE = "12.12.0"
@@ -44,7 +45,14 @@ LOADERS = {
 }
 # What `board.py x86` leaves: the kernel that went into the stick's image. Not the one under target/, which a test
 # suite's build replaces.
-FILES = {n: ("build", "x86-net", n) for n in LOADERS} | {KERNEL: ("build", "kernel-x86.elf")}
+FILES = {n: ("build", "x86-net", n) for n in LOADERS} | {
+    KERNEL: ("build", "kernel-x86.elf"),
+    # The loader that `os install` puts on a drive, which the machine is handed along with the kernel: the one in every image, whole, and not
+    # the newer one this starts it with (`backlog/150`).
+    "disk-uefi.bin": ("tools", "limine", "BOOTX64.EFI"),
+    "disk-bios.bin": ("tools", "limine", "limine-bios.sys"),
+    "disk-start.bin": ("build", "limine-start.bin"),
+}
 # What a machine calls itself (RFC 4578), and the file it is told to fetch: 0 is the old BIOS way, which is how the T630
 # asks, and 7 and 9 are UEFI on x86-64. The BIOS one then asks for limine-bios.sys itself.
 FIRST = {0: "limine-bios-pxe.bin", 7: "BOOTX64.EFI", 9: "BOOTX64.EFI"}
@@ -134,6 +142,9 @@ def main():
         os.environ["GODSPEED_BOARD"] = a.name     # read by every `board_console.py` started from here
     if find(KERNEL) is None:
         sys.exit("x86_netboot: no %s to serve - run `py scripts/board.py x86 --development`" % KERNEL)
+    for name in ("disk-uefi.bin", "disk-bios.bin", "disk-start.bin"):
+        if find(name) is None:
+            sys.exit("x86_netboot: no %s - run `py scripts/board.py x86 --development`" % "/".join(FILES[name]))
     for name, want in LOADERS.items():
         if hashlib.sha256(find(name) or b"").hexdigest() != want:
             sys.exit("x86_netboot: build/x86-net/%s is not Limine %s's. Take it from\n  https://github.com/limine-bootloader/"

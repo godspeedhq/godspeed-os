@@ -1721,6 +1721,7 @@ fn cmd_test(suite: &str) {
         "upload"         => run_upload_test(),
         "serve"          => run_serve_test(),
         "generate"       => run_generate_test(),
+        "os"             => run_os_test(),
         "self-hosted-registry" => run_self_hosted_registry_test(),
         "fs-metafull"    => run_fs_metafull_test(),
         "fs-unplug"      => run_python_suite("fs: pull the DISK out mid-write (§3.7)", "fs_unplug.py"),
@@ -4354,6 +4355,19 @@ fn run_upload_test() {
     gsfs_layout(persist);
     std::fs::write("build/tests/upload_expected.bin", &up).expect("write the expected file");
     crate::shell_test::run_upload(&image_path, persist, "build/tests/upload_expected.bin", 2);
+}
+
+/// `osdev test os` (`utilities/74_os.md`, `backlog/150`): the system put on blank drives, and machines started from them, the older way and by UEFI.
+fn run_os_test() {
+    println!("\n=== os: the system put on a drive, and a machine started from it ===");
+    cmd_build_bare_metal();
+    let kernel_elf = std::path::Path::new("target/x86_64-unknown-none/release/kernel");
+    if !kernel_elf.exists() { eprintln!("kernel ELF not found"); std::process::exit(1); }
+    let limine_dir = std::path::Path::new("tools/limine");
+    let image_path = disk_image::create(kernel_elf, limine_dir);
+    disk_image::install_bootloader(limine_dir, &image_path);
+    let _ = std::fs::create_dir_all("build/tests");
+    crate::shell_test::run_os(&image_path);
 }
 
 /// `osdev test generate` (`utilities/72_generate.md`): files made and checked, some of them made here. Offline.

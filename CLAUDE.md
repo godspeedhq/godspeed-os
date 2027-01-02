@@ -265,7 +265,7 @@ owns it:
 | `Exit` (57) | a task ends itself with a status | §14.5 |
 | `ResourceHeld` (58) | tell a resource's owner whether any capability to it still exists | §7.10 |
 | `DevicePort` (59) | use the caller's granted device where it answers at I/O ports, but for a command that reaches past it | §12.3 |
-| `InspectKernel` queries 27-32 | the boot record, the pending deadline, `soc_nic`, `soc`, the k-th ready core, the PCI device the serial console is on | §11.4, §12.3, §18.5, §9.2 |
+| `InspectKernel` queries 27-33 | the boot record, the pending deadline, `soc_nic`, `soc`, the k-th ready core, the PCI device the serial console is on, the files the machine was started from | §11.4, §12.3, §18.5, §9.2 |
 | The name directory (`ipc::names`) | the recovery anchor for names | §6.1, §6.2 |
 
 **Why these stay in the kernel.** Each was checked against one test: can a service do it without being
@@ -295,7 +295,7 @@ own the channel instead.** Count authority, not lines. And what a new device add
 FACTS (which port, which commands stay within it), never behaviour: one that needs the kernel to wait, retry
 or choose on its behalf does not belong there.
 
-History: docs/constitution-history.md (4.4: 2026-06-18, 2026-12-09, 2026-12-14, 2026-12-23, 2026-12-29, 2027-01-01).
+History: docs/constitution-history.md (4.4: 2026-06-18, 2026-12-09, 2026-12-14, 2026-12-23, 2026-12-29, 2027-01-01, 2027-01-02).
 
 ---
 
@@ -340,7 +340,7 @@ os/
   stdlib/rust/             # `gs`, the one way to write a program: no unsafe, built on the SDK, its public
                            #   items promised (scripts/surface_check.py)
   lib/                     # the libraries beside them, none of them the SDK or under gs's promise:
-                           #   usb, wifi, audio (built on gs); tls, churn, supcmd, remotecmd (depend on nothing)
+                           #   usb, wifi, audio (built on gs); tls, churn, supcmd, remotecmd, bootvol (depend on nothing)
 
   osdev/
     src/main.rs

@@ -71,3 +71,5 @@ data-journal-test = []
 
 [dependencies]
 godspeed = { path = "../../stdlib/rust" }
+# What is on the part of a drive that a PC starts from (`os install`).
+godspeed-bootvol = { path = "../../lib/bootvol" }

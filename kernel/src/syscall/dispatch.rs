@@ -2366,6 +2366,19 @@ fn handle_inspect_kernel(query_id: u64, arg1: u64, arg2: u64) -> i64 {
         // Only the kernel knows: it looked before anything ran, and the device's class does not say, since a machine with a COM1 leaves such a
         // port alone. `hardware` shows the device as the kernel's with it (backlog/fixed/267). Gated like 8.
         32 => crate::arch::imp::serial_console_bdf().map_or(-1, |b| b as i64),
+        // 33: the FILES this machine was started from, so that `os install` can put the same system on a drive however it was started, over the
+        // network included (backlog/150). The top 16 bits of arg1 say which: 0 the system, and then what the loader read beside it. arg2 = 0 asks
+        // its size, 0 where the loader hands over no such file; otherwise the rest of arg1 is an offset and arg2 a user buffer of 4096 bytes, and the
+        // answer is the bytes copied, 0 at the end. Read only, and only the kernel can: the loader left them in memory no service is given. Gated
+        // like 27.
+        33 => {
+            let file = crate::arch::imp::boot_file((arg1 >> 48) as usize);
+            if arg2 == 0 { return file.len() as i64; }
+            let rest = usize::try_from(arg1 & 0xFFFF_FFFF_FFFF).ok().and_then(|at| file.get(at..)).unwrap_or(&[]);
+            let piece = &rest[..rest.len().min(4096)];
+            if !piece.is_empty() && !write_user_bytes(arg2, piece) { return -1; }
+            piece.len() as i64
+        }
         // 24/25: the two facts the blocked-chain walk needs (`utilities/46_trace.md`). Both EXPOSE
         // state the kernel already keeps for correctness - 24 is the endpoint a task owns (already
         // read to compute its queue depth), 25 is the endpoint it is blocked-in-CALL awaiting, which

@@ -2938,6 +2938,8 @@ static SOC: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(c
 
 /// The PCI device the kernel keeps for its serial console: none, it is on no bus here.
 pub fn serial_console_bdf() -> Option<u32> { None }
+/// A file this machine was started from. The boot firmware here does not say where it put any.
+pub fn boot_file(_which: usize) -> &'static [u8] { &[] }
 
 pub fn soc_nic() -> u32 {
     if net::window() != 0 {

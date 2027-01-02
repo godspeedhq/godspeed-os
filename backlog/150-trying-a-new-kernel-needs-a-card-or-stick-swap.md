@@ -1,6 +1,6 @@
 # 150. Trying a new kernel or supervisor needs a card or stick swap
 
-**Status: OPEN (2026-12-28): the VisionFive, the Pi 2, the Pi 4, the T630, the Wyse and a ThinkPad X201 boot an image over the network, in one command each. The rest is an idea to refine.**
+**Status: OPEN (2026-12-28): the VisionFive, the Pi 2, the Pi 4, the T630, the Wyse and a ThinkPad X201 boot an image over the network, in one command each. `os` and `os install` are built for PCs (2027-01-02) and not yet tried on one. Updating, two copies and the other boards are left.**
 
 ## What is true today
 
@@ -198,7 +198,7 @@ from the card and puts itself on its drive.
 - **The machine must then boot from that drive.** The x86 machines can. For the others it is the question of the USB
   stick, above.
 
-**The words, 2027-01-01** (decided, not built; `backlog/282` has the drives):
+**The words, 2027-01-01** (`backlog/282` has the drives). `os` and `os install` are built since 2027-01-02 (`utilities/74_os.md`, `docs/drives.md` 6); the rest is not:
 
 | Command | What it does |
 |---|---|
@@ -243,10 +243,18 @@ that are for it (`docs/driver-discovery.md`, step 3). The stick may be as large 
 | VisionFive, Pi 4 | A driver for the boot card, able to write only the two copies |
 | Pi 2 | The same, with more risk: writing storage to its boot card has already destroyed two of them (`services/block-driver/src/main.rs`) |
 
+**Settled while building `os install`, 2027-01-02:**
+
+- **Who writes the boot medium:** `fs`, which holds the disks already. It reads the system from the kernel itself and takes it from nobody.
+- **Where the image comes from:** what the machine was started from, which the loader leaves in memory. So a laptop that only starts over the network can install too.
+- **Both ways of starting a PC**, on one drive: Limine's first blocks go in a part of their own before the files, and its UEFI file on the FAT part.
+- **Going back:** the menu has both copies and waits three seconds. Limine has nothing that starts a copy once and then the other by itself, so `once` still needs an answer.
+- `os` does not say which drive started the machine. The loader could tell the kernel, and that is not asked yet.
+
 **Open questions:**
 
 - How each board's boot loader chooses between two copies, and how it goes back by itself. This decides the design.
-- Who may write the boot medium. It is an authority nothing holds today, and more than any built-in service is given.
+- Who may write the boot medium on the boards that are not PCs: no driver for their boot card exists.
 - Which key signs an OS image, and how a release image and a development one differ in what they accept.
 - Whether the update path of CLAUDE.md 16 needs an amendment, since it covers services and not the kernel.
 

@@ -61,14 +61,14 @@ fn bytes(n: u64) -> FixedStr<40> {
 }
 
 /// The bar, two lines, drawn again once a second.
-struct Bar { what: &'static str, size: u64, began: i64, drawn: i64, up: bool }
+pub(super) struct Bar { what: &'static str, size: u64, began: i64, drawn: i64, up: bool }
 
 impl Bar {
-    fn new(ctx: &ShellCtx, what: &'static str, size: u64) -> Bar {
+    pub(super) fn new(ctx: &ShellCtx, what: &'static str, size: u64) -> Bar {
         let now = gs::task::epoch_secs_monotonic(ctx);
         Bar { what, size, began: now, drawn: now, up: false }
     }
-    fn at(&mut self, ctx: &ShellCtx, done: u64) {
+    pub(super) fn at(&mut self, ctx: &ShellCtx, done: u64) {
         let now = gs::task::epoch_secs_monotonic(ctx);
         if now == self.drawn || self.size == 0 { return; }
         self.drawn = now;
@@ -89,7 +89,7 @@ impl Bar {
         term::print(ctx, fit::bar_line((got.min(all) * 1000 / all) as usize, 1000, if clip == usize::MAX { 60 } else { clip }, &mut row));
         ctx.quit_shown();
     }
-    fn clear(&mut self, ctx: &ShellCtx) {
+    pub(super) fn clear(&mut self, ctx: &ShellCtx) {
         if core::mem::replace(&mut self.up, false) { unwind_progress(ctx, 2); }
     }
 }

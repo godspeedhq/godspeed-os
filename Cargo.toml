@@ -34,6 +34,7 @@ members = [
     "lib/churn",
     "lib/servecmd",
     "lib/supcmd",
+    "lib/bootvol",
     "lib/tls",
     "lib/audio",
     "stdlib/rust",

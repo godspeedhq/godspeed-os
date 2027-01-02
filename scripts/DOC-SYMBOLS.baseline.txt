@@ -156,3 +156,4 @@ extern_impl                        # a build switch or backend of a RustCrypto o
 poly1305_backend                   # a build switch or backend of a RustCrypto or getrandom crate, named by the SSH trial (backlog/148) - external
 sha2_backend                       # a build switch or backend of a RustCrypto or getrandom crate, named by the SSH trial (backlog/148) - external
 scroll_view                        # the function backlog/fixed/37 was about, deleted with its mode - a dated record
+boot_record_query                  # the SDK call of the 2026-10-08 amendment, `boot_query` since 2027-01-02 - a dated record

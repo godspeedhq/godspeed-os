@@ -8,7 +8,7 @@
 //! waits until this test connects before starting execution, guaranteeing
 //! every byte of serial output is captured.  COM2 is unused in this test.
 
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::TcpStream;
 use std::path::Path;
 use std::process::Stdio;
@@ -2882,7 +2882,7 @@ pub fn run_drives(image_path: &Path, persist_path: &str, smp: u32) {
     let g = boot(&first, as_first, &beside, &["read /b.txt", "kill block-driver", "wait 3", "write /g.txt after-the-driver", "read /g.txt"]);
     check!(g[1].contains("on-the-second") && g[5].contains("after-the-driver"), "in use: and it stays so over a restart of the disk driver");
 
-    // A machine whose own clock is an hour fast goes by the network's, and records that one and not its own (backlog/289).
+    // A machine whose own clock is an hour fast goes by the network's, and records that one and not its own (backlog/fixed/289).
     let net = ["-nic".into(), "user,model=e1000".into(), "-rtc".into(), clock_ahead(3600)];
     // On a copy, as it puts the drive in use, and what follows goes by which one is.
     let clock = "build/tests/drives_clock.img";
@@ -15252,6 +15252,132 @@ pub fn run_replace(image_path: &Path, persist_path: &str, smp: u32) {
     }
     let _ = std::fs::write("build/tests/replace_serial.log", &whole);
     println!("\nreplace: {pass} passed, {fail} failed (serial: build/tests/replace_serial.log)");
+    if fail > 0 { std::process::exit(1); }
+}
+
+/// `os install`: on a blank drive, on one with files, and over a power cut in the middle, with machines then started from those drives alone.
+pub fn run_os(image_path: &Path) {
+    let (mut pass, mut fail) = (0usize, 0usize);
+    macro_rules! check { ($ok:expr, $label:expr) => {
+        if $ok { println!("os: PASS - {}", $label); pass += 1; } else { println!("os: FAIL - {}", $label); fail += 1; }
+    }; }
+    let stick = image_path.to_string_lossy().replace('\\', "/");
+    let qemu = crate::qemu::qemu_binary();
+    // The firmware that QEMU brings with it. A machine without it skips the one check that needs it.
+    let uefi = [Path::new(&qemu).with_file_name("share"), "/usr/share/qemu".into(), "/usr/share/OVMF".into()].into_iter()
+        .flat_map(|d| [d.join("edk2-x86_64-code.fd"), d.join("OVMF_CODE.fd")]).find(|f| f.is_file());
+    let blank = |name: &str, mib: u64| {
+        let path = format!("build/tests/os_{name}.img");
+        let _ = std::fs::remove_file(&path);
+        std::fs::File::create(&path).and_then(|f| f.set_len(mib << 20)).expect("create a drive");
+        path
+    };
+    // Starts a machine with `drives`, from the stick or from the first of them, types `cmds` and gives what each answered. It is cut off when `cut` is seen.
+    let boot = |from_stick: bool, uefi: Option<&Path>, drives: &[&str], cmds: &[&str], cut: Option<&str>| -> Vec<String> {
+        let port = pick_free_port();
+        let mut cmd = std::process::Command::new(&qemu);
+        cmd.args(["-smp", "2", "-m", "512M", "-serial", &format!("tcp::{port},server"), "-serial", "null", "-display", "none", "-no-reboot", "-no-shutdown",
+                  "-net", "none", "-device", "ich9-ahci,id=ahci"]);
+        if let Some(f) = uefi { cmd.args(["-drive", &format!("if=pflash,format=raw,readonly=on,file={}", f.display())]); }
+        if from_stick { cmd.args(["-drive", &format!("format=raw,file={stick},if=ide,snapshot=on")]); }
+        for (i, d) in drives.iter().enumerate() {
+            cmd.args(["-drive", &format!("id=d{i},format=raw,file={d},if=none"), "-device", &format!("ide-hd,drive=d{i},bus=ahci.{i}")]);
+        }
+        let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+            .unwrap_or_else(|e| { eprintln!("os: QEMU launch failed: {e}"); std::process::exit(1); });
+        let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        let mut said = vec![String::new(); cmds.len() + 1];
+        if let Some(mut w) = retry_tcp_connect(port, Duration::from_secs(15)) {
+            let (mut from, to) = (w.try_clone().expect("clone"), Arc::clone(&buf));
+            thread::spawn(move || {
+                let mut tmp = [0u8; 4096];
+                loop { match from.read(&mut tmp) { Ok(0) | Err(_) => break, Ok(n) => to.lock().unwrap().extend_from_slice(&tmp[..n]) } }
+            });
+            let mut cursor = 0usize;
+            // The console may break a line anywhere, so a test reads words.
+            let words = |s: String| s.split_whitespace().collect::<Vec<_>>().join(" ");
+            if let Some(first) = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(90)) {
+                said[0] = words(first);
+                for (k, c) in cmds.iter().enumerate() {
+                    // One that ends with ` ?` is answered by the next.
+                    send(&mut w, format!("{}\r", c.trim_end_matches(" ?")).as_bytes());
+                    let until = cut.filter(|_| k + 1 == cmds.len()).unwrap_or(if c.ends_with('?') { "[y/N]" } else { "gsh>" });
+                    said[k + 1] = words(collect_until(&buf, &mut cursor, until.as_bytes(), Duration::from_secs(240)).unwrap_or_default());
+                }
+            }
+        }
+        if said[0].is_empty() { println!("os: no prompt; the end of what it said:\n{}", String::from_utf8_lossy(&buf.lock().unwrap()).lines().rev().take(15).collect::<Vec<_>>().join("\n")); }
+        child.kill().ok();
+        child.wait().ok();
+        said
+    };
+    // For a failed check: what was answered.
+    let show = |ok: bool, r: &[String]| { if !ok { for l in r.iter().skip(1) { println!("os: it said: {l}"); } } ok };
+
+    // A blank drive.
+    let a = blank("first", 1200);
+    let r = boot(true, None, &[&a], &["os", "os install on nothing yes", "os install drive", "os install on drive as data ?", "n", "drives",
+        "os install on drive as data yes", "os", "os | where drive=drive", "os install on drive yes", "os install on drive as other yes", "drives show drive",
+        "write /here.txt put-here-first", "drives check"], None);
+    check!(show(r[1].contains("running GodspeedOS") && r[1].contains("no drive has GodspeedOS on it"), &r), "`os` says what is running, and that no drive has it");
+    check!(show(r[2].contains("no drive 'nothing'") && r[3].contains("usage: os"), &r), "a drive that is not there is refused, and a line without `on` too");
+    check!(show(r[4].contains("This ERASES everything") && r[5].contains("os: aborted") && r[6].contains("not formatted"), &r), "it asks first, and with `n` nothing is done");
+    check!(show(r[7].contains("is formatted as GSFS") && r[7].contains("is on drive. Set the PC"), &r), "a blank drive is formatted and gets the system, with one question");
+    check!(show(r[8].contains("DRIVE VERSION") && r[8].contains("data") && r[9].contains("data"), &r), "and `os` lists it, in a pipe too");
+    check!(show(r[10].contains("on it already"), &r), "asked again it says that it is there already");
+    check!(show(r[11].contains("drives set label other for drive"), &r), "a label is not changed by it");
+    check!(show(r[12].contains("GSFS") && r[12].contains("512 MiB"), &r), "the drive has a part for the files and one for the system");
+    check!(show(r[14].contains("filesystem is consistent"), &r), "and its files are in order");
+
+    // A machine that has that drive and no stick. It puts the system on a second one, which another system had.
+    let b = blank("second", 1200);
+    let mut other = vec![0u8; 512];
+    other[450] = 0x07;
+    (other[454], other[459], other[510], other[511]) = (63, 8, 0x55, 0xAA);
+    let mut f = std::fs::OpenOptions::new().write(true).open(&b).expect("open the drive");
+    f.write_all(&other).expect("write its table");
+    drop(f);
+    let r = boot(false, None, &[&a, &b], &["read /here.txt", "os", "os install on drive2 yes", "drives show drive2", "os install on drive2 as spare force yes", "os", "read /here.txt",
+        "write 1:there.txt on-the-second"], None);
+    check!(show(r[0].contains("GodspeedOS"), &r), "a PC starts from it the older way, with nothing else in it");
+    check!(show(r[1].contains("put-here-first") && r[2].contains("data"), &r), "with its files, and the system it has is listed");
+    check!(show(r[3].contains("REFUSED") && r[4].contains("PART"), &r), "a drive that holds another system is refused");
+    check!(show(r[5].contains("is on drive2") && r[5].contains("drive is still the drive in use"), &r), "and with `force` it is erased and gets one, from a system that was itself put there");
+    check!(show(r[6].contains("spare") && r[7].contains("put-here-first"), &r), "both are listed, and the one in use stays");
+    let r = boot(false, None, &[&b], &["read 0:there.txt", "drives use drive", "os"], None);
+    check!(show(r[1].contains("on-the-second") && r[3].contains("spare"), &r), "and a PC starts from that one alone");
+    match &uefi {
+        None => println!("os: SKIP - by UEFI: QEMU's firmware for it was not found here"),
+        Some(f) => {
+            let r = boot(false, Some(f), &[&a], &["read /here.txt", "os"], None);
+            check!(show(r[1].contains("put-here-first") && r[2].contains("data"), &r), "a PC starts from the first by UEFI too");
+        }
+    }
+
+    // A drive with files, and the power cut while the system is being written.
+    let c = blank("third", 1030);
+    // Where the system goes, 512 MiB before the end of the files' part: what a file there once held, which must not be what a PC then starts from.
+    let goes = 517u64 << 20;
+    let mut f = std::fs::OpenOptions::new().write(true).open(&c).expect("open the drive");
+    f.seek(SeekFrom::Start(goes)).and_then(|_| f.write_all(&[0xAA; 64 << 10])).expect("write what a file held");
+    drop(f);
+    let r = boot(true, None, &[&c], &["drives flash drive as kept yes", "drives use drive", "write /kept.txt still-here", "os install on drive yes"], Some("fs: putting GodspeedOS"));
+    check!(show(r[4].contains("The files stay"), &r), "on a drive with files it says that they stay");
+    let mut left = vec![0xAAu8; 64 << 10];
+    std::fs::File::open(&c).and_then(|mut f| { f.seek(SeekFrom::Start(goes))?; f.read_exact(&mut left) }).expect("read the drive");
+    check!(left[..512].iter().all(|b| *b == 0) && !left.chunks(512).any(|b| b.iter().all(|x| *x == 0xAA)), "what was there before is cleared first, so a PC cannot start from it");
+    let r = boot(true, None, &[&c], &["read /kept.txt", "os", "drives check", "os install on drive yes", "read /kept.txt"], None);
+    check!(show(r[1].contains("still-here") && r[2].contains("no drive has") && r[3].contains("filesystem is consistent"), &r), "after a power cut in the middle the files are there, and it starts no PC");
+    check!(show(r[4].contains("is on drive. Set the PC") && r[5].contains("still-here"), &r), "and the same command does it from the beginning");
+    let r = boot(false, None, &[&c], &["read /kept.txt", "drives check"], None);
+    check!(show(r[1].contains("still-here") && r[2].contains("filesystem is consistent"), &r), "a PC starts from it, with the files that were there before");
+
+    // Files where the system goes.
+    let d = blank("full", 1030);
+    let r = boot(true, None, &[&d], &["drives flash drive yes", "drives use drive", "generate 560MiB zero to /big.bin", "os install on drive yes", "os", "drives check"], None);
+    check!(show(r[4].contains("there are files at its end") && r[5].contains("no drive has") && r[6].contains("filesystem is consistent"), &r), "with files where the system goes it is refused, and nothing is changed");
+    for p in [a, b, c, d] { let _ = std::fs::remove_file(p); }
+    println!("\nos: {pass} passed, {fail} failed");
     if fail > 0 { std::process::exit(1); }
 }
 

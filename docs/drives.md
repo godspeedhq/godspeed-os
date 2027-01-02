@@ -92,7 +92,34 @@ Which drive is in use is written on the drive itself, so that it is the same one
 
 The last two rows of the table cost a start without storage. A guess there could take the settings, packages and trusted keys of a drive that came from another machine.
 
-## 6. Left out
+## 6. The system on a drive (built 2027-01-02, `backlog/150`)
+
+`os install on <drive>` (`utilities/74_os.md`) takes 512 MiB from the end of the files and makes two parts of a drive that had one:
+
+| Blocks of 512 bytes | What |
+|---|---|
+| 0 | the loader's first block, with the drive's own table entries in it |
+| 1 to 33 | the partition table, which now has three parts |
+| 34 to 2047 | the loader's next blocks, for a PC that starts the older way (BIOS). A part, so that nobody takes them for free |
+| 2048 on | the files |
+| the last 512 MiB | the system: a FAT32 volume with the loader, its menu, and room for two copies of GodspeedOS |
+| the last 33 | the copy of the table |
+
+- **The files are made smaller first**, in one journalled change, and only then does the table say so. A power cut between leaves a drive whose files are right and whose table is older, which the same command mends.
+- **The volume is worked out and not kept anywhere.** `lib/bootvol` says what each of its blocks holds, from the lengths of the files. So nothing of 512 MiB is built, and only the blocks that
+  hold something are written. FAT is there for the firmware and the loader, which can read nothing of ours.
+- **The menu is the last thing written**, and is cleared first. Until it is there the drive starts nothing and `os` does not list it. Before it come the volume, the loader's blocks, and block 0, each on
+  the medium before the next.
+- **Where the system comes from.** The kernel hands out the files that the boot loader read at the start: the system, and the loader's own, which every image and the network start name as modules
+  (InspectKernel query 33). A machine started with an older menu has them not, and `os install` says so before it asks anything.
+- **`fs` writes it, and reads it itself.** It already holds the disks. The request says which drive and what the version is called, and never what to write, so nobody can have another system put there.
+  It is refused to a sender that does not hold `service_control`, by the kernel's word for it (CLAUDE.md 14.4).
+- **It is written a piece at a time**, up to 56 KiB for each request, so `fs` serves others between two of them.
+
+Checked in QEMU by `osdev test os`: a blank drive, one with files, one with files in the way, another system's, and a power cut in the middle; then machines started from those drives alone,
+the older way and by UEFI.
+
+## 7. Left out
 
 - **Mounting.** There is no tree to join a drive to.
 - **A "current drive" that `cd` is relative to.** Where you are is one thing, a drive and a folder on it, and `cd` moves it. `drives use` is not that (section 1).

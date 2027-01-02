@@ -17,8 +17,15 @@ pub const LEAST: u64 = 1024 * 2048;
 const TABLE: u64 = 32;
 
 /// The kinds of part, as they are on the drive. Made for GodspeedOS by chance, as the specification asks.
-const SYSTEM: [u8; 16] = [0xEB, 0xEC, 0x8F, 0xA7, 0x8B, 0x96, 0xD5, 0x4F, 0xB0, 0xB7, 0x89, 0x99, 0x15, 0xC4, 0x2D, 0xAD]; // a78feceb-968b-4fd5-b0b7-899915c42dad
 const FILES: [u8; 16] = [0xAA, 0x45, 0x1B, 0x96, 0x3D, 0xFE, 0xB6, 0x43, 0x9A, 0xEF, 0xD5, 0x73, 0xFB, 0x4F, 0xC4, 0xB2]; // 961b45aa-fe3d-43b6-9aef-d573fb4fc4b2
+/// The part a PC starts the system from. The kind is the specification's own ("EFI System Partition"), since the machine's firmware looks for it.
+const SYSTEM: [u8; 16] = [0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B]; // c12a7328-f81f-11d2-ba4b-00a0c93ec93b
+/// Where the loader keeps its second stage for a PC that starts the older way ("BIOS boot partition"). It is in the gap before the files.
+const LOADER: [u8; 16] = *b"Hah!IdontNeedEFI"; // 21686148-6449-6e6f-744e-656564454649
+/// The blocks that part has: from the end of the table to where the files begin.
+pub const STAGE: Part = Part { first: 2 + TABLE, blocks: FRONT - 2 - TABLE };
+/// The blocks of the system's part, 512 MiB.
+pub const ROOM: u64 = 512 * 2048;
 
 /// The checksum of what came before and then these bytes; 0 before the first. So a table is summed a block at a time, and never held whole.
 pub type Crc = fn(u32, &[u8]) -> u32;
@@ -49,17 +56,36 @@ pub fn layout(blocks: u64) -> Option<Part> {
     (blocks >= LEAST).then(|| Part { first: FRONT, blocks: (blocks - 1 - TABLE) / FRONT * FRONT - FRONT })
 }
 
+/// Where the files and the system are on a drive once the system has its room, which is the end of what the files had. `None` when the drive is too small,
+/// and when its files are not where `layout` puts them.
+pub fn with_system(blocks: u64, files: Part) -> Option<(Part, Part)> {
+    if layout(blocks)? != files { return None; }
+    let left = files.blocks.checked_sub(ROOM).filter(|&n| n >= ROOM)?;
+    Some((Part { first: files.first, blocks: left }, Part { first: files.first + left, blocks: ROOM }))
+}
+
 /// Every block of the table for a drive that has a `layout`, given to `write` in the order that is safe to stop in: the copy at the end first
-/// and block 0 last, since without block 0 there is no table. `id` is the drive's own, and only has to differ from other drives'.
-pub fn write(blocks: u64, id: [u8; 16], crc: Crc, mut write: impl FnMut(u64, &Block) -> bool) -> bool {
-    let Some(files) = layout(blocks) else { return false };
+/// and block 0 last, since without block 0 there is no table. `id` is the drive's own, and only has to differ from other drives'. With `system`
+/// there are the system's two parts beside the files.
+pub fn write(blocks: u64, id: [u8; 16], system: bool, crc: Crc, mut write: impl FnMut(u64, &Block) -> bool) -> bool {
+    let Some(mut files) = layout(blocks) else { return false };
     let mut table = [0u8; BLOCK];
-    put(&mut table, 0, &FILES);
-    put(&mut table, 16, &id);
-    table[16] ^= 1; // the part's own name, different from the drive's
-    put(&mut table, 32, &files.first.to_le_bytes());
-    put(&mut table, 40, &(files.first + files.blocks - 1).to_le_bytes());
-    for (k, c) in b"GodspeedOS files".iter().enumerate() { table[56 + 2 * k] = *c; }
+    let mut entry = |n: usize, kind: &[u8; 16], p: Part, name: &[u8]| {
+        let e = n * 128;
+        put(&mut table, e, kind);
+        put(&mut table, e + 16, &id);
+        table[e + 16] ^= n as u8 + 1; // the part's own name, different from the drive's
+        put(&mut table, e + 32, &p.first.to_le_bytes());
+        put(&mut table, e + 40, &(p.first + p.blocks - 1).to_le_bytes());
+        for (k, c) in name.iter().enumerate() { table[e + 56 + 2 * k] = *c; }
+    };
+    if system {
+        let Some((left, room)) = with_system(blocks, files) else { return false };
+        files = left;
+        entry(1, &SYSTEM, room, b"GodspeedOS");
+        entry(2, &LOADER, STAGE, b"GodspeedOS loader");
+    }
+    entry(0, &FILES, files, b"GodspeedOS files");
     let table_crc = (1..TABLE).fold(crc(0, &table), |c, _| crc(c, &[0; BLOCK]));
 
     let head = |here: u64, other: u64, entries: u64| {
@@ -112,10 +138,14 @@ fn table_at(blocks: u64, at: u64, crc: Crc, read: &mut impl FnMut(u64) -> Option
     let (mut files, mut ours, mut sum) = (None, true, 0);
     for i in 0..TABLE {
         let b = read(from + i)?;
-        if i == 0 && b[..16] != SYSTEM && b[..16] != FILES { return None; }
+        if i == 0 && b[..16] != FILES { return None; }
         sum = crc(sum, &b);
-        for e in b.chunks_exact(128).filter(|e| e[..16] != [0; 16] && e[..16] != SYSTEM) {
+        for e in b.chunks_exact(128).filter(|e| e[..16] != [0; 16]) {
             let (first, last) = (u64_at(e, 32), u64_at(e, 40));
+            // The system's two are ours only behind the files and where `write` puts them: another system has the same kinds.
+            let after = files.map(|f: Part| f.first + f.blocks);
+            if e[..16] == SYSTEM && after == Some(first) && last.checked_sub(first) == Some(ROOM - 1) && last < blocks - 1 - TABLE { continue; }
+            if e[..16] == LOADER && after.is_some() && first == STAGE.first && last == STAGE.first + STAGE.blocks - 1 { continue; }
             ours &= e[..16] == FILES && files.is_none() && first >= 2 + TABLE && last >= first && last < blocks - 1 - TABLE;
             files = ours.then(|| Part { first, blocks: last - first + 1 });
         }
@@ -187,7 +217,7 @@ mod tests {
     const N: u64 = 250_069_680; // a 120 GB drive
     fn made(blocks: u64) -> Drive {
         let mut d = Drive::new();
-        assert!(write(blocks, [7; 16], crc, |at, b| { assert!(at < blocks); d.insert(at, *b); true }));
+        assert!(write(blocks, [7; 16], false, crc, |at, b| { assert!(at < blocks); d.insert(at, *b); true }));
         d
     }
     fn seen(blocks: u64, d: &Drive) -> Option<Part> {
@@ -222,6 +252,41 @@ mod tests {
         assert_eq!(layout(LEAST - 1), None);
     }
 
+    fn with(blocks: u64, d: &mut Drive, stop: usize) -> bool {
+        let mut n = 0;
+        write(blocks, [7; 16], true, crc, |at, b| { if n < stop { d.insert(at, *b); n += 1; } n < stop })
+    }
+
+    #[test]
+    fn the_system_takes_the_end_of_the_files() {
+        for blocks in [3 * 1024 * 2048, N, 1 << 33] {
+            let was = layout(blocks).unwrap();
+            let (files, system) = with_system(blocks, was).unwrap();
+            assert_eq!((files.first, files.blocks + ROOM, system.first + system.blocks), (was.first, was.blocks, was.first + was.blocks));
+            let mut d = made(blocks);
+            assert!(with(blocks, &mut d, usize::MAX));
+            assert_eq!(seen(blocks, &d), Some(files));
+            assert_eq!(listed(blocks, &d).0, [files, system, STAGE].map(|p| (p.first, p.blocks)));
+            assert!(STAGE.first == 34 && STAGE.first + STAGE.blocks == files.first);
+            // Formatted again, it is all files again.
+            assert!(write(blocks, [7; 16], false, crc, |at, b| { d.insert(at, *b); true }));
+            assert_eq!(seen(blocks, &d), Some(was));
+        }
+        assert_eq!((with_system(LEAST, layout(LEAST).unwrap()), with_system(N, Part { first: 0, blocks: N })), (None, None));
+        assert!(!with(LEAST, &mut Drive::new(), usize::MAX));
+    }
+
+    #[test]
+    fn a_stop_while_the_system_gets_its_room_leaves_the_files_found() {
+        let was = layout(N).unwrap();
+        let files = with_system(N, was).unwrap().0;
+        for stop in 0..made(N).len() {
+            let mut d = made(N);
+            with(N, &mut d, stop);
+            assert!([Some(was), Some(files)].contains(&seen(N, &d)), "after {stop}");
+        }
+    }
+
     #[test]
     fn a_damaged_table_is_read_from_its_copy() {
         for at in [1, 2, 33] {
@@ -238,7 +303,7 @@ mod tests {
         let all = made(N).len();
         for stop in 0..all {
             let (mut d, mut n) = (Drive::new(), 0);
-            write(N, [7; 16], crc, |at, b| { if n < stop { d.insert(at, *b); n += 1; } n < stop });
+            write(N, [7; 16], false, crc, |at, b| { if n < stop { d.insert(at, *b); n += 1; } n < stop });
             assert_eq!(seen(N, &d), None, "after {stop}");
         }
     }
@@ -259,9 +324,9 @@ mod tests {
         let mut d = made(N);
         for (head, table) in [(1, 2), (N - 1, N - 33)] { put(d.get_mut(&table).unwrap(), 128, &[9; 16]); sum(&mut d, head, table); }
         assert_eq!(seen(N, &d), None);
-        // The system's part beside the files is ours.
+        // One of the kind the system's is, and not where the system's would be: another system made it.
         for (head, table) in [(1, 2), (N - 1, N - 33)] { put(d.get_mut(&table).unwrap(), 128, &SYSTEM); sum(&mut d, head, table); }
-        assert_eq!(seen(N, &d), layout(N));
+        assert_eq!(seen(N, &d), None);
         // The older kind of table alone.
         let mut d = made(N);
         d.get_mut(&0).unwrap()[450] = 0x0C;

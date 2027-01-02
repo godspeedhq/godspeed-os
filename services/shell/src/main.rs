@@ -82,6 +82,7 @@ mod prompt;
 use prompt::Prompt;
 mod generate;
 mod pattern;
+mod os;
 mod serve;
 mod term;
 use gs::{ServiceContext, cap::{CapInfo, CapHandle}, ipc::{Message, exact::IpcError}, call::ReqOutcome, task::{ClockSource, Datetime}};
@@ -1481,7 +1482,7 @@ fn file_here(before: &[u8], piped: bool) -> Option<&'static [&'static str]> {
 /// CONVENTION (`utilities/0_conventions.md` rule 9): a new non-path utility must be added here in the
 /// same commit; a path-taking utility is left out. Opting out of path completion is explicit + per-command.
 const NO_PATH_CMDS: &[&str] = &[
-    "chaos", "kill", "spawn", "restart", "ping", "net", "drives", "observe", "date", "uptime",
+    "chaos", "kill", "spawn", "restart", "ping", "net", "drives", "os", "observe", "date", "uptime",
     "wait", "repeat", "whatis", "busiest", "random", "gpio", "events", "trace", "tcp", "cores", "fcap",
     // A binding's name is not a path (`backlog/fixed/105`).
     "session",
@@ -1586,6 +1587,7 @@ const SUBCMD_FIRST: &[(&str, &[&str])] = &[
     ("download", &["serial"]),
     ("serve",   &["secure"]),
     ("generate", &["check"]),
+    ("os",      &["install"]),
     ("assert",  &["ok", "fails", "fails-with"]),
     ("background", &["copy", "delete", "drives", "churn", "serve"]),
     ("fmt",     &["check"]),
@@ -1615,6 +1617,7 @@ const PRODUCER_COLS: &[(&str, &[&str])] = &[
     ("status",  &["slot", "name", "core", "state", "mem", "queue", "restarts"]),
     ("caps",    &["resource", "rights"]),
     ("drives",  &["index", "name", "label", "format", "size_mib", "free_mib", "model"]),
+    ("os",      &["drive", "version", "label"]),
     // `roster` and `uptime` offered columns they do not have (`backlog/fixed/80` H9). These are the
     // columns `examples/roster` and `build_uptime_table` build.
     ("roster",  &["name", "role", "seat"]),
@@ -1808,6 +1811,7 @@ const SUBCMD_TRAILING: &[(&str, &[&str])] = &[
     ("upload", &["to", "post"]),
     ("serve",  &["for", "port"]),
     ("generate", &["to", "zero", "random", "seed", "overwrite", "check"]),
+    ("os",     &["on", "as", "force", "yes"]),
     ("download", &["to", "code"]),
     ("dir",     &["bytes"]),
     ("hardware", &["debug", "off", "on"]),
@@ -2824,6 +2828,7 @@ fn execute(ctx: &ShellCtx, line: &[u8], cwd: &mut Cwd, prev: Result<(), ShellErr
         "upload"   => cmd_upload(ctx, cwd, s["upload".len()..].trim()),
         "serve"    => serve::cmd(ctx, cwd, &args[1..argc], false),
         "generate" => generate::cmd(ctx, cwd, &args[1..argc]),
+        "os"       => os::cmd(ctx, &args[1..argc]),
         "ping"    => cmd_ping(ctx, s["ping".len()..].trim(), out),
         "sock"    => cmd_sock(ctx, out),
         "tcp"     => cmd_tcp(ctx, &args[..argc], out),
@@ -6377,7 +6382,7 @@ const UTILS: &[&str] = &[
     "ask",
     "godspeed",
     "download",
-    "upload", "serve", "generate",
+    "upload", "serve", "generate", "os",
     "background", "jobs", "foreground",
     "first", "last",
     // record-pipe verbs (pipe-only stages; see docs/records.md)
@@ -6682,6 +6687,13 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
             ("who can read it", "anybody on this network, without a password, and plain http unless it is `serve secure`; nobody can write", ""),
             ("what is never served", "/ and /system, which hold this machine's keys and settings", ""),
             ("one at a time", "one serve, and one file on its way; the next request waits for it", ""),
+        ], false),
+        "os" => help_block(ctx, "os", "the system itself: which drives have it, and putting it on one", &[
+            ("os", "what is running, and the drives that have GodspeedOS on them (records when piped)", "os"),
+            ("os install on <drive>", "put the running system on a drive, so that a PC starts from it. A blank drive is formatted first; one with GSFS keeps its files", "os install on ssd"),
+            ("os install on <drive> as <label>", "...and label a drive that is formatted", "os install on ssd2 as data"),
+            ("... force", "erase a drive that holds another system. Without it that is refused", "os install on ssd2 force"),
+            ("... yes", "answer the question in advance; it is printed all the same", "os install on ssd yes"),
         ], false),
         "generate" => help_block(ctx, "generate", "a file of any size, full of known bytes, and whether it still holds them", &[
             ("generate <size> to <file>", "a pattern that is always the same: each byte depends on its place, so a missing, repeated, misplaced or changed part is seen", "generate 100MiB to /big.bin"),
@@ -7063,6 +7075,12 @@ fn sub_help(ctx: &ShellCtx, util: &str, sub: &str) -> bool {
         ("random", "status") => help_block(ctx, "random status", "where the random numbers come from, and whether a key can be made", &[
             ("random status", "every source, how much it gave, and whether it counts", "random status"),
             ("random status | where ...", "the same as records", "random status | where counted=yes"),
+        ], false),
+        ("os", "install") => help_block(ctx, "os install", "put the running system on a drive", &[
+            ("os install on <drive> [as <label>] [force] [yes]", "what is written is what this machine was started from, whether from a stick, a drive or the network", "os install on ssd"),
+            ("the files of a GSFS drive", "stay. The system takes the last 512 MiB, and it is refused when there are files there", ""),
+            ("the drive in use", "stays the same one. When none is, this one is put in use", ""),
+            ("q", "stops it. The drive has its files and does not start a PC; the same command begins again", ""),
         ], false),
         ("generate", "check") => help_block(ctx, "generate check", "does a file still hold what `generate` wrote?", &[
             ("generate check <file>", "the pattern, or zeros: it sees which", "generate check /big.bin"),
@@ -7676,6 +7694,7 @@ static HELP: &[HelpRow] = &[
     Gap,
     Sec("Storage"),
     Row("drives [flash|label|reset|check]", "manage attached disks (drives help)"),
+    Row("os [install on <drive>]", "which drives have the system, and putting it on one (os help)"),
     Row("dir [path]", "list a directory"),
     Row("cd [path|..|-]", "change directory (.. = up one; - = previous; no path = home)"),
     Row("pwd", "print the folder you are in"),
@@ -17022,7 +17041,7 @@ fn build_observe_table(ctx: &ShellCtx, arg: &str) -> Option<Table> {
 /// (search hits), `observe now`, `uptime`, `jobs` and the record views of `events` and `trace` are
 /// built in the shell, so no wire codec is needed - they pass by value like `status`.
 fn is_record_producer(name: &str) -> bool {
-    matches!(name, "status" | "dir" | "caps" | "drives" | "find" | "observe" | "uptime" | "events" | "trace" | "jobs" | "ask" | "godspeed" | "generate")
+    matches!(name, "status" | "dir" | "caps" | "drives" | "find" | "observe" | "uptime" | "events" | "trace" | "jobs" | "ask" | "godspeed" | "generate" | "os")
 }
 
 /// `dir` as a record producer: directory entries as a table (`name` / `type` / `size`). Mirrors
@@ -17265,6 +17284,7 @@ fn pipe_table(ctx: &ShellCtx, cwd: &Cwd, c0: &str, arg: &str, net_list_records: 
         "random"  => build_random_table(ctx),
         "jobs"    => table_of(|| build_jobs_table(ctx)),
         "generate" => generate::table(ctx, cwd, arg),
+        "os"      => os::table(ctx),
         // `ask "<q>" | where label=verdict`: the answer's lines as records; `evidence` is a way of
         // SHOWING an answer, so in a pipe it is the same table.
         "ask"     => {
@@ -22543,6 +22563,8 @@ fn producer_refusal(cmd: &str, arg: &str) -> Option<&'static str> {
         },
         "drives" if arg.trim().is_empty() => None,
         "drives" => Some("pipe: pipe a report: drives, drives check or drives scrub"),
+        "os" if arg.trim().is_empty() => None,
+        "os" => Some("pipe: only `os` by itself is a report - installing is an action and cannot start a pipe"),
         "churn" if arg.split_whitespace().next() == Some("verify") => None,
         "generate" if arg.split_whitespace().next() == Some("check") => None,
         "generate" => Some("pipe: only 'generate check <file>' is a report - making a file is an action and cannot start a pipe"),
@@ -30575,6 +30597,15 @@ fn drives_flash(ctx: &ShellCtx, chosen: &Chosen, label: &str, force: bool, yes: 
         term::println(ctx, "drives: aborted");
         return Err(ShellError::Unknown); // the requested format did not happen
     }
+    drives_format(ctx, chosen, label, force)?;
+    if ctx.quit.get() { return Ok(()); }
+    if chosen.disk.holds == gs::fs::DiskHolds::InUse { term::println(ctx, "drives: formatted as GSFS, and in use"); }
+    else { term::println_fmt(ctx, format_args!("drives: formatted as GSFS - `drives use {}` puts it in use", chosen.called.as_str())); }
+    Ok(())
+}
+
+/// The format itself, once it is agreed to. What went wrong is said here. `Ok` with `quit` set is a format that goes on in `fs`.
+fn drives_format(ctx: &ShellCtx, chosen: &Chosen, label: &str, force: bool) -> Result<(), ShellError> {
     let lb = label.as_bytes();
     let ll = lb.len().min(LABEL_MAX);
     let mut req = [0u8; 3 + LABEL_MAX];
@@ -30589,11 +30620,7 @@ fn drives_flash(ctx: &ShellCtx, chosen: &Chosen, label: &str, force: bool, yes: 
     // `flash requested`, never logged a failure, and the shell had already declared one.
     drain_stale_fs_replies(ctx);
     match fs_raw(ctx, &req[..3 + ll], FS_FORMAT_SECS) {
-        Some(r) if r.payload_bytes().first() == Some(&FS_OK) => {
-            if chosen.disk.holds == gs::fs::DiskHolds::InUse { term::println(ctx, "drives: formatted as GSFS, and in use"); }
-            else { term::println_fmt(ctx, format_args!("drives: formatted as GSFS - `drives use {}` puts it in use", chosen.called.as_str())); }
-            Ok(())
-        }
+        Some(r) if r.payload_bytes().first() == Some(&FS_OK) => Ok(()),
         Some(r) if r.payload_bytes().first() == Some(&FS_FOREIGN) => {
             term::println(ctx, "drives: REFUSED - the disk holds another system's files or partitions, so this");
             term::println(ctx, "  disk is not blank. Formatting replaces whatever is on it, and if a machine");

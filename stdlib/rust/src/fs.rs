@@ -167,6 +167,17 @@ impl DiskPart {
     }
 }
 
+/// The version of GodspeedOS that a drive starts a PC with ([`Fs::system_on`]).
+#[derive(Copy, Clone)]
+pub struct SystemVersion { text: [u8; 32], len: u8 }
+
+impl SystemVersion {
+    /// As the drive's own menu says it: the release, and after a `+` the commit it was built from.
+    pub fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.text[..self.len as usize]).unwrap_or("")
+    }
+}
+
 /// What a [`Disk`] holds.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 #[non_exhaustive]
@@ -321,6 +332,8 @@ pub(crate) const OP_READ_AT: u8 = 26;
 const OP_DRIVES_INFO: u8 = 20;
 const OP_ON: u8 = 38;
 const OP_PARTS: u8 = 39;
+const OP_INSTALL: u8 = 40;
+const OP_SYSTEM: u8 = 41;
 
 // The statuses a reply begins with, as `error::from_fs_status` reads them. Of these only `ERR` has words after it.
 pub(crate) const OK: u8 = 0;
@@ -1063,6 +1076,46 @@ impl<'a> Fs<'a> {
             b = &rest[n..];
         }
         Ok(out)
+    }
+
+    /// Which GodspeedOS a PC starts from disk `which`, or `None` when it starts none. **Changes nothing** on it.
+    ///
+    /// # Errors
+    /// [`Error::Malformed`] on a reply that is not one; the no-answer errors of every request.
+    pub fn system_on(&mut self, which: u8) -> Result<Option<SystemVersion>, Error> {
+        let secs = self.secs();
+        let r = self.call(OP_SYSTEM, &[], &[which], secs)?;
+        let b = r.body();
+        if b.is_empty() { return Ok(None); }
+        let mut v = SystemVersion { text: [0; 32], len: b.len() as u8 };
+        v.text.get_mut(..b.len()).filter(|_| b.iter().all(|c| (0x21..0x7F).contains(c))).ok_or(Error::Malformed)?.copy_from_slice(b);
+        Ok(Some(v))
+    }
+
+    /// Put the system this machine is running on `drive` (`1:`, or an empty path for the drive in use), so that a PC starts from it. `version` is what its
+    /// menu calls it. `told` hears how much is written and of how much, and stops it with `false`: then the drive has its files still and does not
+    /// start, and asking again begins anew. No file is moved or lost.
+    ///
+    /// # Errors
+    /// [`Error::Failed`] from a program that does not hold `service_control`, and for a drive with files where the system goes, and [`reason`](Self::reason)
+    /// says which; the no-answer errors of every request.
+    pub fn install_system(&mut self, drive: &[u8], version: &str, mut told: impl FnMut(u32, u32) -> bool) -> Result<bool, Error> {
+        let mut at = 0u32;
+        loop {
+            let mut tail = [0u8; 4 + 32];
+            let v = version.as_bytes();
+            tail[..4].copy_from_slice(&at.to_le_bytes());
+            tail.get_mut(4..4 + v.len()).ok_or(Error::InvalidInput)?.copy_from_slice(v);
+            let secs = self.secs();
+            let r = self.call(OP_INSTALL, drive, &tail[..4 + v.len()], secs)?;
+            let b: [u8; 12] = r.body().try_into().map_err(|_| Error::Malformed)?;
+            let n = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+            if n(0) == u32::MAX { told(n(8), n(8)); return Ok(true); }
+            // It begins at 1, and goes on from there or stays when it was asked twice.
+            if n(0) < at.max(1) { return Err(Error::Malformed); }
+            at = n(0);
+            if !told(n(4), n(8)) { return Ok(false); }
+        }
     }
 
     /// The CD or DVD drive and the disc in it. **Changes nothing**, and is answered at once: [`DiscState::Busy`] means ask again, after a pause.

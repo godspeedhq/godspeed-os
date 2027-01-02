@@ -25,7 +25,55 @@ const LIMINE_CONF: &str = r#"timeout: -1
 /GodspeedOS
     protocol: limine
     kernel_path: boot():/kernel.elf
+    module_path: boot():/EFI/BOOT/BOOTX64.EFI
+    module_path: boot():/limine-bios.sys
+    module_path: boot():/limine-start.bin
 "#;
+
+/// What the loader begins with on a drive that a PC starts the older way: the drive's first block, and the blocks of the part kept for it. The loader
+/// has these only inside its own tool, so the tool is let write them to an empty drive, and they are taken from there. They go into every image for
+/// `os install`, which puts the loader on other drives (`backlog/150`), and to `build/` for `scripts/x86_netboot.py`.
+fn start_file(limine_dir: &Path) -> Vec<u8> {
+    const BLOCKS: u64 = 8192;
+    const MOST: usize = 128;
+    std::fs::create_dir_all("build").expect("create build/");
+    let empty = Path::new("build/limine-start.img");
+    std::fs::File::create(empty).and_then(|f| f.set_len(BLOCKS * SECTOR_SIZE)).expect("create the empty drive");
+    let mut table = [0u8; 128 * 128];
+    table[..16].copy_from_slice(b"Hah!IdontNeedEFI"); // the kind of part that is kept for a loader
+    table[16..32].copy_from_slice(b"GodspeedOS-start");
+    table[32..40].copy_from_slice(&34u64.to_le_bytes());
+    table[40..48].copy_from_slice(&2047u64.to_le_bytes());
+    let (crc, name) = (gpt_crc32(&table), b"GodspeedOS-Disk\x00");
+    let mut first = [0u8; 512];
+    first[450] = 0xEE;
+    first[454] = 1;
+    first[458..462].copy_from_slice(&(BLOCKS as u32 - 1).to_le_bytes());
+    first[510..].copy_from_slice(&[0x55, 0xAA]);
+    write_at(empty, 0, &first);
+    write_at(empty, SECTOR_SIZE, &build_gpt_header(1, BLOCKS - 1, 34, BLOCKS - 34, name, 2, crc));
+    write_at(empty, 2 * SECTOR_SIZE, &table);
+    write_at(empty, (BLOCKS - 33) * SECTOR_SIZE, &table);
+    write_at(empty, (BLOCKS - 1) * SECTOR_SIZE, &build_gpt_header(BLOCKS - 1, 1, 34, BLOCKS - 34, name, BLOCKS - 33, crc));
+    install_bootloader(limine_dir, empty);
+    let drive = std::fs::read(empty).expect("read it back");
+    let part = &drive[34 * 512..2048 * 512];
+    let used = part.chunks(512).rposition(|b| b.iter().any(|b| *b != 0)).map_or(0, |k| k + 1);
+    assert!(used > 0 && used < MOST, "the loader wrote {used} blocks after the first");
+    assert_eq!(drive[0x1A4..0x1AC], (34u64 * 512).to_le_bytes(), "the loader's first block does not say where its next are");
+    let file = [&drive[..512], &part[..used * 512]].concat();
+    std::fs::write("build/limine-start.bin", &file).expect("write build/limine-start.bin");
+    let _ = std::fs::remove_file(empty);
+    file
+}
+
+/// The loader's files, for a machine that starts either way, and for the system to give to another drive.
+fn put_loader<IO: Read + Write + Seek>(root: &fatfs::Dir<IO>, limine_dir: &Path) {
+    let boot = root.create_dir("EFI").and_then(|d| d.create_dir("BOOT")).expect("create EFI/BOOT/");
+    copy_into_fat(&boot, &limine_dir.join("BOOTX64.EFI"), "BOOTX64.EFI");
+    copy_into_fat(root, &limine_dir.join("limine-bios.sys"), "limine-bios.sys");
+    root.create_file("limine-start.bin").and_then(|mut f| f.write_all(&start_file(limine_dir))).expect("write limine-start.bin");
+}
 
 /// Refuse to write an image whose supervisor embeds a STALE copy of a service.
 ///
@@ -126,7 +174,7 @@ pub fn create_at(kernel_elf: &Path, limine_dir: &Path, image_path: &Path) -> Pat
         .expect("failed to open FAT32 filesystem");
     {
         let root = fs.root_dir();
-        copy_into_fat(&root, &limine_dir.join("limine-bios.sys"), "limine-bios.sys");
+        put_loader(&root, limine_dir);
         let mut conf = root.create_file("limine.conf").expect("create limine.conf");
         conf.write_all(LIMINE_CONF.as_bytes()).expect("write limine.conf");
         copy_into_fat(&root, kernel_elf, "kernel.elf");
@@ -399,9 +447,7 @@ pub fn create_uefi_at(kernel_elf: &Path, limine_dir: &Path, image_path: &Path) -
         let fs   = fatfs::FileSystem::new(part, fatfs::FsOptions::new()).expect("open ESP FAT32");
         let root = fs.root_dir();
 
-        let efi_dir  = root.create_dir("EFI").expect("create EFI/");
-        let boot_dir = efi_dir.create_dir("BOOT").expect("create EFI/BOOT/");
-        copy_into_fat(&boot_dir, &limine_dir.join("BOOTX64.EFI"), "BOOTX64.EFI");
+        put_loader(&root, limine_dir);
 
         let mut conf = root.create_file("limine.conf").expect("create limine.conf");
         conf.write_all(LIMINE_CONF.as_bytes()).expect("write limine.conf");

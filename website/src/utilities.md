@@ -56,6 +56,7 @@ fails.
 | [`edit`](utilities/edit.md) | the full-screen editor (a bounded piece table - any file size) |
 | [`fcap`](utilities/fcap.md) | open a file as a real kernel capability |
 | [`drives`](utilities/drives.md) | manage attached disks |
+| [`os`](utilities/os.md) | which drives have the system, and putting it on one |
 
 ### Text and records
 

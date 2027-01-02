@@ -14,6 +14,9 @@ log_write   = true
 # carries `privbits::RESOURCE_MINT`), never from this file (CLAUDE.md 13.6); this declares it, and
 # `IV-contract-authority` checks the two agree.
 resource_mint = true
+# `os install` writes the system onto a drive, and only the kernel has the files the machine was started from (InspectKernel query 33). fs reads them
+# itself, so that nobody can hand it another system to write (backlog/150).
+introspect = true
 
 [placement]
 # With `block-driver`, and away from core 1, where `net-stack` is, and `nic-driver` then was: with all four there a file sent to

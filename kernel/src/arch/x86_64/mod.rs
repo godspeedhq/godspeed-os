@@ -80,6 +80,24 @@ static MEMMAP_REQUEST: MemmapRequest = MemmapRequest::new();
 
 #[used]
 #[link_section = ".requests"]
+static BOOT_FILE_REQUEST: limine::request::ExecutableFileRequest = limine::request::ExecutableFileRequest::new();
+
+#[used]
+#[link_section = ".requests"]
+static BOOT_MODULES_REQUEST: limine::request::ModulesRequest = limine::request::ModulesRequest::new();
+
+/// A file this machine was started from, whole, as the boot loader read it: 0 is the system itself, and the rest are what the loader's menu names
+/// beside it, in its order. They lie in memory the loader marks as its own or as theirs, which the frame allocator never hands out (it gives only
+/// `Usable` memory), so they stay as they were. Empty for one there is not.
+pub fn boot_file(which: usize) -> &'static [u8] {
+    match which.checked_sub(1) {
+        None => BOOT_FILE_REQUEST.response().map(|r| r.executable_file()),
+        Some(n) => BOOT_MODULES_REQUEST.response().and_then(|r| r.modules().get(n).copied()),
+    }.map_or(&[], |f| f.data())
+}
+
+#[used]
+#[link_section = ".requests"]
 static HHDM_REQUEST: HhdmRequest = HhdmRequest::new();
 
 /// The HHDM offset straight from Limine, for the few callers that run BEFORE `memory::init` has had a

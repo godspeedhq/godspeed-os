@@ -573,6 +573,7 @@ gs fs method Fs::fn disk(&mut self,_:u8)->Result<Option<Disk>,Error>
 gs fs method Fs::fn drive(&mut self)->Result<Drive,Error>
 gs fs method Fs::fn exists(&mut self,_:impl AsRef<[u8]>)->Result<bool,Error>
 gs fs method Fs::fn from_tag(_:&'a ServiceContext,_:u8)->Fs<'a>
+gs fs method Fs::fn install_system(&mut self,_:&[u8],_:&str,_:impl FnMut(u32,u32)->bool)->Result<bool,Error>
 gs fs method Fs::fn keeping(mut self,_:&'a dyn Fn(u8))->Fs<'a>
 gs fs method Fs::fn list_dir<F>(&mut self,_:impl AsRef<[u8]>,_:F)->Result<Listing,Error>where F:FnMut(DirEntry<'_>)->bool
 gs fs method Fs::fn mark(&mut self)->Result<Mark,Error>
@@ -595,11 +596,13 @@ gs fs method Fs::fn scrub_at(&mut self,_:impl AsRef<[u8]>)->Result<Scrub,Error>
 gs fs method Fs::fn seal(&mut self,_:impl AsRef<[u8]>)->Result<(),Error>
 gs fs method Fs::fn settle(&mut self,_:Mark)->Result<(),Error>
 gs fs method Fs::fn stat(&mut self,_:impl AsRef<[u8]>)->Result<Stat,Error>
+gs fs method Fs::fn system_on(&mut self,_:u8)->Result<Option<SystemVersion>,Error>
 gs fs method Fs::fn tag(&self)->u8
 gs fs method Fs::fn watching(mut self,_:&'a dyn call::Watch)->Fs<'a>
 gs fs method Fs::fn with_notice(_:&'a ServiceContext,_:&'a dyn Fn())->Fs<'a>
 gs fs method Fs::fn write(&mut self,_:impl AsRef<[u8]>,_:&[u8])->Result<(),Error>
 gs fs method Fs::fn write_at(&mut self,_:impl AsRef<[u8]>,_:u64,_:&[u8])->Result<(),Error>
+gs fs method SystemVersion::fn as_str(&self)->&str
 gs fs struct Check derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
 gs fs struct DirEntry<'n> derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
 gs fs struct Disc derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
@@ -611,6 +614,7 @@ gs fs struct Listing derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
 gs fs struct Mark derive(Clone,Copy,Debug,Eq,PartialEq)
 gs fs struct Scrub derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
 gs fs struct Stat derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
+gs fs struct SystemVersion derive(Clone,Copy)
 gs fs variant DiscState::Busy
 gs fs variant DiscState::Empty
 gs fs variant DiscState::Failed{key:u8,code:u8,qualifier:u8}
@@ -1297,6 +1301,9 @@ record services/shell/src/main.rs:trace_blocked slot
 record services/shell/src/main.rs:trace_endpoint_holders holder
 record services/shell/src/main.rs:trace_endpoint_holders rights
 record services/shell/src/main.rs:trace_endpoint_holders slot
+record services/shell/src/os.rs:table drive
+record services/shell/src/os.rs:table label
+record services/shell/src/os.rs:table version
 record stdlib/rust/src/trace.rs:events caller
 record stdlib/rust/src/trace.rs:events op
 record stdlib/rust/src/trace.rs:events outcome
@@ -1354,6 +1361,7 @@ util name mkdir
 util name move
 util name net
 util name observe
+util name os
 util name paginate
 util name ping
 util name pwd
@@ -1495,6 +1503,7 @@ util sub net speed
 util sub net stats
 util sub net use
 util sub observe now
+util sub os install
 util sub random status
 util sub reboot cancel
 util sub reboot now

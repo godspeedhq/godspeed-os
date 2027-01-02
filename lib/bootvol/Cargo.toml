@@ -1,0 +1,14 @@
+[package]
+name = "godspeed-bootvol"
+license = "MIT OR Apache-2.0"
+version = "0.1.0"
+edition = "2021"
+
+# What is on the part of a drive that a PC starts GodspeedOS from (backlog/150). Arithmetic and bytes: no
+# syscall, no dependency. A library, not a service.
+[lib]
+name = "godspeed_bootvol"
+path = "src/lib.rs"
+
+[dev-dependencies]
+fatfs = "0.3"

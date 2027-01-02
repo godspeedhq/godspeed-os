@@ -35,6 +35,7 @@ use gs::cap::AcquireFailure;
 use gs::ipc::Message;
 
 mod crc32;
+mod install;
 use crc32::crc32;
 mod holds;
 use holds::parts;
@@ -344,6 +345,11 @@ const OP_ON: u8 = 38;
 /// [op, 0, which:u8] -> [FS_OK, how many:u8, and for each: sectors:u64 (0 is a place in the table that is not on the drive), ours:u8, name length:u8, name]: the
 /// parts of a drive in the order of its own table, and nothing is written to it. The name is the label of a GSFS part, and what another system's holds.
 const OP_PARTS: u8 = 39;
+/// Put the running system on this drive, a piece at a time (`install`): `[40, path length, path, at:u32, version]` -> `[FS_OK, at:u32, written:u32, of:u32]`.
+/// Only for a sender that holds `service_control`: whoever can change what the machine starts can do anything on it.
+const OP_INSTALL: u8 = 40;
+/// [op, 0, which:u8] -> [FS_OK, version]: the version of GodspeedOS that a PC starts from that drive, and nothing after `FS_OK` when it has none.
+const OP_SYSTEM: u8 = 41;
 /// In a superblock's flags: this is the drive in use. `drives use` puts it there, and formatting does not (`backlog/282`).
 const FLAG_IN_USE: u32 = 1;
 /// It is to be the one in use from the next start: `drives use` while another is in use. It counts only when the drive in use names this one
@@ -451,6 +457,10 @@ pub struct Disk {
     restarts: core::cell::Cell<u32>,
     /// Which volume is the one in use (`ids_of`), to know it by when `block-driver` has started again.
     id: core::cell::Cell<u64>,
+    /// Did whoever sent the request in hand hold `service_control`? The kernel's word (CLAUDE.md 14.4).
+    controls: core::cell::Cell<bool>,
+    /// The system that is being put on a drive.
+    install: core::cell::Cell<Option<install::Install>>,
 }
 
 /// Where the requests of one volume go.
@@ -708,6 +718,14 @@ impl Disk {
     fn divide(&self) -> Result<u64, &'static str> {
         let blocks = drive_blocks(self).filter(|&n| n > 0).ok_or("the drive does not answer")?;
         let Some(part) = parts::layout(blocks) else { self.part.set(WHOLE); return Ok(blocks) };
+        if !self.table(blocks, false) { return Err("the partition table could not be written"); }
+        self.part.set(part);
+        self.log_fmt(format_args!("fs: partition table written, and the files begin at block {}", part.first));
+        Ok(part.blocks)
+    }
+
+    /// Write the drive's partition table, with the system's parts in it or without.
+    fn table(&self, blocks: u64, system: bool) -> bool {
         // A name for this drive that differs from other drives': the clock and the processor's count, mixed. Nothing rests on it being secret.
         let mut id = [0u8; 16];
         let (now, count) = (gs::task::epoch_secs_monotonic(self), gs::driver::wait::ticks(self));
@@ -720,10 +738,7 @@ impl Disk {
         }
         id[7] = id[7] & 0x0F | 0x40; // the marks of a name made by chance (RFC 9562, version 4)
         id[8] = id[8] & 0x3F | 0x80;
-        if !self.whole(|| parts::write(blocks, id, crc32::crc32_after, |at, b| block_write(self, at, b))) { return Err("the partition table could not be written"); }
-        self.part.set(part);
-        self.log_fmt(format_args!("fs: partition table written, and the files begin at block {}", part.first));
-        Ok(part.blocks)
+        self.whole(|| parts::write(blocks, id, system, crc32::crc32_after, |at, b| block_write(self, at, b)))
     }
 
     /// Take away every mark by which the drive is known to hold files.
@@ -1107,7 +1122,7 @@ const MOUNT_RETRY_MS: u64 = 20;
 #[no_mangle]
 pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     let ctx = Disk { ctx, part: core::cell::Cell::new(WHOLE), drive: core::cell::Cell::new(0), named: core::cell::Cell::new(false), begun: core::cell::Cell::new(false), visiting: core::cell::Cell::new(false),
-        settled: core::cell::Cell::new([None; DISKS_MAX as usize]), restarts: core::cell::Cell::new(0), id: core::cell::Cell::new(0) };
+        settled: core::cell::Cell::new([None; DISKS_MAX as usize]), restarts: core::cell::Cell::new(0), id: core::cell::Cell::new(0), controls: core::cell::Cell::new(false), install: core::cell::Cell::new(None) };
     let mut visits = [const { Visit { vol: None, at: Place { drive: 0, part: WHOLE, named: false }, asked: 0, restarts: 0 } }; VISITS];
     let mut asked = 0u64;
     // Name this service in the trace ring. It cannot ask what it is called (identity is not ambient),
@@ -1427,9 +1442,10 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         // A delegated-resource badge (§7.10) is set ONLY by the kernel after it validated a real
         // file cap - so its presence means "this is a trusted file-cap invocation", impossible to
         // forge over the ordinary fs send-cap. No badge → a name-addressed request.
-        let badge = gs::resource::last_badge(&ctx);
+        let gs::ipc::Request { msg, reply, controls, badge } = gs::ipc::Request::of(&ctx, msg);
+        ctx.controls.set(controls);
 
-        let reply = match gs::ipc::take_sent_cap(&ctx) {
+        let reply = match reply {
             Some(c) => c,
             None => {
                 // NO REPLY CAPABILITY. A real request always carries one, so this is either the
@@ -1816,7 +1832,7 @@ fn data_journal_test(ctx: &Disk, fs: &mut Fs) {
 /// still reports the failure and the caller decides - which is the honest split (§26.7).
 fn op_is_read_only(op: u8) -> bool {
     matches!(op & 0x7F,
-        OP_READ_FILE | OP_STAT_FILE | OP_LIST_DIR | OP_READ_AT | OP_DRIVES_INFO | OP_DISK | OP_PARTS | OP_SCRUB)
+        OP_READ_FILE | OP_STAT_FILE | OP_LIST_DIR | OP_READ_AT | OP_DRIVES_INFO | OP_DISK | OP_PARTS | OP_SYSTEM | OP_SCRUB)
 }
 
 /// Serve one request, retrying ONCE through a fresh mount if the attempt hit a device I/O error.
@@ -1975,7 +1991,7 @@ fn serve_elsewhere(ctx: &Disk, visit: &mut Visit, home: Option<&Fs>, n: u8, p: &
     // While the machine is going down nothing is opened that could be written to.
     let opened = if home.is_some_and(|f| f.quiesced_until > gs::task::epoch_secs_monotonic(ctx)) { Err("the machine is shutting down or rebooting") }
         // These are about the machine's drives, not about one.
-        else if matches!(op, OP_ON | OP_USE | OP_QUIESCE | OP_DISK | OP_PARTS | OP_DISC | OP_DISC_READ) { Err("not a request for a drive") }
+        else if matches!(op, OP_ON | OP_USE | OP_QUIESCE | OP_DISK | OP_PARTS | OP_SYSTEM | OP_DISC | OP_DISC_READ) { Err("not a request for a drive") }
         else { visit.open(ctx, n, erase, home) };
     let was = match opened {
         Ok(was) => was,
@@ -2165,7 +2181,7 @@ fn serve_once(ctx: &Disk, vol: &mut Option<Fs>, capacity: u64, unreadable: bool,
     // they parse anything, so refusing them here loses none of the walk's coverage, and it means no
     // future edit to an arm (a capacity re-derived inside it, as on 2026-09-20) can make the boot-time
     // selftest format or erase the disk. `protocol_selftest` counts these refusals and says so once.
-    if caller == Caller::Probe && matches!(p[0] & 0x7F, OP_FLASH | OP_RESET | OP_USE) {
+    if caller == Caller::Probe && matches!(p[0] & 0x7F, OP_FLASH | OP_RESET | OP_USE | OP_INSTALL) {
         send(&[FS_ERR]);
         return;
     }
@@ -2173,7 +2189,7 @@ fn serve_once(ctx: &Disk, vol: &mut Option<Fs>, capacity: u64, unreadable: bool,
     // flash, label, reset and check arms below write the volume too, so they are refused with the file ops.
     if let Some(f) = vol.as_ref() {
         let op = p[0] & 0x7F;
-        let writes = op_is_mutating(op) || matches!(op, OP_FLASH | OP_LABEL | OP_RESET | OP_CHECK | OP_USE);
+        let writes = op_is_mutating(op) || matches!(op, OP_FLASH | OP_LABEL | OP_RESET | OP_CHECK | OP_USE | OP_INSTALL);
         if writes && f.quiesced_until > gs::task::epoch_secs_monotonic(ctx) {
             ctx.log("fs: write refused - the machine is shutting down or rebooting");
             send_res!(send, Err::<(), &str>("the machine is shutting down or rebooting"));
@@ -2214,6 +2230,39 @@ fn serve_once(ctx: &Disk, vol: &mut Option<Fs>, capacity: u64, unreadable: bool,
         }
         OP_PARTS => {
             parts_request(ctx, p.get(2).copied().unwrap_or(u8::MAX), &mut send);
+            return;
+        }
+        OP_SYSTEM => {
+            let n = p.get(2).copied().unwrap_or(u8::MAX);
+            match if n < DISKS_MAX { install::on(ctx, n) } else { Err(()) } {
+                Ok(v) => {
+                    let v = v.as_ref().map_or("", |v| v.as_str()).as_bytes();
+                    let mut out = [FS_OK; 33];
+                    out[1..1 + v.len()].copy_from_slice(v);
+                    send(&out[..1 + v.len()]);
+                }
+                Err(()) => send(&[FS_UNAVAIL]),
+            }
+            return;
+        }
+        OP_INSTALL => {
+            let asked = p.get(1).and_then(|&n| p.get(2 + n as usize..)?.split_first_chunk::<4>());
+            let did = match asked {
+                _ if !ctx.controls.get() => Err("only a program that may control services can change what this machine starts"),
+                None => Err("the request is not whole"),
+                Some((at, version)) => install::step(ctx, vol, u32::from_le_bytes(*at), version),
+            };
+            match did {
+                Ok(said) => {
+                    let mut out = [FS_OK; 13];
+                    for (to, n) in out[1..].chunks_exact_mut(4).zip(said) { to.copy_from_slice(&n.to_le_bytes()); }
+                    send(&out);
+                }
+                Err(e) => {
+                    ctx.log_fmt(format_args!("fs: the system was not put on drive {}: {}", ctx.drive.get(), e));
+                    send_res!(send, Err::<(), &str>(e));
+                }
+            }
             return;
         }
         OP_USE => {
@@ -3704,7 +3753,7 @@ fn replay_window(_ctx: &Disk) {}
     }
 
     /// Re-write the mutable superblock fields (free count, root extent, flags, label) from
-    /// current in-memory state. Geometry (total/bitmap/data) is fixed at format.
+    /// current in-memory state. Of the geometry only the size ever changes, and that once (`make_room`).
     fn persist_super(&mut self, ctx: &Disk) -> Result<(), &'static str> {
         // SKIP THE WRITE WHEN NOTHING IT WRITES HAS CHANGED.
         //
@@ -3739,6 +3788,7 @@ fn replay_window(_ctx: &Disk) {}
             return Ok(());
         }
         let mut sb = self.tb_read(ctx, 0).ok_or("superblock read failed")?;
+        sb[16..24].copy_from_slice(&self.total_blocks.to_le_bytes());
         sb[48..56].copy_from_slice(&self.root_first_block.to_le_bytes());
         sb[56..64].copy_from_slice(&self.root_block_count.to_le_bytes());
         sb[64..72].copy_from_slice(&self.free_blocks.to_le_bytes());
@@ -3815,6 +3865,60 @@ fn replay_window(_ctx: &Disk) {}
             b = base + BITS_PER_BMBLOCK;
         }
         Ok(None)
+    }
+
+    /// Give the end of the files' part to the system (`backlog/150`), and say where that is. Not one file is moved: with anything there it is refused and
+    /// nothing is changed. A drive that has the system's part already is left as it is.
+    ///
+    /// The filesystem is made smaller first, as one transaction, and the table says so after that is on the drive. A stop between the two leaves a
+    /// filesystem smaller than its part, which is sound, and asking again goes on from there.
+    fn make_room(&mut self, ctx: &Disk) -> Result<parts::Part, &'static str> {
+        const E_SMALL: &str = "it is too small, or was formatted before drives had a partition table";
+        if self.read_only || self.replay_owed.get() { return Err("it can only be read here"); }
+        let blocks = drive_blocks(ctx).filter(|&n| n > 0).ok_or(E_IO)?;
+        let (part, whole) = (ctx.part.get(), parts::layout(blocks).ok_or(E_SMALL)?);
+        let (left, room) = parts::with_system(blocks, whole).ok_or(E_SMALL)?;
+        if part == left { return Ok(room); }
+        if part != whole { return Err(E_SMALL); }
+        if self.total_blocks != left.blocks {
+            if self.total_blocks != whole.blocks { return Err("its filesystem is not the size of its part"); }
+            // All but the last, which is the second superblock.
+            if self.any_used(ctx, left.blocks - 1, whole.blocks - 1)? { return Err("there are files at its end, where the system goes"); }
+            let was = (self.total_blocks, self.free_blocks);
+            self.begin_txn();
+            self.sb_persisted = None;
+            let made = self.bm_set_range(ctx, left.blocks - 1, 1, true).and_then(|()| {
+                self.total_blocks = left.blocks;
+                self.free_blocks = self.free_blocks.checked_sub(whole.blocks - left.blocks).ok_or("its count of free blocks is wrong: `drives check` mends it")?;
+                self.persist_super(ctx)
+            });
+            if let Err(e) = self.end_txn(ctx, made) {
+                (self.total_blocks, self.free_blocks) = was;
+                self.sb_persisted = None;
+                return Err(e);
+            }
+            ctx.log_fmt(format_args!("fs: the files have {} blocks fewer, for the system", whole.blocks - left.blocks));
+        }
+        // The table must not say less than the filesystem does.
+        if !block_flush(ctx) { return Err("the drive does not say that it has written the files' new size"); }
+        install::clear(ctx, room)?;
+        if !ctx.table(blocks, true) { return Err("the partition table could not be written"); }
+        ctx.part.set(left);
+        if !block_flush(ctx) { return Err("the drive does not say that it has written the partition table"); }
+        Ok(room)
+    }
+
+    /// Whether any block from `first` to before `end` is in use.
+    fn any_used(&self, ctx: &Disk, first: u64, end: u64) -> Result<bool, &'static str> {
+        let mut b = first;
+        while b < end {
+            let blk = self.tb_read(ctx, self.bitmap_start + b / BITS_PER_BMBLOCK).ok_or("bitmap read failed")?;
+            let base = b / BITS_PER_BMBLOCK * BITS_PER_BMBLOCK;
+            let stop = end.min(base + BITS_PER_BMBLOCK);
+            if (b - base..stop - base).any(|w| blk[(w / 8) as usize] >> (w % 8) & 1 != 0) { return Ok(true); }
+            b = stop;
+        }
+        Ok(false)
     }
 
     fn free_run(&mut self, ctx: &Disk, first: u64, count: u64) -> Result<(), &'static str> {

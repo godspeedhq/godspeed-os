@@ -3045,8 +3045,8 @@ impl ServiceContext {
     /// never wraps; `held == capacity` means it filled, and later lines are only in the kernel's ring
     /// (until it wraps) and on serial.
     pub fn boot_record_size(&self) -> Option<(usize, usize)> {
-        let held = self.boot_record_query(0, 0);
-        let cap = self.boot_record_query(1, 0);
+        let held = self.boot_query(27, 0, 0);
+        let cap = self.boot_query(27, 1, 0);
         if held < 0 || cap < 0 { None } else { Some((held as usize, cap as usize)) }
     }
 
@@ -3054,14 +3054,27 @@ impl ServiceContext {
     /// refused (InspectKernel query 27, INTROSPECT). The buffer is the kernel's chunk size exactly, so
     /// no read can ask it to write past the end of one.
     pub fn boot_record_read(&self, offset: usize, buf: &mut [u8; BOOT_READ_CHUNK]) -> Option<usize> {
-        let r = self.boot_record_query(offset as u64, buf.as_mut_ptr() as u64);
+        let r = self.boot_query(27, offset as u64, buf.as_mut_ptr() as u64);
         if r < 0 { None } else { Some(r as usize) }
     }
 
-    fn boot_record_query(&self, a1: u64, a2: u64) -> i64 {
-        // SAFETY: syscall(13) = InspectKernel; query_id=27 = the boot record. `a2` is 0 or a buffer of
-        // BOOT_READ_CHUNK bytes the caller holds mutably; the kernel validates the range before writing.
-        unsafe { raw_syscall(13, 27, a1, a2) }
+    /// The size in bytes of a file this machine was started from (InspectKernel query 33, INTROSPECT): `which` 0 is the system itself, and the
+    /// rest are what the boot loader read beside it. `Some(0)` where it hands over no such file, `None` refused.
+    pub fn boot_file_size(&self, which: u16) -> Option<u64> {
+        u64::try_from(self.boot_query(33, (which as u64) << 48, 0)).ok()
+    }
+
+    /// Copy that file from `offset` into `buf`: `Some(n)` bytes, `Some(0)` at the end, `None` refused.
+    pub fn boot_file_read(&self, which: u16, offset: u64, buf: &mut [u8; 4096]) -> Option<usize> {
+        if offset >> 48 != 0 { return Some(0); }
+        usize::try_from(self.boot_query(33, (which as u64) << 48 | offset, buf.as_mut_ptr() as u64)).ok()
+    }
+
+    /// A question about what the boot left behind: 27, its record, or 33, its files.
+    fn boot_query(&self, query: u64, a1: u64, a2: u64) -> i64 {
+        // SAFETY: syscall(13) = InspectKernel. `a2` is 0 or a buffer the caller holds mutably, of the size that query writes at
+        // most: BOOT_READ_CHUNK bytes for 27, 4096 for 33. The kernel validates the range before writing.
+        unsafe { raw_syscall(13, query, a1, a2) }
     }
 
     /// The wall-clock datetime captured by the kernel at **boot** (InspectKernel query 12, ungated).

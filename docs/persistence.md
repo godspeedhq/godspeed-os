@@ -974,7 +974,7 @@ normally read-write. No regression across the whole suite.
 | 2048 on | the files: GSFS as described above, its blocks counted from the first of this part |
 | the last 33 | the copy of the table |
 
-The table is there so that the system can be put on a drive that has files (`backlog/150`): it takes room from the end of the files and gives it a part of its own. `find_run` gives a new file the first
+The table is there so that the system can be put on a drive that has files (`backlog/150`): `os install` takes room from the end of the files and gives it a part of its own (`docs/drives.md` 6). `find_run` gives a new file the first
 place that fits, so the end is the last to be used. It also shows another system a drive in use, and not a blank one that it offers to format.
 
 - `fs` looks for the table before each mount (`services/fs/src/parts.rs`) and adds the part's first block to every request to `block-driver`. Nothing else in `fs` knows of it.

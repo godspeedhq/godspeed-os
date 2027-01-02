@@ -77,7 +77,7 @@ def pinned : Row → List ResId
   | .dwc2 => [CONSOLE_PUSH, RESOURCE_MINT]
   | .ehci => [CONSOLE_PUSH, RESOURCE_MINT]
   | .ehci2 => [CONSOLE_PUSH, RESOURCE_MINT]
-  | .fs => [RESOURCE_MINT]
+  | .fs => [INTROSPECT, RESOURCE_MINT]
   | .godspeed_pm => [PACKAGE_CONTROL]
   | .greet => []
   | .hw_enumerator => [PCI_CFG]
