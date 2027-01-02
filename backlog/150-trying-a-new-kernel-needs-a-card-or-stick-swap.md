@@ -298,4 +298,27 @@ Changed from the plan above: no `from <link>`. The settings file names the regis
 
 `osdev test os` does it against folders on a plain web server: no system there, an older one, the running one, a file with another version in it, one signed by the wrong key, and a good one, which is then started.
 
+**On the T630**, which starts from its own disk, against a folder on a plain web server of the network:
+
+```text
+gsh> os upgrade
+Download GodspeedOS 0.35.1+8d4e7151, put it beside 0.35.0+60eab9fb, and start it from then on. Continue? [y/N] y
+fs: GodspeedOS 0.35.1+8d4e7151 is on the drive in use, and starts next
+
+gsh> reboot now
+gsh> os
+running  GodspeedOS 0.35.1+8d4e7151 x86_64
+gsh> os upgrade
+GodspeedOS 0.35.1+8d4e7151 is the newest there is, and it is running
+gsh> os use 0.35.0
+GodspeedOS 0.35.0+60eab9fb starts next: `reboot now`
+
+gsh> reboot now
+gsh> os
+running  GodspeedOS 0.35.0+60eab9fb x86_64
+```
+
+4.2 MiB came in about a second. The download was gone afterwards, the files on the drive were as before, `drives check` found nothing and the six installed packages were back after the restarts. Asked with the settings it
+had before, the official registry answered over TLS that it has no system.
+
 **Left:** a release in the release workflow and the official registry, with the real key; `os remove`.
