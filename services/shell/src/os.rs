@@ -8,7 +8,7 @@ use super::{confirm, disk_format, disks_here, drain_stale_fs_replies, drive_to_c
             FixedStr, ShellCtx, ShellError, Table, ARCH};
 use gs::fs::DiskHolds;
 
-const USAGE: &str = "usage: os | os install on <drive> [as <label>] [force] [yes] | os upgrade from <file> [older] [yes] | os use <version>";
+const USAGE: &str = "usage: os | os install on <drive> [as <label>] [force] [yes] | os upgrade [from <file>] [older] [yes] | os use <version>";
 /// What the menu of a drive calls this system: the release, and the commit it was built from.
 const THIS: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("GODSPEED_GIT_SHA"));
 /// The smallest drive that holds files and the system, in sectors: 1026 MiB.
@@ -24,6 +24,8 @@ pub(super) fn cmd(ctx: &ShellCtx, cwd: &super::Cwd, words: &[&str]) -> Result<()
     for w in words.iter().filter(|w| !matches!(**w, "force" | "yes")) { kept[n] = w; n += 1; }
     let (sel, label) = match kept[..n] {
         ["use", v] if !has("force") => return choose(ctx, v),
+        ["upgrade"] if !has("force") => return fetch(ctx, false, has("yes")),
+        ["upgrade", "older"] if !has("force") => return fetch(ctx, true, has("yes")),
         ["upgrade", "from", file] if !has("force") => return upgrade(ctx, cwd, file, false, has("yes")),
         ["upgrade", "from", file, "older"] if !has("force") => return upgrade(ctx, cwd, file, true, has("yes")),
         ["install", "on", d] => (d, ""),
@@ -97,10 +99,59 @@ fn upgrade(ctx: &ShellCtx, cwd: &super::Cwd, file: &str, older: bool, yes: bool)
     // `fs` reads it from the drive that it writes to.
     if path.first() != Some(&b'/') { term::println(ctx, "os: copy the file to this machine's own drive first"); return Err(ShellError::Unknown); }
     on_mine(ctx).ok_or(ShellError::Unknown)?;
+    apply(ctx, path, None, older, yes)
+}
+
+/// Where a system from a registry is kept until it is on the drive.
+const FETCHED: &str = "/system/upgrade.gsp";
+
+/// `os upgrade`: the newest system that a registry has. It is downloaded to a file, and from there on it is as any other file.
+#[inline(never)]
+fn fetch(ctx: &ShellCtx, older: bool, yes: bool) -> Result<(), ShellError> {
+    let has = on_mine(ctx).ok_or(ShellError::Unknown)?;
+    let mut t = Table::new(&[]);
+    if !super::godspeed_answer(ctx, "system", &mut t) { return Err(ShellError::Unknown); }
+    let Some(r) = (0..t.nrows()).find(|r| t.cell_bytes(*r, 0) == b"system" && t.cell_bytes(*r, 1) != b"-") else { return super::godspeed_present(ctx, &mut t) };
+    let (mut version, mut line) = (FixedStr::<32>::new(), FixedStr::<400>::new());
+    use core::fmt::Write as _;
+    let of = |c| core::str::from_utf8(t.cell_bytes(r, c)).unwrap_or("");
+    let _ = write!(version, "{}", of(1));
+    let _ = write!(line, "download {} {}", of(2), FETCHED);
+    let new = version.as_str();
+    let says = |why: core::fmt::Arguments| { term::println_fmt(ctx, format_args!("os: {}", why)); Err(ShellError::Unknown) };
+    // It keeps what fits, so a full one was cut.
+    if !line.as_str().ends_with(FETCHED) { return says(format_args!("the registry's link is too long")); }
+    if new == THIS { term::println_fmt(ctx, format_args!("GodspeedOS {} is the newest there is, and it is running", new)); return Ok(()); }
+    if has.iter().flatten().any(|v| v.as_str() == new) { return says(format_args!("{} is on the drive already: `os use {}` has it start", new, new)); }
+    if !older && is_older(new) { return says(format_args!("the newest there is, {}, is older than this one: `os upgrade older` takes it", new)); }
+    if !confirm(ctx, yes, format_args!("Download GodspeedOS {}, put it beside {}, and start it from then on. Continue? [y/N] ", new, THIS)) { return says(format_args!("aborted")); }
+    // What a stopped one left. Nobody else writes this name.
+    drain_stale_fs_replies(ctx);
+    let _ = ctx.fs().delete(FETCHED);
+    if !super::godspeed_answer(ctx, line.as_str(), &mut t) { return Err(ShellError::Unknown); }
+    if (0..t.nrows()).any(|r| t.cell_bytes(r, 0) == b"status" && t.cell_bytes(r, 1) == b"failed") { return super::godspeed_present(ctx, &mut t); }
+    let did = if ctx.quit.get() { says(format_args!("stopped, and nothing was changed")) } else { apply(ctx, FETCHED.as_bytes(), Some(new), older, true) };
+    drain_stale_fs_replies(ctx);
+    if ctx.fs().delete(FETCHED).is_err() { term::println_fmt(ctx, format_args!("  {} could not be deleted, and is not needed any more", FETCHED)); }
+    did
+}
+
+fn is_older(new: &str) -> bool {
+    use godspeed_bootvol::{release::is_older, Version};
+    matches!((Version::new(new), Version::new(THIS)), (Some(n), Some(t)) if is_older(&n, &t))
+}
+
+/// Puts the system in `path` on the drive in use. `agreed` is the version that somebody has said yes to already, and then no other is taken.
+#[inline(never)]
+fn apply(ctx: &ShellCtx, path: &[u8], agreed: Option<&str>, older: bool, yes: bool) -> Result<(), ShellError> {
     drain_stale_fs_replies(ctx);
     let mut fs = ctx.fs();
     let new = match fs.system_in(path, older) { Ok(v) => v, Err(e) => return refused(ctx, &fs, e) };
-    if !confirm(ctx, yes, format_args!("Put GodspeedOS {} beside {}, and start it from then on. Continue? [y/N] ", new.as_str(), THIS)) {
+    if let Some(a) = agreed.filter(|a| *a != new.as_str()) {
+        term::println_fmt(ctx, format_args!("os: not upgraded: the file holds {}, and not {}", new.as_str(), a));
+        return Err(ShellError::Unknown);
+    }
+    if agreed.is_none() && !confirm(ctx, yes, format_args!("Put GodspeedOS {} beside {}, and start it from then on. Continue? [y/N] ", new.as_str(), THIS)) {
         term::println(ctx, "os: aborted");
         return Err(ShellError::Unknown);
     }

@@ -144,3 +144,20 @@ godspeed-trust refresh --registry reg --key keys/online.key
 `osdev test self-hosted-registry` does all of this from nothing: it makes the keys, the root and the
 namespaces, publishes a package file, serves the folder from a plain file server, and has a machine refuse it
 under a wrong pin, then search, fetch, install and run from it under the right one.
+
+## 7. Systems, for `os upgrade`
+
+A registry may also hold GodspeedOS itself, beside its packages. For each kind of machine there is one folder with two things in it:
+
+```text
+system/x86_64/latest                     one line, the newest version: 0.36.0+a1b2c3d4
+system/x86_64/0.36.0-a1b2c3d4.gsp        that version's file, with a - for the +
+```
+
+`osdev system-file` signs a built system and, with `--registry <folder>`, puts both there (`utilities/74_os.md`). The folder needs no keys and no trust files for this: a folder with only `system/` in it is enough to
+upgrade from. The pin in the machine's settings is then not used, but the line still needs one.
+
+**What protects the machine** is the signature in the file, by the system key. It is not the registry's root, and no registry has that key, so a mirror or a server that somebody else took over cannot make a machine run
+anything. `latest` is not signed. Whoever runs the server can therefore leave it at an old version, and the machine is not told that there is a newer one. It refuses an older one than it runs unless it is asked for.
+
+`osdev test os` upgrades from such a folder, and is offered an older one, one with another version in it, and one signed by a wrong key.

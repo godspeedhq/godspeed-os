@@ -2375,6 +2375,7 @@ version = "0.35.0"
 dependencies = [
  "godspeed",
  "godspeed-audio",
+ "godspeed-bootvol",
  "godspeed-churn",
  "godspeed-remotecmd",
  "godspeed-servecmd",

@@ -17,6 +17,7 @@ path = "src/main.rs"
 # crate, for the same reason the old xhci-userspace split was a footgun.
 
 [dependencies]
+godspeed-bootvol = { path = "../../lib/bootvol" }
 godspeed-supcmd = { path = "../../lib/supcmd" }
 godspeed-remotecmd = { path = "../../lib/remotecmd" }
 godspeed-servecmd = { path = "../../lib/servecmd" }

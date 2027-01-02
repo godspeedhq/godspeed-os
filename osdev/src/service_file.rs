@@ -90,7 +90,7 @@ pub fn pack_system(seed: &[u8; 32], version: &str, arch: &str, image: &[u8]) -> 
 
 /// `osdev system-file <kernel>`. The key is the SYSTEM key, which signs nothing else: `GODSPEED_SYSTEM_KEY_FILE`, or
 /// `godspeed-system/godspeed/signing-key.toml` under the user's configuration folder.
-pub fn system_cmd(kernel: &str, out: &str, development: bool) {
+pub fn system_cmd(kernel: &str, out: &str, development: bool, registry: Option<&str>) {
     let image = std::fs::read(kernel).unwrap_or_else(|e| fail(format!("{kernel}: {e}")));
     let arch = godspeed_bootvol::release::arch_of(&image).unwrap_or_else(|| fail(format!("{kernel} is not a system for any machine")));
     let version = system_version();
@@ -102,6 +102,21 @@ pub fn system_cmd(kernel: &str, out: &str, development: bool) {
     let file = pack_system(&seed_in("GODSPEED_SYSTEM_KEY_FILE", "godspeed-system"), &version, arch, &image);
     std::fs::write(out, &file).unwrap_or_else(|e| fail(format!("{out}: {e}")));
     println!("system-file: {out} ({} bytes), GodspeedOS {version} for {arch}", file.len());
+    if let Some(r) = registry {
+        let at = publish_system(std::path::Path::new(r), &version, arch, &file).unwrap_or_else(|e| fail(format!("{r}: {e}")));
+        println!("system-file: {at} is the newest in {r}");
+    }
+}
+
+/// Puts a system file in a registry's folder: `system/<arch>/<version>.gsp`, with a `-` for the `+`, and then `latest`, one line, so that it never names
+/// a file that is not there. Gives the file's name.
+pub fn publish_system(registry: &std::path::Path, version: &str, arch: &str, file: &[u8]) -> std::io::Result<String> {
+    let folder = registry.join("system").join(arch);
+    std::fs::create_dir_all(&folder)?;
+    let name = format!("{}.gsp", version.replace('+', "-"));
+    std::fs::write(folder.join(&name), file)?;
+    std::fs::write(folder.join("latest"), format!("{version}\n"))?;
+    Ok(format!("system/{arch}/{name}"))
 }
 
 /// What `tests/stuck` can do in a service's place (`HOW` there).

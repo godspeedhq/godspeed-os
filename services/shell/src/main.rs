@@ -7086,6 +7086,7 @@ fn sub_help(ctx: &ShellCtx, util: &str, sub: &str) -> bool {
             ("q", "stops it. The drive has its files and does not start a PC; the same command begins again", ""),
         ], false),
         ("os", "upgrade") => help_block(ctx, "os upgrade", "a newer system beside the one that is running", &[
+            ("os upgrade [older] [yes]", "the newest that a registry has (`godspeed registry`). `older` takes one that is older than this", "os upgrade"),
             ("os upgrade from <file> [older] [yes]", "the file is on this machine's own drive, and is believed for its signature", "os upgrade from system.gsp"),
             ("if the new one does not work", "restart, and choose the other in the menu, which shows for three seconds. Then `os use <version>` keeps that one", ""),
             ("your files and settings", "are not touched, and both systems use them", ""),

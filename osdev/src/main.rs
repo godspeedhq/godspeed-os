@@ -159,6 +159,9 @@ enum Commands {
         /// Sign an image that was built with `--development`, for trying one out. A release never is.
         #[arg(long)]
         development: bool,
+        /// Put it in this registry folder as well, as its newest system for that machine (`docs/self-hosted-registry.md` 7).
+        #[arg(long)]
+        registry: Option<String>,
     },
 }
 
@@ -190,7 +193,7 @@ fn main() {
         Commands::Mkfs { image }     => cmd_mkfs(&image),
         Commands::ScriptDisk { out, script } => cmd_script_disk(&out, &script),
         Commands::ServiceFile { service, board, stuck } => { service_file::cmd(&service, &board, stuck.as_deref()); }
-        Commands::SystemFile { kernel, out, development } => service_file::system_cmd(&kernel, &out, development),
+        Commands::SystemFile { kernel, out, development, registry } => service_file::system_cmd(&kernel, &out, development, registry.as_deref()),
     }
 }
 
@@ -4411,7 +4414,14 @@ fn run_os_test() {
     for (name, bytes) in [("damaged.gsp", &damaged[..]), ("renamed.gsp", &renamed[..100_000]), ("key.gsp", &pack(&[12; 32], "x86_64", &new)[..100_000]), ("arm.gsp", &pack(&SEED, "aarch64", &new)[..100_000])] {
         gsfs_add_file_in(files, "users/default", name, bytes);
     }
-    crate::shell_test::run_os(&image_path, files, [&this, &new.0]);
+    let registries = std::path::Path::new("build/tests/os_registries");
+    let _ = std::fs::remove_dir_all(registries);
+    std::fs::create_dir_all(registries.join("empty")).expect("create the registries' folder");
+    let newer = pack(&SEED, "x86_64", &as_version("0.99.1"));
+    for (which, version, file) in [("older", &old.0, &good), ("same", &this, &good), ("other", &new.0, &newer), ("key", &new.0, &pack(&[12; 32], "x86_64", &new)), ("good", &new.0, &good)] {
+        service_file::publish_system(&registries.join(which), version, "x86_64", file).expect("fill a registry's folder");
+    }
+    crate::shell_test::run_os(&image_path, files, registries, [&this, &new.0]);
 }
 
 /// `osdev test generate` (`utilities/72_generate.md`): files made and checked, some of them made here. Offline.

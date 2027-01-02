@@ -111,6 +111,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             _ => r.fail("usage", "upload <file> to <link> [post]", "one file, and where to send it"),
         },
         (Some("check"), Some(page)) if words.clone().next().is_none() => check(&ctx, &mut r, Some(page)),
+        // `os upgrade`, the shell's (`utilities/74_os.md`): which system the registries have for this machine.
+        (Some("system"), None) => system(&ctx, &mut r),
         // `net speed`, the shell's (`speed.rs`): `config`, or `run <card|table> <over> <link-mbit> [<target>]`.
         (Some("speed"), Some("config")) if words.clone().next().is_none() => speed::config_show(&ctx, &mut r),
         (Some("speed"), Some("run")) => match (words.next(), words.next(), words.next(), words.next(), words.next()) {
@@ -738,6 +740,69 @@ fn check_one(ctx: &ServiceContext, r: &mut Rows, c: &config::Config, reg: Option
             r.fail(step, url.host, why.as_str());
         }
     }
+}
+
+/// The newest system that a registry has for this machine: its version, and the link of the file. The first registry in the file's order that has one
+/// answers. Nothing here is believed, and nothing needs to be: a system is taken for the signature in its own file, by a key no registry has
+/// (`services/fs/src/upgrade.rs`). What a dishonest registry can do is say nothing of a newer one.
+#[inline(never)]
+fn system(ctx: &ServiceContext, r: &mut Rows) {
+    let Some(arch) = packages::this_arch() else { return r.fail("system", "-", "no systems are made for this machine") };
+    let Some((mut t, c)) = read_settings(ctx, r) else { return };
+    let mut found = false;
+    config::each_registry(&mut t, &c, |reg, _| {
+        if found { return; }
+        let held = reaching(r, config::Reg::of(reg));
+        let reg = held.get();
+        with_setup(ctx, r, &mut |setup, r| {
+            let mut text = [0u8; 40];
+            match latest(ctx, &reg, arch.as_str(), setup, &mut text) {
+                Ok(Some(version)) => {
+                    found = true;
+                    let link = long(format_args!("{}system/{}/{}.gsp", reg.url, arch.as_str(), OnAPath(version)));
+                    r.row("system", version, link.as_str());
+                }
+                Ok(None) => r.row(reg.name, "-", "has no system for this machine"),
+                Err(why) => r.row(reg.name, "-", why.as_str()),
+            }
+        });
+    });
+    if !found { r.fail("system", "-", "no registry has a system for this machine"); }
+}
+
+/// A version as the name of its file: some storage reads a `+` in a link as a space.
+struct OnAPath<'a>(&'a str);
+
+impl core::fmt::Display for OnAPath<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.0.chars().try_for_each(|c| f.write_char(if c == '+' { '-' } else { c }))
+    }
+}
+
+/// The one line of a registry's `system/<arch>/latest`, when it has one.
+#[inline(never)]
+fn latest<'t>(ctx: &ServiceContext, reg: &config::Registry<'_>, arch: &str, setup: &download::Setup<'_>, text: &'t mut [u8; 40]) -> Result<Option<&'t str>, Cell> {
+    let url = config::url(reg.url).map_err(|why| cell(format_args!("{}", why)))?;
+    let path = long(format_args!("{}system/{}/latest", url.base, arch));
+    let (status, total) = if config::plain(reg.url) {
+        let at = config::Url { base: path.as_str(), ..url };
+        let mut total = 0usize;
+        let head = download::plain_get(ctx, &at, setup.timeout, &mut |_| true, &mut |b| {
+            for c in b { if let Some(to) = text.get_mut(total) { *to = *c; } total += 1; }
+            true
+        }).map_err(|f| failure(&f, setup.folder, setup.clock_word).1)?;
+        (head.status, total)
+    } else {
+        let now = setup.now.ok_or_else(|| cell(format_args!("the clock is not set, so its certificate cannot be checked: `date sync` first")))?;
+        let a = https::get(ctx, url.host, url.port, path.as_str(), setup.roots, now, setup.timeout).map_err(|f| failure(&f, setup.folder, setup.clock_word).1)?;
+        let n = a.kept_len.min(text.len());
+        text[..n].copy_from_slice(&a.kept[..n]);
+        (a.status, a.total)
+    };
+    match status { 200 => {} 404 => return Ok(None), n => return Err(cell(format_args!("it answered HTTP {}", n))) }
+    let version = text.get(..total).and_then(|t| core::str::from_utf8(t).ok()).map(str::trim_end)
+        .filter(|v| (1..=31).contains(&v.len()) && v.bytes().all(|c| c.is_ascii_alphanumeric() || b".+-".contains(&c)));
+    version.map(Some).ok_or_else(|| cell(format_args!("what it says of its newest system is no version")))
 }
 
 /// `godspeed check` for a plain `http://` registry: reached and its first page read, one row per step. There is no

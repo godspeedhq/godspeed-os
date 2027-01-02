@@ -289,4 +289,13 @@ and restarted into the first. Nothing was offered over the network, and nobody w
 **Fixed after a security review of the commit:** the two new requests were not among those refused while the machine shuts down; the file could be exchanged between the question and the writing, so
 the version that was agreed to is now part of the request; and `osdev system-file` signs a development image only when told to.
 
-**Left:** from a registry; a release in the release workflow, with the real key; `os remove`.
+## `os upgrade` from a registry (2027-01-02)
+
+The registry only has files to serve, `system/<arch>/latest` and the releases, since a release is believed for the system key's signature alone (`docs/self-hosted-registry.md` 7). `os upgrade` has the package manager ask,
+which has the network, the settings and the roots already, and downloads with what `download` uses. From there it is a file like any other.
+
+Changed from the plan above: no `from <link>`. The settings file names the registries, and a second way of naming one would be a second place to look.
+
+`osdev test os` does it against folders on a plain web server: no system there, an older one, the running one, a file with another version in it, one signed by the wrong key, and a good one, which is then started.
+
+**Left:** a release in the release workflow and the official registry, with the real key; `os remove`.

@@ -15257,7 +15257,7 @@ pub fn run_replace(image_path: &Path, persist_path: &str, smp: u32) {
 
 /// `os install`: on a blank drive, on one with files, and over a power cut in the middle, with machines then started from those drives alone. Then `os upgrade`
 /// and `os use`, with the releases on the drive `files`; `this` and `new` are what this system and the newer one call themselves.
-pub fn run_os(image_path: &Path, files: &str, [this, new]: [&str; 2]) {
+pub fn run_os(image_path: &Path, files: &str, registries: &Path, [this, new]: [&str; 2]) {
     let (mut pass, mut fail) = (0usize, 0usize);
     macro_rules! check { ($ok:expr, $label:expr) => {
         if $ok { println!("os: PASS - {}", $label); pass += 1; } else { println!("os: FAIL - {}", $label); fail += 1; }
@@ -15274,11 +15274,14 @@ pub fn run_os(image_path: &Path, files: &str, [this, new]: [&str; 2]) {
         path
     };
     // Starts a machine with `drives`, from the stick or from the first of them, types `cmds` and gives what each answered. It is cut off when `cut` is seen.
+    // Only the machine that asks a registry has a network.
+    let net = std::cell::Cell::new(false);
     let boot = |from_stick: bool, uefi: Option<&Path>, drives: &[&str], cmds: &[&str], cut: Option<&str>| -> Vec<String> {
         let port = pick_free_port();
         let mut cmd = std::process::Command::new(&qemu);
         cmd.args(["-smp", "2", "-m", "512M", "-serial", &format!("tcp::{port},server"), "-serial", "null", "-display", "none", "-no-reboot", "-no-shutdown",
-                  "-net", "none", "-device", "ich9-ahci,id=ahci"]);
+                  "-device", "ich9-ahci,id=ahci"]);
+        cmd.args(["-nic", if net.get() { "user,model=e1000" } else { "none" }]);
         if let Some(f) = uefi { cmd.args(["-drive", &format!("if=pflash,format=raw,readonly=on,file={}", f.display())]); }
         if from_stick { cmd.args(["-drive", &format!("format=raw,file={stick},if=ide,snapshot=on")]); }
         for (i, d) in drives.iter().enumerate() {
@@ -15419,7 +15422,29 @@ pub fn run_os(image_path: &Path, files: &str, [this, new]: [&str; 2]) {
         let r = boot(false, Some(f), &[&e], &["os"], None);
         check!(show(r[1].contains("running GodspeedOS 0.99.1"), &r), "by UEFI the newer one starts too");
     }
-    for p in [a, b, c, d, e] { let _ = std::fs::remove_file(p); }
+
+    // From a registry: folders of one plain web server, each a registry with something else to say.
+    let f = blank("net", 1200);
+    let _ = boot(true, None, &[&f], &["os install on drive as three yes"], None);
+    let (mut server, port, _served) = start_plain_registry("os", registries);
+    net.set(true);
+    const CONFIG: &str = "/system/services/godspeed/config";
+    let at = |which: &str| format!("echo \"registry {which} http://10.0.2.2:{port}/{which}/ sha256:{}\" | write {CONFIG}", "b".repeat(64));
+    let r = boot(false, None, &[&f], &["wait 15s", "godspeed config", &at("empty"), "os upgrade yes", &at("older"), "os upgrade yes", &at("same"), "os upgrade yes", &at("other"), "os upgrade yes",
+        &at("key"), "os upgrade yes", "os", &at("good"), "os upgrade ?", "n", "os upgrade yes", "os upgrade yes", "dir /system", "os"], None);
+    let r2 = boot(false, None, &[&f], &["os"], None);
+    server.kill().ok();
+    server.wait().ok();
+    let one = |s: &String| s.contains(this) && !s.contains(" no three");
+    check!(show(r[4].contains("no registry has a system for this machine"), &r), "registry: one that has no system says so");
+    check!(show(r[6].contains("is older than this one: `os upgrade older` takes it"), &r), "registry: an older one is refused before it is downloaded");
+    check!(show(r[8].contains("is the newest there is, and it is running"), &r), "registry: the one that runs is the newest");
+    check!(show(r[10].contains("the file holds 0.99.1"), &r), "registry: a file with another version in it than was offered is refused");
+    check!(show(r[12].contains("signed with a key that is not the one") && one(&r[13]), &r), "registry: and one that the registry signed itself, and the drive has what it had");
+    check!(show(r[15].contains(&format!("Download GodspeedOS {new}, put it beside {this}")) && r[16].contains("os: aborted") && r[17].contains(&format!("GodspeedOS {new} starts next")), &r), "registry: it asks, and a good one is put beside the one that runs");
+    check!(show(r[18].contains("is on the drive already") && !r[19].contains("upgrade.gsp") && r[20].contains(&format!("{new} yes three")), &r), "registry: asked again it says so, and the download is not left behind");
+    check!(show(r2[1].contains(&format!("running GodspeedOS {new}")), &r2), "registry: and it starts");
+    for p in [a, b, c, d, e, f] { let _ = std::fs::remove_file(p); }
     let _ = std::fs::remove_file(files);
     println!("\nos: {pass} passed, {fail} failed");
     if fail > 0 { std::process::exit(1); }
