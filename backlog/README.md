@@ -150,6 +150,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [285](285-there-are-no-users-yet.md) There are no users yet: a person is a folder and a set of capabilities
 - [286](286-one-refused-read-by-the-t630s-network-card-at-start.md) T630: the network card makes one read that the IOMMU refuses, at each start
 - [287](287-a-qemu-machine-stopped-dead-once.md) a QEMU machine stopped dead during `background copy`, once; not reproduced
+- [289](289-a-pc-whose-own-clock-is-wrong-kept-the-wrong-time.md) a PC whose own clock is wrong kept the wrong time, and said it was the network's
 - [283](fixed/283-the-prompt-does-not-say-that-you-are-on-another-drive.md) The prompt does not say that you are on another drive
 - [281](fixed/281-an-installed-utility-did-not-say-its-version.md) An installed utility did not say its version
 - [277](277-x201-the-movement-sensor.md) X201: the movement sensor: OPEN, designed

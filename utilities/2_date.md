@@ -9,8 +9,8 @@
 ## 1. Purpose
 
 `date` answers **what time is it?** The clock belongs to the `time` service, which
-takes it from the hardware real-time clock where the board has one, from the
-network (NTP) where it does not, and otherwise from the floor it last recorded on
+takes it from the network (NTP) once it has answered, until then from the hardware
+real-time clock where the board has one, and otherwise from the floor it last recorded on
 disk; `date` asks `time` and says which of those the reading came from.
 
 ## 2. Invocation
@@ -45,6 +45,11 @@ The suffix names the source, and states the scale only where it is known:
 - `UTC  (carried over from the last boot - AT LEAST this late; 'date sync' for the true time)` -
   advanced from the floor on disk on a board with no RTC; a lower bound.
 - `(rtc, scale unknown)` - the hardware clock, which firmware may keep in local time or UTC.
+
+The network's time is kept once it is there, whatever the hardware clock says: on many PCs that
+one is fast or slow, or in local time. Only the network's time is recorded as the floor. A network
+time EARLIER than the floor does not move the clock back: the log says so, and how to remove the
+floor if it is the one that is wrong.
 
 With no source at all `date` prints `the clock is not set: ...`, says whether the
 network link is up, and shows the last recorded floor (if any) labelled as a floor,

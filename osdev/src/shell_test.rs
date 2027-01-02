@@ -2882,6 +2882,21 @@ pub fn run_drives(image_path: &Path, persist_path: &str, smp: u32) {
     let g = boot(&first, as_first, &beside, &["read /b.txt", "kill block-driver", "wait 3", "write /g.txt after-the-driver", "read /g.txt"]);
     check!(g[1].contains("on-the-second") && g[5].contains("after-the-driver"), "in use: and it stays so over a restart of the disk driver");
 
+    // A machine whose own clock is an hour fast goes by the network's, and records that one and not its own (backlog/289).
+    let net = ["-nic".into(), "user,model=e1000".into(), "-rtc".into(), clock_ahead(3600)];
+    // On a copy, as it puts the drive in use, and what follows goes by which one is.
+    let clock = "build/tests/drives_clock.img";
+    std::fs::copy(&first, clock).expect("copy the disk");
+    let t = boot(clock, as_first, &net, &["drives use ssd", "wait 15", "date sync", "wait 1", "date epoch", "date", "read /system/services/time/floor", "events log boot | match 'clock set from'"]);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let near = |said: &str| said.split(|c: char| !c.is_ascii_digit()).filter_map(|w| w.parse::<u64>().ok()).any(|e| e.abs_diff(now) < 300);
+    if !t.iter().any(|l| l.contains("wall clock set from the network")) {
+        println!("drives-test: SKIP - clock: the network gave no time here");
+    } else {
+        check!(near(&t[5]) && t[6].contains("ntp"), "clock: the network's time stays, over the machine's own that is an hour fast");
+        check!(near(&t[7]), "clock: and it is the one recorded for the next start");
+    }
+
     // `drives show`, of a drive divided by the older table, with a chain and a part that is not on it.
     let divided = "build/tests/drives_divided.img";
     let mut img = vec![0u8; 64 << 20];
@@ -3009,6 +3024,21 @@ fn boot_shell(
     who: &str,
 ) -> (std::process::Child, Arc<Mutex<Vec<u8>>>, std::net::TcpStream) {
     boot_shell_with(image_path, persist_path, smp, who, "", &[])
+}
+
+/// QEMU's `-rtc` for a machine whose own clock is that many seconds ahead of this one's.
+fn clock_ahead(by: u64) -> String {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) + by;
+    let (days, rem) = (secs / 86_400, secs % 86_400);
+    let z = days as i64 + 719_468;
+    let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("base={year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}", rem / 3600, rem % 3600 / 60, rem % 60)
 }
 
 /// [`boot_shell`], with `props` for the data disk's own device, and `more` words for QEMU.
@@ -13089,19 +13119,7 @@ pub fn run_gsp(image_path: &Path, persist_path: &str, smp: u32) {
             cmd.args(["-device", "e1000,netdev=n0", "-netdev", "user,id=n0"]);
         } else {
             // No network at all, and the clock 60 days past the file's day.
-            let later = std::time::SystemTime::now() + Duration::from_secs(60 * 86_400);
-            let secs = later.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-            let (days, rem) = (secs / 86_400, secs % 86_400);
-            let z = days as i64 + 719_468;
-            let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
-            let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-            let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-            let mp = (5 * doy + 2) / 153;
-            let day = doy - (153 * mp + 2) / 5 + 1;
-            let month = if mp < 10 { mp + 3 } else { mp - 9 };
-            let year = yoe + era * 400 + i64::from(month <= 2);
-            cmd.args(["-nic", "none", "-rtc",
-                &format!("base={year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}", rem / 3600, rem % 3600 / 60, rem % 60)]);
+            cmd.args(["-nic", "none", "-rtc", &clock_ahead(60 * 86_400)]);
         }
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         let mut child = match cmd.spawn() { Ok(c) => c, Err(e) => { eprintln!("gsp: QEMU launch failed: {e}"); std::process::exit(1); } };

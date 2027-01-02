@@ -122,16 +122,17 @@ impl Clock {
         raw
     }
 
-    /// The current wall clock: the RTC, deglitched, floored, and remembered.
-    /// The current epoch, in the order the operator asked for: hardware RTC, then whatever we were
-    /// told (network), then the persisted floor, then nothing.
+    /// The current epoch: the network's, once there is one, and the time since; then the machine's own clock; then the persisted floor; then nothing.
+    ///
+    /// The machine's own clock came first until 2027-01-01, so on a PC the network's time was forgotten at the next reading. The T630, whose own is 56
+    /// minutes fast, said the wrong time and `ntp` beside it (`backlog/289`).
     fn now(&mut self, ctx: &ServiceContext) -> i64 {
         let mono = gs::task::epoch_secs_monotonic(ctx);
         let raw = gs::task::datetime(ctx).epoch_secs();
 
-        // 1. A HARDWARE RTC, where there is one. It is battery-backed and authoritative, so it wins and
-        //    re-bases everything else. An implausible reading is not a clock, it is a misread.
-        if (MIN_PLAUSIBLE..MAX_PLAUSIBLE).contains(&raw) {
+        // 1. A HARDWARE RTC, where there is one and the network has said nothing. Firmware may have left it at any time at all, or in
+        //    the time of some zone. An implausible reading is not a clock, it is a misread.
+        if self.source != SRC_NTP && (MIN_PLAUSIBLE..MAX_PLAUSIBLE).contains(&raw) {
             let v = self.deglitch(raw).max(self.floor);
             self.last = v;
             self.base_mono = mono;
@@ -141,7 +142,7 @@ impl Clock {
             return self.last;
         }
 
-        // 2/3. NO RTC, so the clock is a base plus the time elapsed since it was set - from the network
+        // 2/3. NO RTC to go by, so the clock is a base plus the time elapsed since it was set - from the network
         //      if we have been told, otherwise from the persisted floor. This is the half that was
         //      missing: without it the reading never moved off whatever set it.
         if self.last == 0 && self.floor > 0 {
@@ -171,6 +172,11 @@ impl Clock {
         // be instantly re-aged by however long the service had been up.
         self.base_mono = self.synced_at;
         ctx.log_fmt(format_args!("time: wall clock set from the network ({})", epoch));
+        // The floor is not lowered for it: whoever can answer for the time server could otherwise turn the clock back to when an old certificate was good.
+        if epoch < self.floor {
+            ctx.log_fmt(format_args!("time: that is {} s before the earliest time recorded on this machine, which is kept until then. If the network is right, \
+                delete /system/services/time/floor and restart `time`", self.floor - epoch));
+        }
         true
     }
 }
@@ -699,9 +705,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 // resumed from however old the last question was. Owning the clock includes owning
                 // the copy that survives a power cut, and that cannot depend on being asked.
                 //
-                // Only a clock worth persisting: a floor-derived reading re-persisting itself would
-                // just rewrite what it was handed, and an unset one has nothing to write.
-                if store_left == 0 && clock.source != SRC_UNSET && clock.source != SRC_FLOOR {
+                // Only the network's time. A floor-derived reading would just rewrite what it was handed, an unset one has nothing to write, and
+                // the machine's own clock may be fast: recorded, it would hold the right time off at every start after.
+                if store_left == 0 && clock.source == SRC_NTP {
                     let reading = clock.now(&ctx);
                     if reading > 0 && reading - store_epoch >= FLOOR_REFRESH_SECS {
                         store_epoch = reading;
@@ -904,10 +910,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             OP_NOW => {
                 let now = clock.now(&ctx);
                 // KEEP THE FLOOR FRESH, on the back of a question somebody was already asking. See
-                // `FLOOR_REFRESH_SECS`. Only when the clock is worth persisting (a floor-derived
-                // reading re-persisting itself would just rewrite what it was given) and only when
+                // `FLOOR_REFRESH_SECS`. Only the network's time, as above, and only when
                 // nothing is already owed, so this never competes with the retry machinery.
-                if store_left == 0 && clock.source != SRC_UNSET && clock.source != SRC_FLOOR
+                if store_left == 0 && clock.source == SRC_NTP
                     && now > 0 && now - store_epoch >= FLOOR_REFRESH_SECS {
                     store_epoch = now;
                     store_left = FLOOR_STORE_TRIES;
