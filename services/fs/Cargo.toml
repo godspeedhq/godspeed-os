@@ -1,7 +1,7 @@
 [package]
 name = "fs"
 license = "Apache-2.0"
-version = "0.1.0"
+version.workspace = true   # the system's own: `os upgrade` knows the running copy by it (src/upgrade.rs)
 description = "The filesystem: files and directories on the disk, crash-consistent through its journal"
 edition = "2021"
 
@@ -73,3 +73,5 @@ data-journal-test = []
 godspeed = { path = "../../stdlib/rust" }
 # What is on the part of a drive that a PC starts from (`os install`).
 godspeed-bootvol = { path = "../../lib/bootvol" }
+# The signature and the digest of a system release (`os upgrade`).
+godspeed-package = { git = "https://github.com/godspeedhq/godspeed-cli", rev = "9afe4ed01838eeabc81ef835deb5bb0ca7a101a4", default-features = false }

@@ -25,20 +25,22 @@ fn fail(why: String) -> ! {
     std::process::exit(1)
 }
 
-fn key_file() -> PathBuf {
-    if let Some(p) = std::env::var_os("GODSPEED_DEVELOPMENT_KEY_FILE") { return p.into(); }
+fn key_file(var: &str, folder: &str) -> PathBuf {
+    if let Some(p) = std::env::var_os(var) { return p.into(); }
     let base = std::env::var_os("APPDATA").or_else(|| std::env::var_os("XDG_CONFIG_HOME")).map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".config")))
-        .unwrap_or_else(|| fail("no configuration folder: set GODSPEED_DEVELOPMENT_KEY_FILE".into()));
-    base.join("godspeed-development").join("godspeed").join("signing-key.toml")
+        .unwrap_or_else(|| fail(format!("no configuration folder: set {var}")));
+    base.join(folder).join("godspeed").join("signing-key.toml")
 }
 
 /// The secret half. Never printed, and an error names the file and not what is in it.
-fn seed() -> [u8; 32] {
-    let path = key_file();
+fn seed() -> [u8; 32] { seed_in("GODSPEED_DEVELOPMENT_KEY_FILE", "godspeed-development") }
+
+fn seed_in(var: &str, folder: &str) -> [u8; 32] {
+    let path = key_file(var, folder);
     let bad = || -> ! { fail(format!("{} is not a signing key file", path.display())) };
     let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| fail(format!("no development key at {} ({e}) - utilities/12_restart.md says how to make one", path.display())));
+        .unwrap_or_else(|e| fail(format!("no key at {} ({e}) - utilities/12_restart.md says how to make one for development, and utilities/74_os.md one for system releases", path.display())));
     let table: toml::Table = text.parse().unwrap_or_else(|_| bad());
     let hex = table.get("secret").and_then(|v| v.as_str()).unwrap_or_else(|| bad());
     if hex.len() != 64 || !hex.is_ascii() { bad() }
@@ -64,6 +66,39 @@ pub fn pack(seed: &[u8; 32], service: &str, version: &str, contract: &[u8], arch
     gsp::write(&mut out, &[(&names[0], manifest.as_bytes()), (&names[1], sig.as_bytes()), (&names[2], contract), (&names[3], image)])
         .unwrap_or_else(|e| fail(format!("the file: {e}")));
     out
+}
+
+/// What a system built from this tree calls itself: the release, and the commit.
+pub fn system_version() -> String {
+    let sha = std::process::Command::new("git").args(["rev-parse", "--short=8", "HEAD"]).output().ok().filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_else(|| fail("git does not say which commit this is".into()));
+    format!("{}+{sha}", env!("CARGO_PKG_VERSION"))
+}
+
+/// A `.gsp` holding the system `image`, signed with `seed`.
+pub fn pack_system(seed: &[u8; 32], version: &str, arch: &str, image: &[u8]) -> Vec<u8> {
+    use godspeed_bootvol::release::{Release, IMAGE, MANIFEST, SIGNATURE};
+    let version = godspeed_bootvol::Version::new(version).unwrap_or_else(|| fail(format!("a drive's menu cannot show the version {version}")));
+    let arch = ["x86_64", "aarch64", "armv7a", "riscv64"].into_iter().find(|a| *a == arch).unwrap_or_else(|| fail(format!("no system is for {arch}")));
+    let (mut manifest, mut sig) = (String::new(), String::new());
+    Release { version, arch, bytes: image.len() as u32, digest: Sha256Digest::of(image).0 }.write(&mut manifest).expect("a text");
+    ManifestSignature::sign(seed, manifest.as_bytes()).write(&mut sig).unwrap_or_else(|e| fail(format!("the signature: {e}")));
+    let mut out = Vec::new();
+    gsp::write(&mut out, &[(MANIFEST, manifest.as_bytes()), (SIGNATURE, sig.as_bytes()), (IMAGE, image)]).unwrap_or_else(|e| fail(format!("the file: {e}")));
+    out
+}
+
+/// `osdev system-file <kernel>`. The key is the SYSTEM key, which signs nothing else: `GODSPEED_SYSTEM_KEY_FILE`, or
+/// `godspeed-system/godspeed/signing-key.toml` under the user's configuration folder.
+pub fn system_cmd(kernel: &str, out: &str) {
+    let image = std::fs::read(kernel).unwrap_or_else(|e| fail(format!("{kernel}: {e}")));
+    let arch = godspeed_bootvol::release::arch_of(&image).unwrap_or_else(|| fail(format!("{kernel} is not a system for any machine")));
+    let version = system_version();
+    // A file that was built from another commit would be signed as something it is not.
+    if !image.windows(version.len()).any(|w| w == version.as_bytes()) { fail(format!("{kernel} does not say that it is {version}: build it again from this commit")) }
+    let file = pack_system(&seed_in("GODSPEED_SYSTEM_KEY_FILE", "godspeed-system"), &version, arch, &image);
+    std::fs::write(out, &file).unwrap_or_else(|e| fail(format!("{out}: {e}")));
+    println!("system-file: {out} ({} bytes), GodspeedOS {version} for {arch}", file.len());
 }
 
 /// What `tests/stuck` can do in a service's place (`HOW` there).

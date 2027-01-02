@@ -1536,6 +1536,20 @@ approval, then a restart with the new binary - or, for a service whose running a
 the new version started beside the old, which hands over its state and ends (§2.5, `gs::handover`). Built-in
 services are updated by building a new image; on a development image one can be tried first, until the next boot (§14.1).
 
+**The system itself** - the kernel, with the supervisor and every built-in service in it, one file - is replaced whole, by `os upgrade` (`utilities/74_os.md`), and runs
+from the next start of the machine.
+
+1. A release is signed by the system key, which signs nothing else. Its public half is built into the image, and an image built without one takes no release. `fs`, which writes the drive, checks the
+   signature, the processor it is for and its version, and hashes the very bytes that it writes.
+2. It goes beside the system that is running, never over it, and is offered at the start only when all of it is there and is what was signed.
+3. The way back is the other copy: `os use`, or the loader's menu when the new one does not work.
+4. Only a sender that holds `service_control` may ask (§14.4).
+
+**Recorded limitations (§26.7).** Nothing on the PC checks the copy again when it starts: whoever can write the drive's blocks can change it, and that is `fs` and `block-driver`. Nor does a new system
+that does not work go back by itself: the loader (Limine 12.3.1) has nothing that starts a copy once, so somebody has to be at the machine and choose. PCs only, so far.
+
+History: docs/constitution-history.md (16: 2027-01-02).
+
 ---
 
 ## 17. Developer Workflow

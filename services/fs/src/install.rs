@@ -7,7 +7,7 @@
 //! The menu is written last of all. Without it the drive is one that has files, and asking again starts from the beginning.
 
 use super::*;
-use godspeed_bootvol::{first_in, File, Holds as Has, System, Version, Volume, Which, BLOCK as BOOT_BLOCK, BLOCKS};
+use godspeed_bootvol::{first_in, versions_in, File, Holds as Has, System, Version, Volume, Which, BLOCK as BOOT_BLOCK, BLOCKS};
 
 const _: () = assert!(BOOT_BLOCK == BLOCK && BLOCKS == parts::ROOM);
 
@@ -20,7 +20,18 @@ const DONE: u32 = u32::MAX;
 
 /// An install that is not finished.
 #[derive(Clone, Copy)]
-pub struct Install { drive: u8, room: parts::Part, volume: Volume, at: u32, written: u32, of: u32 }
+pub struct Install { drive: u8, id: u64, room: parts::Part, volume: Volume, at: u32, written: u32, of: u32 }
+
+/// The system's part of the drive that is open, when its files end where that begins: so says the table as it was read when the drive was opened, or
+/// written since. Every request asks it anew. Between two of them somebody else may have formatted the drive, and its files are then where the system was going.
+pub fn room_now(ctx: &Disk) -> Option<parts::Part> {
+    let blocks = drive_blocks(ctx).filter(|&n| n > 0)?;
+    let (files, room) = parts::with_system(blocks, parts::layout(blocks)?)?;
+    (ctx.part.get() == files).then_some(room)
+}
+
+/// What is said when it is not the drive, or not the filesystem, that a request before this one was about.
+pub const CHANGED: &str = "the drive was changed while it was written: ask for it again";
 
 /// The kernel's number for a file.
 fn number(f: File) -> u16 { match f { File::Uefi => 1, File::Bios => 2, File::Start => 3, _ => 0 } }
@@ -33,6 +44,10 @@ pub fn step(ctx: &Disk, vol: &mut Option<Fs>, at: u32, name: &[u8]) -> Result<[u
     let mut i = ctx.install.get().filter(|i| i.drive == here).ok_or("it was not begun, or the filesystem started again: ask for it again")?;
     // Asked for twice, as when an answer was lost: it is where it is.
     if at != 0 && at != i.at { return Ok([i.at, i.written, i.of]); }
+    if vol.as_ref().map(|f| f.id) != Some(i.id) || room_now(ctx) != Some(i.room) {
+        ctx.install.set(None);
+        return Err(CHANGED);
+    }
     if at != 0 { within(ctx, i.room, || piece(ctx, &mut i))?; }
     if i.at as u64 >= BLOCKS {
         finish(ctx, &i)?;
@@ -45,22 +60,23 @@ pub fn step(ctx: &Disk, vol: &mut Option<Fs>, at: u32, name: &[u8]) -> Result<[u
     Ok([i.at, i.written, i.of])
 }
 
-/// What drive `n` starts a PC with: its version, or `None` when it starts none of ours. `Err` when it could not be read. Nothing is written.
+/// What drive `n` starts a PC with: its versions, the one that starts first; none when it starts none of ours. `Err` when it could not be read. Nothing is written.
 #[inline(never)]
-pub fn on(ctx: &Disk, n: u8) -> Result<Option<Version>, ()> {
+pub fn on(ctx: &Disk, n: u8) -> Result<[Option<Version>; 2], ()> {
     ctx.beside(n, || {
         let blocks = drive_blocks(ctx).filter(|&b| b > 0).ok_or(())?;
         let list = parts::list(blocks, |b| block_read(ctx, b)).ok_or(())?;
         for p in list.iter().flatten().filter(|p| p.blocks == parts::ROOM) {
             let menu = block_read(ctx, p.first + File::Menu.first()).ok_or(())?;
-            if let Some(v) = first_in(&menu) { return Ok(Some(v)); }
+            let has = versions_in(&menu);
+            if has[0].is_some() { return Ok(has); }
         }
-        Ok(None)
+        Ok([None; 2])
     })
 }
 
 /// `f`, with blocks counted from the first of `part`.
-fn within<T>(ctx: &Disk, part: parts::Part, f: impl FnOnce() -> T) -> T {
+pub fn within<T>(ctx: &Disk, part: parts::Part, f: impl FnOnce() -> T) -> T {
     let was = ctx.part.replace(part);
     let got = f();
     ctx.part.set(was);
@@ -87,9 +103,9 @@ fn begin(ctx: &Disk, vol: &mut Option<Fs>, name: &[u8]) -> Result<Install, &'sta
     if system.bytes == 0 { return Err("this machine does not hand over the system it was started from"); }
     if lens.contains(&0) { return Err("this machine was started without the boot loader's files"); }
     let f = vol.as_mut().ok_or("it has no filesystem")?;
-    let id = f.id as u32;
+    let id = f.id;
     let room = f.make_room(ctx)?;
-    let volume = Volume::new(room.first as u32, id, lens, Some(system), None, Which::A).ok_or("the system is too large for its part")?;
+    let volume = Volume::new(room.first as u32, id as u32, lens, Some(system), None, Which::A).ok_or("the system is too large for its part")?;
     within(ctx, room, || {
         let menu = block_read(ctx, File::Menu.first()).ok_or(E_IO)?;
         if first_in(&menu).is_some() { return Err("GodspeedOS is on it already"); }
@@ -98,7 +114,7 @@ fn begin(ctx: &Disk, vol: &mut Option<Fs>, name: &[u8]) -> Result<Install, &'sta
     clear(ctx, room)?;
     let own = lens.iter().sum::<u32>() + system.bytes;
     ctx.log_fmt(format_args!("fs: putting GodspeedOS {} on drive {}, {} KiB", version.as_str(), ctx.drive.get(), own / 1024));
-    Ok(Install { drive: ctx.drive.get(), room, volume, at: 0, written: 0, of: volume.written() })
+    Ok(Install { drive: ctx.drive.get(), id, room, volume, at: 0, written: 0, of: volume.written() })
 }
 
 /// The next [`EACH`] blocks.

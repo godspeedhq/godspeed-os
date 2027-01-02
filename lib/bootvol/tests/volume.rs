@@ -50,6 +50,7 @@ fn check(img: &[u8], v: &Volume) {
     v.menu(&mut block);
     assert_eq!(first_in(&block), v.copy(v.starts()).map(|s| s.version));
     assert!(first_in(&[0; BLOCK]).is_none());
+    assert_eq!(versions_in(&block).iter().flatten().count(), [Which::A, Which::B].iter().filter(|w| v.copy(**w).is_some()).count());
     let menu = String::from_utf8(read("limine.conf")).unwrap();
     let first = menu.find("kernel-").map(|i| &menu[i..i + 8]);
     assert_eq!(first, Some(if v.starts() == Which::A { "kernel-a" } else { "kernel-b" }), "{menu}");
@@ -90,6 +91,50 @@ fn a_copy_is_replaced_in_place_and_a_stop_anywhere_leaves_the_other() {
 }
 
 #[test]
+fn what_is_on_a_drive_is_read_back_and_nothing_else_is() {
+    for (a, b, starts) in [(sys("0.36.0+ab12", 4_319_896), None, Which::A), (sys("0.36.0", 1), sys("0.37.0", 8_000_000), Which::B), (None, sys("9", 77), Which::B)] {
+        let v = Volume::new(3_143_680, 0xDEAD_BEEF, [360_448, 291_012, 22_528], a, b, starts).unwrap();
+        let img = image(&v);
+        let read = |img: &[u8]| Volume::read(|at| img[at as usize * BLOCK..][..BLOCK].try_into().ok());
+        let got = read(&img).expect("one of ours");
+        assert_eq!((got.copy(Which::A), got.copy(Which::B), got.starts()), (a, b, starts));
+        check(&image(&got), &v);
+        // A byte changed in any block that is asked for, and it is not one of ours any more.
+        let mut asked = Vec::new();
+        Volume::read(|at| { asked.push(at); img[at as usize * BLOCK..][..BLOCK].try_into().ok() });
+        for at in asked {
+            for k in (0..BLOCK).step_by(7) {
+                let mut bad = img[at as usize * BLOCK..][..BLOCK].to_vec();
+                bad[k] ^= 0x01;
+                let got = Volume::read(|n| if n == at { bad.clone().try_into().ok() } else { img[n as usize * BLOCK..][..BLOCK].try_into().ok() });
+                // A number of its own, a length or a letter of a version may read as another sound volume. It never reads as this one.
+                assert!(got.map_or(true, |g| full(&g, at).unwrap()[..] == bad[..]), "block {at} byte {k}");
+            }
+            assert!(Volume::read(|n| if n == at { None } else { img[n as usize * BLOCK..][..BLOCK].try_into().ok() }).is_none());
+        }
+    }
+    // While a copy is being replaced it is in the folder and not in the menu: the volume is then the other copy's, and is found.
+    let two = Volume::new(2048, 7, [360_448, 291_012, 22_528], sys("1", 5_000_000), sys("2", 6_000_000), Which::B).unwrap();
+    let mut img = image(&two);
+    let one = two.with(Which::B, None, Which::A).unwrap();
+    let at = File::Menu.first() as usize * BLOCK;
+    img[at..at + BLOCK].copy_from_slice(&full(&one, File::Menu.first()).unwrap());
+    let got = Volume::read(|n| img[n as usize * BLOCK..][..BLOCK].try_into().ok()).expect("it is ours still");
+    assert_eq!((got.copy(Which::A), got.copy(Which::B), got.starts()), (sys("1", 5_000_000), None, Which::A));
+    assert!(Volume::read(|_| Some([0; BLOCK])).is_none() && Volume::read(|_| Some([0xFF; BLOCK])).is_none());
+}
+
+#[test]
+fn a_copy_is_put_taken_off_and_chosen() {
+    let v = Volume::new(2048, 7, [360_448, 291_012, 22_528], sys("1", 5), None, Which::A).unwrap();
+    let two = v.with(Which::B, sys("2", 6), Which::B).unwrap();
+    assert_eq!((two.copy(Which::A), two.copy(Which::B), two.starts()), (sys("1", 5), sys("2", 6), Which::B));
+    assert!(v.with(Which::A, None, Which::A).is_none() && two.with(Which::B, None, Which::B).is_none() && v.with(Which::B, None, Which::B).is_none());
+    assert!(v.with(Which::B, sys("2", File::Copy(Which::B).most() + 1), Which::A).is_none());
+    assert_eq!(two.with(Which::B, None, Which::A).unwrap().copy(Which::B), None);
+}
+
+#[test]
 fn what_does_not_fit_is_refused() {
     let v = |uefi, a, starts| Volume::new(0, 1, [uefi, 1, 1], a, None, starts).is_some();
     assert!(v(1, sys("1", 1), Which::A) && v(File::Uefi.most(), sys("1", File::Copy(Which::A).most()), Which::A));
@@ -99,5 +144,8 @@ fn what_does_not_fit_is_refused() {
     // The longest menu there is fits its block.
     let long = "9".repeat(32);
     let v = Volume::new(0, 1, [1, 1, 1], sys(&long, 1), sys(&long, 1), Which::B).unwrap();
-    assert!(v.menu(&mut [0; BLOCK]) < BLOCK);
+    let mut menu = [0; BLOCK];
+    v.menu(&mut menu);
+    assert!(menu[BLOCK - 1] == b'\n' && menu.trim_ascii_end().ends_with(b"limine-start.bin"), "the last line is whole");
+    assert_eq!(versions_in(&menu), [Version::new(&long); 2]);
 }

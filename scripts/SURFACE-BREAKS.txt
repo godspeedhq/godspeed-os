@@ -198,3 +198,10 @@
 + gs fs variant DiskHolds::Unread
 + record services/shell/src/main.rs:build_drives_table format
 + record services/shell/src/main.rs:build_drives_table model
+
+## 2027-01-02: systems_on answers both copies of the system that a drive can have, where system_on, a day old and in no release, answered one
+- gs fs method Fs::fn system_on(&mut self,_:u8)->Result<Option<SystemVersion>,Error>
++ gs fs method Fs::fn systems_on(&mut self,_:u8)->Result<[Option<SystemVersion>;2],Error>
++ gs fs method Fs::fn upgrade_system(&mut self,_:&[u8],_:bool,_:impl FnMut(u32,u32)->bool)->Result<bool,Error>
++ gs fs method Fs::fn use_system(&mut self,_:&str)->Result<(),Error>
++ record services/shell/src/os.rs:table starts

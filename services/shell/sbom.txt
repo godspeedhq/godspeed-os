@@ -14,7 +14,7 @@ counter|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 B
 dwc2|0.1.0|GPL-2.0-only|service|arm|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
 ehci|0.1.0|Apache-2.0|service|x86_64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
 events|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
-fs|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+fs|0.35.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
 godspeed-pm|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
 greet|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
 holder|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors

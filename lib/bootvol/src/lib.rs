@@ -11,6 +11,8 @@
 #![deny(unsafe_code)]
 #![no_std]
 
+pub mod release;
+
 pub const BLOCK: usize = 512;
 /// The blocks of the volume.
 pub const BLOCKS: u64 = 512 * 2048;
@@ -87,9 +89,15 @@ impl Version {
 }
 
 /// The version that a menu starts first, or `None` when the block is no menu of ours.
-pub fn first_in(menu: &[u8; BLOCK]) -> Option<Version> {
-    let rest = menu.strip_prefix(b"timeout: 3\n\n/GodspeedOS ")?;
-    Version::new(core::str::from_utf8(rest.split(|c| *c == b' ').next()?).ok()?)
+pub fn first_in(menu: &[u8; BLOCK]) -> Option<Version> { versions_in(menu)[0] }
+
+/// The versions in a menu, the one that starts first; none when the block is no menu of ours.
+pub fn versions_in(menu: &[u8; BLOCK]) -> [Option<Version>; 2] {
+    let mut out = [None; 2];
+    if !menu.starts_with(b"timeout: 3\n\n/GodspeedOS ") { return out; }
+    let found = core::str::from_utf8(menu).unwrap_or("").lines().filter_map(|l| Version::new(l.strip_prefix("/GodspeedOS ")?.split_once(' ')?.0));
+    for (to, v) in out.iter_mut().zip(found) { *to = Some(v); }
+    out
 }
 
 /// A copy of the system: its version and the bytes of its file.
@@ -133,6 +141,44 @@ impl Volume {
             && first.checked_add(BLOCKS as u32).is_some()).then_some(v)
     }
 
+    /// The volume that is on a drive, from the blocks of it that `read` gives; four are asked for. `None` when one could not be read, or when it is not
+    /// one of these: what was understood is made again, and has to be what is there to the last byte. So a volume that somebody else changed, or that a
+    /// newer system made in another way, is not taken for one whose copy can be replaced.
+    ///
+    /// A copy that is in the folder and not in the menu is none: that is how one is while it is being replaced.
+    pub fn read(mut read: impl FnMut(u64) -> Option<[u8; BLOCK]>) -> Option<Volume> {
+        let folder = |c: u32| (DATA + (c - 2) * CLUSTER) as u64;
+        let (head, root, boot, menu) = (read(0)?, read(folder(ROOT))?, read(folder(BOOT))?, read(File::Menu.first())?);
+        let u32_at = |b: &[u8], at: usize| u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+        let bytes = |b: &[u8; BLOCK], short: &[u8; 11]| b.chunks_exact(32).find(|e| e[..11] == *short && e[11] == 0x20).map_or(0, |e| u32_at(e, 28));
+        let (mut a, mut b, mut starts) = (None, None, None);
+        for line in core::str::from_utf8(&menu).ok()?.lines() {
+            let Some(rest) = line.strip_prefix("/GodspeedOS ") else { continue };
+            let (version, which) = rest.split_once(' ')?;
+            let (w, short, to) = match which { "(A)" => (Which::A, b"KERNEL-AELF", &mut a), "(B)" => (Which::B, b"KERNEL-BELF", &mut b), _ => return None };
+            *to = Some(System { version: Version::new(version)?, bytes: bytes(&root, short) });
+            starts = starts.or(Some(w));
+        }
+        let lens = [bytes(&boot, b"BOOTX64 EFI"), bytes(&root, b"LIMINE~2SYS"), bytes(&root, b"LIMINE~3BIN")];
+        let v = Volume::new(u32_at(&head, 28), u32_at(&head, 67), lens, a, b, starts?)?;
+        // The folder says nothing of a version, so any will do for one that only it has.
+        let any = |short| Some(System { version: v.copy(v.starts)?.version, bytes: bytes(&root, short) }).filter(|s| s.bytes > 0);
+        let in_folder = Volume { a: a.or(any(b"KERNEL-AELF")), b: b.or(any(b"KERNEL-BELF")), ..v };
+        let mut made = [0; BLOCK];
+        for (at, is, of) in [(0, &head, &v), (folder(ROOT), &root, &in_folder), (folder(BOOT), &boot, &v), (File::Menu.first(), &menu, &v)] {
+            of.block(at, &mut made);
+            if made != *is { return None; }
+        }
+        Some(v)
+    }
+
+    /// This volume with copy `w` replaced, or taken off with `None`, and `starts` the one that starts. `None` when that is no volume: a copy that is too
+    /// large, or a start from one that is not there.
+    pub fn with(&self, w: Which, system: Option<System>, starts: Which) -> Option<Volume> {
+        let (a, b) = match w { Which::A => (system, self.b), Which::B => (self.a, system) };
+        Volume::new(self.first, self.id, [self.uefi, self.bios, self.start], a, b, starts)
+    }
+
     pub fn copy(&self, w: Which) -> Option<System> { match w { Which::A => self.a, Which::B => self.b } }
     pub fn starts(&self) -> Which { self.starts }
 
@@ -148,7 +194,7 @@ impl Volume {
 
     fn bytes(&self, f: File) -> u32 {
         match f {
-            File::Menu => self.menu(&mut [0; BLOCK]) as u32,
+            File::Menu => BLOCK as u32,
             File::Uefi => self.uefi,
             File::Bios => self.bios,
             File::Start => self.start,
@@ -156,9 +202,11 @@ impl Volume {
         }
     }
 
-    /// The loader's menu, and how long it is. It is one block, so it is changed whole or not at all. The copy that starts is the first line, and the
-    /// other can be chosen at the machine for a few seconds, which is the way back from one that does not work.
-    pub fn menu(&self, out: &mut [u8; BLOCK]) -> usize {
+    /// The loader's menu. It is one block and always a whole one, with empty lines after the last, so that no change of it is a change of its length,
+    /// which is in another block: it is changed whole or not at all. The copy that starts is the first line, and the other can be chosen at the machine
+    /// for a few seconds, which is the way back from one that does not work.
+    pub fn menu(&self, out: &mut [u8; BLOCK]) {
+        *out = [b'\n'; BLOCK];
         let mut n = 0;
         let mut say = |s: &str| { out[n..n + s.len()].copy_from_slice(s.as_bytes()); n += s.len(); };
         say("timeout: 3\n");
@@ -171,7 +219,6 @@ impl Volume {
             // The loader's own files, which the system is handed so that it can put them on another drive.
             say("module_path: boot():/EFI/BOOT/BOOTX64.EFI\nmodule_path: boot():/limine-bios.sys\nmodule_path: boot():/limine-start.bin\n");
         }
-        n
     }
 
     /// Block `at` of the volume, which `out` gets when it is [`Holds::Made`].
@@ -214,7 +261,8 @@ impl Volume {
     }
 
     /// The blocks to write anew when a copy of the system, or which one starts, has changed: the two tables' for that copy, the folder and the menu. The
-    /// copy's own bytes go first, and these after them in this order, so a stop anywhere leaves the other copy as it was.
+    /// copy's own bytes go first, and these after them in this order, so a stop anywhere leaves the other copy as it was. The menu goes alone before all
+    /// of it, without the copy ([`with`](Self::with)), so that one which is half written is never offered.
     pub fn changed(w: Which) -> impl Iterator<Item = u64> {
         let (first, most) = File::Copy(w).place();
         let (from, to) = (first / 128, (first + most - 1) / 128);

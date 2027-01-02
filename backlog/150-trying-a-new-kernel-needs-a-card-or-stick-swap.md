@@ -267,3 +267,18 @@ Two small things to look at first, since they decide which way is shortest:
    `fatwrite`, so it may be able to write a new image to the card itself; not tried, because a bad write there could
    stop the board booting without the PC.
 2. On the VisionFive, a read-only trial: identify the card through its own controller and read its first block.
+
+## `os upgrade` and `os use`, in QEMU (2027-01-02)
+
+Built as `utilities/74_os.md` and `docs/drives.md` 6 describe, and checked by `osdev test os` with releases that are this very system with another number in it: one that is good, and ones that are
+no release, changed, signed by another key, for another processor, older, and damaged near the end; a power cut while one is written; and machines started from the drive after each.
+
+Found on the way, and fixed before it was ever in a commit:
+
+- **The running system was not known again.** `fs` took the version of its own crate, 0.1.0, for the system's. So it kept the copy that starts and not the one that runs, and a second upgrade before
+  a restart would have gone over the running one. The number now comes from the one place that the shell's and the kernel's do.
+- **A release cut at one exact byte stopped `fs`** before its signature was looked at. The reading is in `lib/bootvol` now, tested with a file cut at every byte.
+- **An install went on after somebody else had formatted the drive** (this one was in `os install`, pushed the same day): the rest went where files were then. Each request asks anew whether it is the
+  same filesystem with the same table. Shown once by a build whose shell formats the drive in the middle of its own install; no test in the tree has two programs at it.
+
+**Left:** on a PC; from a registry; a release in the release workflow, with the real key; `os remove`.

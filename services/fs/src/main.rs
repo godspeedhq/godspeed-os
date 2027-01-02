@@ -36,6 +36,7 @@ use gs::ipc::Message;
 
 mod crc32;
 mod install;
+mod upgrade;
 use crc32::crc32;
 mod holds;
 use holds::parts;
@@ -348,8 +349,13 @@ const OP_PARTS: u8 = 39;
 /// Put the running system on this drive, a piece at a time (`install`): `[40, path length, path, at:u32, version]` -> `[FS_OK, at:u32, written:u32, of:u32]`.
 /// Only for a sender that holds `service_control`: whoever can change what the machine starts can do anything on it.
 const OP_INSTALL: u8 = 40;
-/// [op, 0, which:u8] -> [FS_OK, version]: the version of GodspeedOS that a PC starts from that drive, and nothing after `FS_OK` when it has none.
+/// [op, 0, which:u8] -> [FS_OK, versions]: the GodspeedOS that a PC starts from that drive, then an end of line and the other one it has; nothing after `FS_OK` when it has none.
 const OP_SYSTEM: u8 = 41;
+/// Put the system in a release file beside the one that the drive in use has, a piece at a time (`upgrade`): `[42, path length, path, at:u32, older:u8]`, the path
+/// of the file, answered as `OP_INSTALL` is. For the same senders.
+const OP_UPGRADE: u8 = 42;
+/// [op, 0, version]: that one of the two on the drive in use starts from now on. For the same senders.
+const OP_CHOOSE: u8 = 43;
 /// In a superblock's flags: this is the drive in use. `drives use` puts it there, and formatting does not (`backlog/282`).
 const FLAG_IN_USE: u32 = 1;
 /// It is to be the one in use from the next start: `drives use` while another is in use. It counts only when the drive in use names this one
@@ -461,6 +467,8 @@ pub struct Disk {
     controls: core::cell::Cell<bool>,
     /// The system that is being put on a drive.
     install: core::cell::Cell<Option<install::Install>>,
+    /// The release that is being put beside one.
+    upgrade: core::cell::Cell<Option<upgrade::Upgrade>>,
 }
 
 /// Where the requests of one volume go.
@@ -1122,7 +1130,7 @@ const MOUNT_RETRY_MS: u64 = 20;
 #[no_mangle]
 pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     let ctx = Disk { ctx, part: core::cell::Cell::new(WHOLE), drive: core::cell::Cell::new(0), named: core::cell::Cell::new(false), begun: core::cell::Cell::new(false), visiting: core::cell::Cell::new(false),
-        settled: core::cell::Cell::new([None; DISKS_MAX as usize]), restarts: core::cell::Cell::new(0), id: core::cell::Cell::new(0), controls: core::cell::Cell::new(false), install: core::cell::Cell::new(None) };
+        settled: core::cell::Cell::new([None; DISKS_MAX as usize]), restarts: core::cell::Cell::new(0), id: core::cell::Cell::new(0), controls: core::cell::Cell::new(false), install: core::cell::Cell::new(None), upgrade: core::cell::Cell::new(None) };
     let mut visits = [const { Visit { vol: None, at: Place { drive: 0, part: WHOLE, named: false }, asked: 0, restarts: 0 } }; VISITS];
     let mut asked = 0u64;
     // Name this service in the trace ring. It cannot ask what it is called (identity is not ambient),
@@ -1991,7 +1999,7 @@ fn serve_elsewhere(ctx: &Disk, visit: &mut Visit, home: Option<&Fs>, n: u8, p: &
     // While the machine is going down nothing is opened that could be written to.
     let opened = if home.is_some_and(|f| f.quiesced_until > gs::task::epoch_secs_monotonic(ctx)) { Err("the machine is shutting down or rebooting") }
         // These are about the machine's drives, not about one.
-        else if matches!(op, OP_ON | OP_USE | OP_QUIESCE | OP_DISK | OP_PARTS | OP_SYSTEM | OP_DISC | OP_DISC_READ) { Err("not a request for a drive") }
+        else if matches!(op, OP_ON | OP_USE | OP_QUIESCE | OP_DISK | OP_PARTS | OP_SYSTEM | OP_UPGRADE | OP_CHOOSE | OP_DISC | OP_DISC_READ) { Err("not a request for a drive") }
         else { visit.open(ctx, n, erase, home) };
     let was = match opened {
         Ok(was) => was,
@@ -2235,13 +2243,56 @@ fn serve_once(ctx: &Disk, vol: &mut Option<Fs>, capacity: u64, unreadable: bool,
         OP_SYSTEM => {
             let n = p.get(2).copied().unwrap_or(u8::MAX);
             match if n < DISKS_MAX { install::on(ctx, n) } else { Err(()) } {
-                Ok(v) => {
-                    let v = v.as_ref().map_or("", |v| v.as_str()).as_bytes();
-                    let mut out = [FS_OK; 33];
-                    out[1..1 + v.len()].copy_from_slice(v);
-                    send(&out[..1 + v.len()]);
+                Ok(has) => {
+                    let mut out = [FS_OK; 2 + 2 * 32];
+                    let mut n = 1;
+                    for v in has.iter().flatten() {
+                        if n > 1 { out[n] = b'\n'; n += 1; }
+                        let v = v.as_str().as_bytes();
+                        out[n..n + v.len()].copy_from_slice(v);
+                        n += v.len();
+                    }
+                    send(&out[..n]);
                 }
                 Err(()) => send(&[FS_UNAVAIL]),
+            }
+            return;
+        }
+        OP_UPGRADE | OP_CHOOSE if !ctx.controls.get() => {
+            send_res!(send, Err::<(), &str>("only a program that may control services can change what this machine starts"));
+            return;
+        }
+        OP_CHOOSE => {
+            send_res!(send, upgrade::choose(ctx, p.get(2..).unwrap_or(&[])));
+            return;
+        }
+        OP_UPGRADE => {
+            let did = match p.get(1).and_then(|&n| p.get(2..)?.split_at_checked(n as usize)) {
+                Some((path, &[older])) => {
+                    match upgrade::look(ctx, vol, older == 1, path) {
+                        Ok(v) => {
+                            let v = v.as_str().as_bytes();
+                            let mut out = [FS_OK; 33];
+                            out[1..][..v.len()].copy_from_slice(v);
+                            send(&out[..1 + v.len()]);
+                        }
+                        Err(e) => send_res!(send, Err::<(), &str>(e)),
+                    }
+                    return;
+                }
+                Some((path, &[a, b, c, d, older])) => upgrade::step(ctx, vol, u32::from_le_bytes([a, b, c, d]), older == 1, path),
+                _ => Err("the request is not whole"),
+            };
+            match did {
+                Ok(said) => {
+                    let mut out = [FS_OK; 13];
+                    for (to, n) in out[1..].chunks_exact_mut(4).zip(said) { to.copy_from_slice(&n.to_le_bytes()); }
+                    send(&out);
+                }
+                Err(e) => {
+                    ctx.log_fmt(format_args!("fs: the upgrade was not done: {}", e));
+                    send_res!(send, Err::<(), &str>(e));
+                }
             }
             return;
         }

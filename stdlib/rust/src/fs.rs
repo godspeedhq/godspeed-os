@@ -167,11 +167,17 @@ impl DiskPart {
     }
 }
 
-/// The version of GodspeedOS that a drive starts a PC with ([`Fs::system_on`]).
+/// A version of GodspeedOS: one that a drive has ([`Fs::systems_on`]), or the one in a release file ([`Fs::system_in`]).
 #[derive(Copy, Clone)]
 pub struct SystemVersion { text: [u8; 32], len: u8 }
 
 impl SystemVersion {
+    fn of(b: &[u8]) -> Result<Self, Error> {
+        let mut v = SystemVersion { text: [0; 32], len: b.len() as u8 };
+        v.text.get_mut(..b.len()).filter(|_| !b.is_empty() && b.iter().all(|c| (0x21..0x7F).contains(c))).ok_or(Error::Malformed)?.copy_from_slice(b);
+        Ok(v)
+    }
+
     /// As the drive's own menu says it: the release, and after a `+` the commit it was built from.
     pub fn as_str(&self) -> &str {
         core::str::from_utf8(&self.text[..self.len as usize]).unwrap_or("")
@@ -334,6 +340,8 @@ const OP_ON: u8 = 38;
 const OP_PARTS: u8 = 39;
 const OP_INSTALL: u8 = 40;
 const OP_SYSTEM: u8 = 41;
+const OP_UPGRADE: u8 = 42;
+const OP_CHOOSE: u8 = 43;
 
 // The statuses a reply begins with, as `error::from_fs_status` reads them. Of these only `ERR` has words after it.
 pub(crate) const OK: u8 = 0;
@@ -1078,18 +1086,49 @@ impl<'a> Fs<'a> {
         Ok(out)
     }
 
-    /// Which GodspeedOS a PC starts from disk `which`, or `None` when it starts none. **Changes nothing** on it.
+    /// Which GodspeedOS a PC starts from disk `which`, and the other one that the disk has; none when it starts none. **Changes nothing** on it.
     ///
     /// # Errors
     /// [`Error::Malformed`] on a reply that is not one; the no-answer errors of every request.
-    pub fn system_on(&mut self, which: u8) -> Result<Option<SystemVersion>, Error> {
+    pub fn systems_on(&mut self, which: u8) -> Result<[Option<SystemVersion>; 2], Error> {
         let secs = self.secs();
         let r = self.call(OP_SYSTEM, &[], &[which], secs)?;
-        let b = r.body();
-        if b.is_empty() { return Ok(None); }
-        let mut v = SystemVersion { text: [0; 32], len: b.len() as u8 };
-        v.text.get_mut(..b.len()).filter(|_| b.iter().all(|c| (0x21..0x7F).contains(c))).ok_or(Error::Malformed)?.copy_from_slice(b);
-        Ok(Some(v))
+        let mut out = [None; 2];
+        if r.body().is_empty() { return Ok(out); }
+        for (i, b) in r.body().split(|c| *c == b'\n').enumerate() {
+            *out.get_mut(i).ok_or(Error::Malformed)? = Some(SystemVersion::of(b)?);
+        }
+        Ok(out)
+    }
+
+    /// Which system is in the release file `path`, when [`upgrade_system`](Self::upgrade_system) would take it. **Changes nothing.** Its signature is checked, and not yet
+    /// the bytes of the system.
+    ///
+    /// # Errors
+    /// As [`upgrade_system`](Self::upgrade_system).
+    pub fn system_in(&mut self, path: &[u8], older: bool) -> Result<SystemVersion, Error> {
+        let secs = self.secs();
+        SystemVersion::of(self.call(OP_UPGRADE, path, &[older as u8], secs)?.body())
+    }
+
+    /// Put the system in the release file `path` on the drive in use, beside the one it has, and have it start from then on. The running system is never
+    /// written over. The file is believed for its signature, and its bytes are checked as they are written. `older` allows an older release than the one
+    /// that stays. `told` is as in [`install_system`](Self::install_system); after `false` the drive starts the one that stayed.
+    ///
+    /// # Errors
+    /// [`Error::Failed`] from a program that does not hold `service_control`, for a file that is no release for this machine, and for a drive that has no
+    /// system, and [`reason`](Self::reason) says which; the no-answer errors of every request.
+    pub fn upgrade_system(&mut self, path: &[u8], older: bool, told: impl FnMut(u32, u32) -> bool) -> Result<bool, Error> {
+        self.system_steps(OP_UPGRADE, path, &[older as u8], told)
+    }
+
+    /// Have the system called `version` start, of the two that the drive in use has.
+    ///
+    /// # Errors
+    /// As [`upgrade_system`](Self::upgrade_system).
+    pub fn use_system(&mut self, version: &str) -> Result<(), Error> {
+        let secs = self.secs();
+        self.call(OP_CHOOSE, &[], version.as_bytes(), secs).map(|_| ())
     }
 
     /// Put the system this machine is running on `drive` (`1:`, or an empty path for the drive in use), so that a PC starts from it. `version` is what its
@@ -1099,15 +1138,19 @@ impl<'a> Fs<'a> {
     /// # Errors
     /// [`Error::Failed`] from a program that does not hold `service_control`, and for a drive with files where the system goes, and [`reason`](Self::reason)
     /// says which; the no-answer errors of every request.
-    pub fn install_system(&mut self, drive: &[u8], version: &str, mut told: impl FnMut(u32, u32) -> bool) -> Result<bool, Error> {
+    pub fn install_system(&mut self, drive: &[u8], version: &str, told: impl FnMut(u32, u32) -> bool) -> Result<bool, Error> {
+        self.system_steps(OP_INSTALL, drive, version.as_bytes(), told)
+    }
+
+    /// Asks for one piece after another until all are written: where the next begins, and then `rest`.
+    fn system_steps(&mut self, op: u8, path: &[u8], rest: &[u8], mut told: impl FnMut(u32, u32) -> bool) -> Result<bool, Error> {
         let mut at = 0u32;
         loop {
             let mut tail = [0u8; 4 + 32];
-            let v = version.as_bytes();
             tail[..4].copy_from_slice(&at.to_le_bytes());
-            tail.get_mut(4..4 + v.len()).ok_or(Error::InvalidInput)?.copy_from_slice(v);
+            tail.get_mut(4..4 + rest.len()).ok_or(Error::InvalidInput)?.copy_from_slice(rest);
             let secs = self.secs();
-            let r = self.call(OP_INSTALL, drive, &tail[..4 + v.len()], secs)?;
+            let r = self.call(op, path, &tail[..4 + rest.len()], secs)?;
             let b: [u8; 12] = r.body().try_into().map_err(|_| Error::Malformed)?;
             let n = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
             if n(0) == u32::MAX { told(n(8), n(8)); return Ok(true); }

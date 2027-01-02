@@ -108,13 +108,30 @@ def fail(msg):
 DEVELOPMENT_MARK = b"development image - every service is this image's own"
 
 
-def development_key():
-    """The PUBLIC half of the development key, from the file `osdev service-file` signs with. Only that line is kept."""
-    path = os.environ.get("GODSPEED_DEVELOPMENT_KEY_FILE")
+def key_file(var, folder):
+    path = os.environ.get(var)
     if not path:
         base = (os.environ.get("APPDATA") or os.environ.get("XDG_CONFIG_HOME")
                 or os.path.join(os.path.expanduser("~"), ".config"))
-        path = os.path.join(base, "godspeed-development", "godspeed", "signing-key.toml")
+        path = os.path.join(base, folder, "godspeed", "signing-key.toml")
+    return path
+
+
+def system_key():
+    """The PUBLIC half of the key that system releases are signed with (`osdev system-file`), or nothing: then the image takes none (`os upgrade`)."""
+    given = os.environ.get("GODSPEED_SYSTEM_KEY")
+    path = key_file("GODSPEED_SYSTEM_KEY_FILE", "godspeed-system")
+    if given or not os.path.isfile(path):
+        return given or ""
+    return public_half(path, "")
+
+
+def development_key():
+    """The PUBLIC half of the development key, from the file `osdev service-file` signs with. Only that line is kept."""
+    return public_half(key_file("GODSPEED_DEVELOPMENT_KEY_FILE", "godspeed-development"), "utilities/12_restart.md says how to make one")
+
+
+def public_half(path, how):
     try:
         with open(path, encoding="utf-8") as f:
             for line in f:
@@ -122,7 +139,7 @@ def development_key():
                 if m:
                     return m.group(1)
     except OSError as e:
-        fail("no development key at %s (%s) - utilities/12_restart.md says how to make one" % (path, e.strerror))
+        fail("no key at %s (%s) - %s" % (path, e.strerror, how))
     fail("%s holds no public key" % path)
 
 
@@ -151,6 +168,8 @@ def main():
     development = "--development" in extra
     extra = [a for a in extra if a != "--development"]
     os.environ["GODSPEED_DEVELOPMENT_KEY"] = development_key() if development else ""
+    os.environ["GODSPEED_SYSTEM_KEY"] = system_key()
+    print("board: %s" % ("system releases are taken from the key %s..." % os.environ["GODSPEED_SYSTEM_KEY"][:16] if os.environ["GODSPEED_SYSTEM_KEY"] else "this image takes no system releases (`os upgrade`): there is no key for them"))
     if board == "x86":
         # `osdev` reads it from the environment, as it does the key above; the other two take the flag themselves.
         os.environ["GODSPEED_REMOTE"] = "1" if "--remote" in extra else ""

@@ -122,6 +122,14 @@ the older way and by UEFI.
 **On a PC, 2027-01-02.** The HP T630's own disk, a 120 GB SSD in the layout from before partition tables, was refused, then flashed, given a file and the system. With nothing offered over the
 network it started from that disk, the older way: the first line of the kernel came 17 seconds after the restart was asked for, and the prompt within 25. The file was there.
 
+**A newer one beside it** (`os upgrade`, `services/fs/src/upgrade.rs`). The volume has a fixed place for each of two copies, so one is replaced while nothing of the other is touched:
+
+1. The signed text is checked, and then the whole start-up volume is read back and has to be one that this system makes, to the last byte.
+2. The copy that goes is taken off the menu. The menu is one block and is always a whole one, so this happens or does not.
+3. The system is written and hashed in one pass, and only if the hash is the signed one are its tables and folder written, and last the menu with both.
+
+A stop anywhere leaves a menu that names copies which are whole. The copy that goes is the one that is not running, and when neither runs, as on a PC started over the network, the one that does not start.
+
 ## 7. Left out
 
 - **Mounting.** There is no tree to join a drive to.

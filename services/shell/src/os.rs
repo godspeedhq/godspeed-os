@@ -1,20 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `os` and `os install on <drive> [as <label>] [force] [yes]`: which drives have the system on them, and putting it on one (`utilities/74_os.md`).
-//! `fs` writes it (`services/fs/src/install.rs`), from what the machine was started from; this says which drive, and asks first.
+//! `os`: which drives have the system on them, putting it on one, putting a newer one beside it, and choosing which of the two starts
+//! (`utilities/74_os.md`). `fs` writes it (`services/fs/src/install.rs`, `upgrade.rs`), from what the machine was started from or from a signed file; this
+//! says which, and asks first.
 
 use super::generate::Bar;
 use super::{confirm, disk_format, disks_here, drain_stale_fs_replies, drive_to_change, drives_format, drives_use, drives_what, gs, label_ok, term, Chosen,
             FixedStr, ShellCtx, ShellError, Table, ARCH};
 use gs::fs::DiskHolds;
 
-const USAGE: &str = "usage: os | os install on <drive> [as <label>] [force] [yes]    `drives` lists the drives";
+const USAGE: &str = "usage: os | os install on <drive> [as <label>] [force] [yes] | os upgrade from <file> [older] [yes] | os use <version>";
 /// What the menu of a drive calls this system: the release, and the commit it was built from.
 const THIS: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("GODSPEED_GIT_SHA"));
 /// The smallest drive that holds files and the system, in sectors: 1026 MiB.
 const SMALLEST: u64 = 1026 * 2048;
 const BLOCK: u64 = 512;
 
-pub(super) fn cmd(ctx: &ShellCtx, words: &[&str]) -> Result<(), ShellError> {
+pub(super) fn cmd(ctx: &ShellCtx, cwd: &super::Cwd, words: &[&str]) -> Result<(), ShellError> {
     if words.is_empty() { return list(ctx); }
     // `force` and `yes` may stand anywhere after the drive, and can be no label.
     let has = |w: &str| words.iter().any(|a| *a == w);
@@ -22,6 +23,9 @@ pub(super) fn cmd(ctx: &ShellCtx, words: &[&str]) -> Result<(), ShellError> {
     let mut n = 0;
     for w in words.iter().filter(|w| !matches!(**w, "force" | "yes")) { kept[n] = w; n += 1; }
     let (sel, label) = match kept[..n] {
+        ["use", v] if !has("force") => return choose(ctx, v),
+        ["upgrade", "from", file] if !has("force") => return upgrade(ctx, cwd, file, false, has("yes")),
+        ["upgrade", "from", file, "older"] if !has("force") => return upgrade(ctx, cwd, file, true, has("yes")),
         ["install", "on", d] => (d, ""),
         ["install", "on", d, "as", l] if !l.is_empty() => (d, l),
         _ => { term::println(ctx, USAGE); return Err(ShellError::Unknown); }
@@ -34,12 +38,14 @@ pub(super) fn cmd(ctx: &ShellCtx, words: &[&str]) -> Result<(), ShellError> {
 #[inline(never)]
 pub(super) fn table(ctx: &ShellCtx) -> Option<Table> {
     let disks = disks_here(ctx)?;
-    let mut t = Table::new(&["drive", "version", "label"]);
+    let mut t = Table::new(&["drive", "version", "starts", "label"]);
     for (i, d) in disks.there() {
         drain_stale_fs_replies(ctx);
         // One that cannot be read is said by `drives`.
-        if let Ok(Some(v)) = ctx.fs().system_on(i as u8) {
-            let row = [t.intern(disks.called(i).as_str().as_bytes()), t.intern(v.as_str().as_bytes()), t.intern(super::or_dash(super::disk_label(d)).as_bytes())];
+        for (k, v) in ctx.fs().systems_on(i as u8).unwrap_or([None; 2]).iter().flatten().enumerate() {
+            let starts = if k == 0 { "yes" } else { "no" };
+            let row = [t.intern(disks.called(i).as_str().as_bytes()), t.intern(v.as_str().as_bytes()), t.intern(starts.as_bytes()),
+                       t.intern(super::or_dash(super::disk_label(d)).as_bytes())];
             t.add_row(&row);
         }
     }
@@ -53,14 +59,90 @@ fn list(ctx: &ShellCtx) -> Result<(), ShellError> {
     let mut any = false;
     for (i, d) in disks.there() {
         drain_stale_fs_replies(ctx);
-        if let Ok(Some(v)) = ctx.fs().system_on(i as u8) {
-            if !any { term::println(ctx, "DRIVE  VERSION                           LABEL"); }
+        for (k, v) in ctx.fs().systems_on(i as u8).unwrap_or([None; 2]).iter().flatten().enumerate() {
+            if !any { term::println(ctx, "DRIVE  VERSION                           STARTS  LABEL"); }
             any = true;
-            term::println_fmt(ctx, format_args!("{:<5}  {:<32}  {}", disks.called(i).as_str(), v.as_str(), super::or_dash(super::disk_label(d))));
+            term::println_fmt(ctx, format_args!("{:<5}  {:<32}  {:<6}  {}", disks.called(i).as_str(), v.as_str(), if k == 0 { "yes" } else { "no" },
+                super::or_dash(super::disk_label(d))));
         }
     }
     if !any { term::println(ctx, "no drive has GodspeedOS on it - `os install on <drive>` puts it on one"); }
     Ok(())
+}
+
+/// The systems on the drive in use, the one that starts first.
+fn on_mine(ctx: &ShellCtx) -> Option<[Option<gs::fs::SystemVersion>; 2]> {
+    let disks = disks_here(ctx)?;
+    let Some(i) = disks.in_use() else { term::println(ctx, "os: no drive is in use. `drives` lists them"); return None; };
+    drain_stale_fs_replies(ctx);
+    match ctx.fs().systems_on(i as u8) {
+        Ok(has) if has[0].is_some() => Some(has),
+        Ok(_) => { term::println_fmt(ctx, format_args!("os: {} has no GodspeedOS on it - `os install on {}` puts it there", disks.called(i).as_str(), disks.called(i).as_str())); None }
+        Err(e) => { term::println_fmt(ctx, format_args!("os: {} could not be read: {}", disks.called(i).as_str(), e.as_str())); None }
+    }
+}
+
+const BACK: &str = "  The one before it stays. If the new one does not work, choose the other in the menu that the PC shows for three seconds as it starts";
+
+fn refused(ctx: &ShellCtx, fs: &gs::fs::Fs, e: gs::Error) -> Result<(), ShellError> {
+    let why = fs.reason();
+    term::println_fmt(ctx, format_args!("os: not upgraded: {}", if why.is_empty() { e.as_str() } else { why }));
+    Err(ShellError::Unknown)
+}
+
+#[inline(never)]
+fn upgrade(ctx: &ShellCtx, cwd: &super::Cwd, file: &str, older: bool, yes: bool) -> Result<(), ShellError> {
+    let mut buf = [0u8; super::PATH_MAX];
+    let path = super::resolve_or_err(ctx, cwd, file, &mut buf).ok_or(ShellError::Unknown)?;
+    // `fs` reads it from the drive that it writes to.
+    if path.first() != Some(&b'/') { term::println(ctx, "os: copy the file to this machine's own drive first"); return Err(ShellError::Unknown); }
+    on_mine(ctx).ok_or(ShellError::Unknown)?;
+    drain_stale_fs_replies(ctx);
+    let mut fs = ctx.fs();
+    let new = match fs.system_in(path, older) { Ok(v) => v, Err(e) => return refused(ctx, &fs, e) };
+    if !confirm(ctx, yes, format_args!("Put GodspeedOS {} beside {}, and start it from then on. Continue? [y/N] ", new.as_str(), THIS)) {
+        term::println(ctx, "os: aborted");
+        return Err(ShellError::Unknown);
+    }
+    let mut bar: Option<Bar> = None;
+    drain_stale_fs_replies(ctx);
+    let did = fs.upgrade_system(path, older, |done, of| {
+        bar.get_or_insert_with(|| Bar::new(ctx, "writing", of as u64 * BLOCK)).at(ctx, done as u64 * BLOCK);
+        !ctx.quit.get()
+    });
+    if let Some(b) = &mut bar { b.clear(ctx); }
+    match did {
+        Ok(true) => {
+            term::println_fmt(ctx, format_args!("GodspeedOS {} starts next: `reboot now`", new.as_str()));
+            term::println(ctx, BACK);
+            Ok(())
+        }
+        Ok(false) | Err(gs::Error::Cancelled) => { term::println(ctx, "os: stopped. The one that is running stays, and starts"); Ok(()) }
+        Err(e) => refused(ctx, &fs, e),
+    }
+}
+
+/// `want` is a whole version, or its release when only one of the two has it.
+#[inline(never)]
+fn choose(ctx: &ShellCtx, want: &str) -> Result<(), ShellError> {
+    let has = on_mine(ctx).ok_or(ShellError::Unknown)?;
+    let is = |v: &&gs::fs::SystemVersion| v.as_str() == want || v.as_str().split('+').next() == Some(want);
+    let mut found = has.iter().flatten().filter(is);
+    let v = match (found.next(), found.next()) {
+        (Some(v), None) => v,
+        (Some(_), Some(_)) => { term::println_fmt(ctx, format_args!("os: both are {} - give the whole version, as `os` shows it", want)); return Err(ShellError::Unknown); }
+        _ => { term::println_fmt(ctx, format_args!("os: the drive in use does not have {} - `os` shows what it has", want)); return Err(ShellError::Unknown); }
+    };
+    drain_stale_fs_replies(ctx);
+    let mut fs = ctx.fs();
+    match fs.use_system(v.as_str()) {
+        Ok(()) => { term::println_fmt(ctx, format_args!("GodspeedOS {} starts next: `reboot now`", v.as_str())); Ok(()) }
+        Err(e) => {
+            let why = fs.reason();
+            term::println_fmt(ctx, format_args!("os: nothing was changed: {}", if why.is_empty() { e.as_str() } else { why }));
+            Err(ShellError::Unknown)
+        }
+    }
 }
 
 #[inline(never)]
@@ -88,7 +170,7 @@ fn install(ctx: &ShellCtx, chosen: Chosen, label: &str, force: bool, yes: bool) 
     }
     if !erase {
         let mut fs = ctx.fs();
-        if let Ok(Some(v)) = fs.system_on(chosen.at as u8) { return no(format_args!("{} has GodspeedOS {} on it already", name, v.as_str())); }
+        if let Ok([Some(v), _]) = fs.systems_on(chosen.at as u8) { return no(format_args!("{} has GodspeedOS {} on it already", name, v.as_str())); }
         if matches!(fs.parts(chosen.at as u8), Ok(p) if p[0].is_none()) {
             term::println_fmt(ctx, format_args!("os: {} was formatted before drives had a partition table, so it has no room for the system, and nothing was done", name));
             term::println_fmt(ctx, format_args!("  Copy off it what you want to keep. Then `drives flash {}`, which erases it, and this again", name));

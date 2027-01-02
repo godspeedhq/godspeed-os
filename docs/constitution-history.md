@@ -1628,6 +1628,15 @@ rule in the same change, with its date added to that section's History line.
 > cannot reach a syscall any other way. Safety: the kernel validates the capability before touching
 > any pin, and the call passes two integers.
 
+## 16. Update Model
+
+> **Amendment 2027-01-02: the system itself is updated from a signed file.** The section covered services, and said that built-in ones are updated by building a new image, which then had to be
+> carried to the machine. `os install` put the system on a PC's own drive (`backlog/150`), so replacing it there needs a rule: the same verification as for a package, by a key of its own, the new
+> one beside the running one and never over it, and the other copy as the way back. §2.5 stands: nothing is loaded into a running address space, and the new system runs from the next start.
+>
+> **Why `fs` checks it.** It is the one that writes. A check by anybody else would be of bytes that could change before they were written. It gains the signature code that the supervisor and
+> `godspeed-pm` have, and no authority: it holds the disks already. The kernel is not changed.
+
 ## Test 10: Restart With Core Reassignment
 
 > **Amendment 2026-12-14: Test 10C, a required core that is not up is refused.** Tests 10A and 10B pin a restart's

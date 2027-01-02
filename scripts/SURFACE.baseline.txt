@@ -596,8 +596,11 @@ gs fs method Fs::fn scrub_at(&mut self,_:impl AsRef<[u8]>)->Result<Scrub,Error>
 gs fs method Fs::fn seal(&mut self,_:impl AsRef<[u8]>)->Result<(),Error>
 gs fs method Fs::fn settle(&mut self,_:Mark)->Result<(),Error>
 gs fs method Fs::fn stat(&mut self,_:impl AsRef<[u8]>)->Result<Stat,Error>
-gs fs method Fs::fn system_on(&mut self,_:u8)->Result<Option<SystemVersion>,Error>
+gs fs method Fs::fn system_in(&mut self,_:&[u8],_:bool)->Result<SystemVersion,Error>
+gs fs method Fs::fn systems_on(&mut self,_:u8)->Result<[Option<SystemVersion>;2],Error>
 gs fs method Fs::fn tag(&self)->u8
+gs fs method Fs::fn upgrade_system(&mut self,_:&[u8],_:bool,_:impl FnMut(u32,u32)->bool)->Result<bool,Error>
+gs fs method Fs::fn use_system(&mut self,_:&str)->Result<(),Error>
 gs fs method Fs::fn watching(mut self,_:&'a dyn call::Watch)->Fs<'a>
 gs fs method Fs::fn with_notice(_:&'a ServiceContext,_:&'a dyn Fn())->Fs<'a>
 gs fs method Fs::fn write(&mut self,_:impl AsRef<[u8]>,_:&[u8])->Result<(),Error>
@@ -1303,6 +1306,7 @@ record services/shell/src/main.rs:trace_endpoint_holders rights
 record services/shell/src/main.rs:trace_endpoint_holders slot
 record services/shell/src/os.rs:table drive
 record services/shell/src/os.rs:table label
+record services/shell/src/os.rs:table starts
 record services/shell/src/os.rs:table version
 record stdlib/rust/src/trace.rs:events caller
 record stdlib/rust/src/trace.rs:events op
@@ -1504,6 +1508,8 @@ util sub net stats
 util sub net use
 util sub observe now
 util sub os install
+util sub os upgrade
+util sub os use
 util sub random status
 util sub reboot cancel
 util sub reboot now

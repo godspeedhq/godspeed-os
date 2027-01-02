@@ -149,6 +149,14 @@ enum Commands {
         #[arg(long)]
         stuck: Option<String>,
     },
+    /// Pack a built system as a signed release, for `os upgrade from <file>` (`utilities/74_os.md`). Signed with the system key, never another.
+    SystemFile {
+        /// The kernel file of a finished build, `build/kernel-x86.elf` for a PC.
+        kernel: String,
+        /// Where to write it.
+        #[arg(long, default_value = "build/godspeed-system.gsp")]
+        out: String,
+    },
 }
 
 fn main() {
@@ -179,6 +187,7 @@ fn main() {
         Commands::Mkfs { image }     => cmd_mkfs(&image),
         Commands::ScriptDisk { out, script } => cmd_script_disk(&out, &script),
         Commands::ServiceFile { service, board, stuck } => { service_file::cmd(&service, &board, stuck.as_deref()); }
+        Commands::SystemFile { kernel, out } => service_file::system_cmd(&kernel, &out),
     }
 }
 
@@ -4360,6 +4369,9 @@ fn run_upload_test() {
 /// `osdev test os` (`utilities/74_os.md`, `backlog/150`): the system put on blank drives, and machines started from them, the older way and by UEFI.
 fn run_os_test() {
     println!("\n=== os: the system put on a drive, and a machine started from it ===");
+    const SEED: [u8; 32] = [11; 32];
+    // Every cargo this starts inherits it; no key of anybody's is read.
+    std::env::set_var("GODSPEED_SYSTEM_KEY", godspeed_package::ManifestSignature::public_key(&SEED).to_string());
     cmd_build_bare_metal();
     let kernel_elf = std::path::Path::new("target/x86_64-unknown-none/release/kernel");
     if !kernel_elf.exists() { eprintln!("kernel ELF not found"); std::process::exit(1); }
@@ -4367,7 +4379,36 @@ fn run_os_test() {
     let image_path = disk_image::create(kernel_elf, limine_dir);
     disk_image::install_bootloader(limine_dir, &image_path);
     let _ = std::fs::create_dir_all("build/tests");
-    crate::shell_test::run_os(&image_path);
+    // RELEASES, each this very system with its version changed wherever it says it, in the same length: so the one that starts says which it is.
+    let built = std::fs::read(kernel_elf).expect("kernel ELF");
+    let this = service_file::system_version();
+    let as_version = |release: &str| {
+        let to = this.replacen(env!("CARGO_PKG_VERSION"), release, 1);
+        assert_eq!(to.len(), this.len());
+        let (mut b, mut n) = (built.clone(), 0);
+        for i in 0..=b.len() - this.len() { if b[i..i + this.len()] == *this.as_bytes() { b[i..i + to.len()].copy_from_slice(to.as_bytes()); n += 1; } }
+        assert!(n > 0, "the system does not say that it is {this}");
+        (to, b)
+    };
+    let pack = |seed: &[u8; 32], arch: &str, (version, image): &(String, Vec<u8>)| service_file::pack_system(seed, version, arch, image);
+    let (new, old) = (as_version("0.99.0"), as_version("0.01.0"));
+    let good = pack(&SEED, "x86_64", &new);
+    let mut damaged = good.clone();
+    let near_end = damaged.len() - 5000;
+    damaged[near_end] ^= 0x01;
+    let mut renamed = good.clone();
+    let at = renamed.windows(6).position(|w| w == b"0.99.0").expect("its version");
+    renamed[at..at + 6].copy_from_slice(b"0.98.0");
+    let files = "build/tests/os_files.img";
+    std::fs::write(files, vec![0u8; 64 << 20]).expect("failed to create raw disk");
+    format_superblock(files);
+    gsfs_layout(files);
+    for (name, bytes) in [("new.gsp", &good[..]), ("newer.gsp", &pack(&SEED, "x86_64", &as_version("0.99.1"))), ("older.gsp", &pack(&SEED, "x86_64", &old))] { gsfs_add_file(files, name, bytes); }
+    // A folder made here has room for a few files only.
+    for (name, bytes) in [("damaged.gsp", &damaged[..]), ("renamed.gsp", &renamed[..100_000]), ("key.gsp", &pack(&[12; 32], "x86_64", &new)[..100_000]), ("arm.gsp", &pack(&SEED, "aarch64", &new)[..100_000])] {
+        gsfs_add_file_in(files, "users/default", name, bytes);
+    }
+    crate::shell_test::run_os(&image_path, files, [&this, &new.0]);
 }
 
 /// `osdev test generate` (`utilities/72_generate.md`): files made and checked, some of them made here. Offline.

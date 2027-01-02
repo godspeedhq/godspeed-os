@@ -1587,7 +1587,7 @@ const SUBCMD_FIRST: &[(&str, &[&str])] = &[
     ("download", &["serial"]),
     ("serve",   &["secure"]),
     ("generate", &["check"]),
-    ("os",      &["install"]),
+    ("os",      &["install", "upgrade", "use"]),
     ("assert",  &["ok", "fails", "fails-with"]),
     ("background", &["copy", "delete", "drives", "churn", "serve"]),
     ("fmt",     &["check"]),
@@ -1617,7 +1617,7 @@ const PRODUCER_COLS: &[(&str, &[&str])] = &[
     ("status",  &["slot", "name", "core", "state", "mem", "queue", "restarts"]),
     ("caps",    &["resource", "rights"]),
     ("drives",  &["index", "name", "label", "format", "size_mib", "free_mib", "model"]),
-    ("os",      &["drive", "version", "label"]),
+    ("os",      &["drive", "version", "starts", "label"]),
     // `roster` and `uptime` offered columns they do not have (`backlog/fixed/80` H9). These are the
     // columns `examples/roster` and `build_uptime_table` build.
     ("roster",  &["name", "role", "seat"]),
@@ -1811,7 +1811,7 @@ const SUBCMD_TRAILING: &[(&str, &[&str])] = &[
     ("upload", &["to", "post"]),
     ("serve",  &["for", "port"]),
     ("generate", &["to", "zero", "random", "seed", "overwrite", "check"]),
-    ("os",     &["on", "as", "force", "yes"]),
+    ("os",     &["on", "as", "force", "from", "older", "yes"]),
     ("download", &["to", "code"]),
     ("dir",     &["bytes"]),
     ("hardware", &["debug", "off", "on"]),
@@ -2828,7 +2828,7 @@ fn execute(ctx: &ShellCtx, line: &[u8], cwd: &mut Cwd, prev: Result<(), ShellErr
         "upload"   => cmd_upload(ctx, cwd, s["upload".len()..].trim()),
         "serve"    => serve::cmd(ctx, cwd, &args[1..argc], false),
         "generate" => generate::cmd(ctx, cwd, &args[1..argc]),
-        "os"       => os::cmd(ctx, &args[1..argc]),
+        "os"       => os::cmd(ctx, cwd, &args[1..argc]),
         "ping"    => cmd_ping(ctx, s["ping".len()..].trim(), out),
         "sock"    => cmd_sock(ctx, out),
         "tcp"     => cmd_tcp(ctx, &args[..argc], out),
@@ -6688,12 +6688,15 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
             ("what is never served", "/ and /system, which hold this machine's keys and settings", ""),
             ("one at a time", "one serve, and one file on its way; the next request waits for it", ""),
         ], false),
-        "os" => help_block(ctx, "os", "the system itself: which drives have it, and putting it on one", &[
+        "os" => help_block(ctx, "os", "the system itself: which drives have it, putting it on one, and a newer one beside it", &[
             ("os", "what is running, and the drives that have GodspeedOS on them (records when piped)", "os"),
             ("os install on <drive>", "put the running system on a drive, so that a PC starts from it. A blank drive is formatted first; one with GSFS keeps its files", "os install on ssd"),
             ("os install on <drive> as <label>", "...and label a drive that is formatted", "os install on ssd2 as data"),
             ("... force", "erase a drive that holds another system. Without it that is refused", "os install on ssd2 force"),
             ("... yes", "answer the question in advance; it is printed all the same", "os install on ssd yes"),
+            ("os upgrade from <file>", "put a signed release beside the system that is running, and start it from then on. The running one stays", "os upgrade from system.gsp"),
+            ("... older", "allow a release that is older than the one that stays", "os upgrade from system.gsp older"),
+            ("os use <version>", "which of the two starts from now on: the way back", "os use 0.35.0"),
         ], false),
         "generate" => help_block(ctx, "generate", "a file of any size, full of known bytes, and whether it still holds them", &[
             ("generate <size> to <file>", "a pattern that is always the same: each byte depends on its place, so a missing, repeated, misplaced or changed part is seen", "generate 100MiB to /big.bin"),
@@ -7081,6 +7084,16 @@ fn sub_help(ctx: &ShellCtx, util: &str, sub: &str) -> bool {
             ("the files of a GSFS drive", "stay. The system takes the last 512 MiB, and it is refused when there are files there", ""),
             ("the drive in use", "stays the same one. When none is, this one is put in use", ""),
             ("q", "stops it. The drive has its files and does not start a PC; the same command begins again", ""),
+        ], false),
+        ("os", "upgrade") => help_block(ctx, "os upgrade", "a newer system beside the one that is running", &[
+            ("os upgrade from <file> [older] [yes]", "the file is on this machine's own drive, and is believed for its signature", "os upgrade from system.gsp"),
+            ("if the new one does not work", "restart, and choose the other in the menu, which shows for three seconds. Then `os use <version>` keeps that one", ""),
+            ("your files and settings", "are not touched, and both systems use them", ""),
+            ("q", "stops it. The one that is running stays, and starts", ""),
+        ], false),
+        ("os", "use") => help_block(ctx, "os use", "which of the two systems on the drive in use starts", &[
+            ("os use <version>", "the whole version as `os` shows it, or the release when only one of the two has it", "os use 0.35.0"),
+            ("when", "at the next start: `reboot now`. Nothing is written but the menu", ""),
         ], false),
         ("generate", "check") => help_block(ctx, "generate check", "does a file still hold what `generate` wrote?", &[
             ("generate check <file>", "the pattern, or zeros: it sees which", "generate check /big.bin"),
@@ -7694,7 +7707,7 @@ static HELP: &[HelpRow] = &[
     Gap,
     Sec("Storage"),
     Row("drives [flash|label|reset|check]", "manage attached disks (drives help)"),
-    Row("os [install on <drive>]", "which drives have the system, and putting it on one (os help)"),
+    Row("os [install | upgrade | use]", "which drives have the system, putting it on one, a newer one (os help)"),
     Row("dir [path]", "list a directory"),
     Row("cd [path|..|-]", "change directory (.. = up one; - = previous; no path = home)"),
     Row("pwd", "print the folder you are in"),

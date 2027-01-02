@@ -15255,8 +15255,9 @@ pub fn run_replace(image_path: &Path, persist_path: &str, smp: u32) {
     if fail > 0 { std::process::exit(1); }
 }
 
-/// `os install`: on a blank drive, on one with files, and over a power cut in the middle, with machines then started from those drives alone.
-pub fn run_os(image_path: &Path) {
+/// `os install`: on a blank drive, on one with files, and over a power cut in the middle, with machines then started from those drives alone. Then `os upgrade`
+/// and `os use`, with the releases on the drive `files`; `this` and `new` are what this system and the newer one call themselves.
+pub fn run_os(image_path: &Path, files: &str, [this, new]: [&str; 2]) {
     let (mut pass, mut fail) = (0usize, 0usize);
     macro_rules! check { ($ok:expr, $label:expr) => {
         if $ok { println!("os: PASS - {}", $label); pass += 1; } else { println!("os: FAIL - {}", $label); fail += 1; }
@@ -15378,7 +15379,48 @@ pub fn run_os(image_path: &Path) {
     let d = blank("full", 1030);
     let r = boot(true, None, &[&d], &["drives flash drive yes", "drives use drive", "generate 560MiB zero to /big.bin", "os install on drive yes", "os", "drives check"], None);
     check!(show(r[4].contains("there are files at its end") && r[5].contains("no drive has") && r[6].contains("filesystem is consistent"), &r), "with files where the system goes it is refused, and nothing is changed");
-    for p in [a, b, c, d] { let _ = std::fs::remove_file(p); }
+
+    // A newer system beside the one that runs. First what is no release for this machine, none of which may change what starts.
+    let e = blank("two", 1200);
+    // The drive with the files is not there yet: it is made marked as in use. With both there none is in use, until one is chosen.
+    let r = boot(true, None, &[&e], &["os upgrade from /new.gsp yes", "os install on drive as two yes"], None);
+    check!(show(r[1].contains("no drive is in use") || r[1].contains("no GodspeedOS"), &r), "a drive without the system cannot be upgraded");
+    let r = boot(false, None, &[&e, files], &["drives use drive ; cd /", "write /b1 not-a-release", "os upgrade from b1 yes",
+        "copy 1:users/default/renamed.gsp /b2", "os upgrade from b2 yes", "copy 1:users/default/key.gsp /b3", "os upgrade from b3 yes", "copy 1:users/default/arm.gsp /b4", "os upgrade from b4 yes",
+        "os upgrade from 1:new.gsp yes", "os upgrade from nothing yes", "os use 0.99.0", "os"], None);
+    let one = |s: &String| s.contains(this) && !s.contains(" no two");
+    check!(show(r[3].contains("not a GodspeedOS system release"), &r), "a file that is no release is refused");
+    check!(show(r[5].contains("its signature is not for what it says"), &r), "and one whose text was changed after it was signed");
+    check!(show(r[7].contains("signed with a key that is not the one"), &r), "and one that somebody else signed");
+    check!(show(r[9].contains("another kind of processor"), &r), "and one for another machine");
+    check!(show(r[10].contains("copy the file to this machine's own drive") && r[11].contains("not upgraded") && r[12].contains("does not have 0.99.0"), &r), "a file on another drive, one that is not there, and a version that is not");
+    check!(show(one(&r[13]), &r), "after all that the drive has the one system it had");
+
+    // One that is damaged near its end is found out when nearly all of it is written. The copy is then on no menu.
+    let r = boot(false, None, &[&e, files], &["copy 1:users/default/damaged.gsp /damaged.gsp", "os upgrade from /damaged.gsp yes", "os", "copy 1:older.gsp /older.gsp", "os upgrade from /older.gsp yes",
+        "copy 1:new.gsp /new.gsp", "os upgrade from /new.gsp ?", "n", "os upgrade from /new.gsp yes", "os", "os | where starts=no", "os upgrade from /new.gsp yes", "drives check"], None);
+    check!(show(r[2].contains("the file is damaged") && one(&r[3]), &r), "a damaged one is refused, and the drive still starts the one it had");
+    check!(show(r[5].contains("add `older` to allow that") && !r[5].contains("[y/N]"), &r), "an older one is refused without `older`");
+    check!(show(r[7].contains(&format!("Put GodspeedOS {new} beside {this}")) && r[8].contains("os: aborted") && r[9].contains(&format!("GodspeedOS {new} starts next")), &r), "it asks, and a good one is put beside the one that runs");
+    check!(show(r[10].contains(&format!("{new} yes two")) && r[10].contains(&format!("{this} no two")) && r[11].contains(this) && !r[11].contains(new), &r), "`os` lists both, and which one starts");
+    check!(show(r[12].contains("starts next"), &r), "done again before a restart it goes over the new one, and never over the one that runs");
+    check!(show(r[13].contains("filesystem is consistent"), &r), "and the files are in order");
+
+    // The new one starts by itself, and is a whole system: it knows what it is, and the way back is one command.
+    let r = boot(false, None, &[&e], &["os", "drives", "os use 0.99.0", &format!("os use {this}"), "os"], None);
+    check!(show(r[1].contains(&format!("running GodspeedOS {new}")) && r[1].contains(&format!("{this} no two")) && r[2].contains("two"), &r), "the new one starts by itself, with the same files");
+    check!(show(r[4].contains(&format!("{this} starts next")) && r[5].contains(&format!("{this} yes two")), &r), "`os use` goes back");
+    let r = boot(false, None, &[&e, files], &["os", "copy 1:newer.gsp /newer.gsp", "os upgrade from /newer.gsp yes"], Some("fs: putting GodspeedOS 0.99.1"));
+    check!(show(r[1].contains(&format!("running GodspeedOS {this}")) && r[3].contains("putting GodspeedOS 0.99.1"), &r), "and the one before starts again; the power is cut while another is written");
+    let r = boot(false, None, &[&e], &["os", "os upgrade from /newer.gsp yes", "os"], None);
+    check!(show(r[1].contains(&format!("running GodspeedOS {this}")) && one(&r[1]) && !r[1].contains("0.99"), &r), "after that the one that ran starts, and the half one is on no menu");
+    check!(show(r[2].contains("0.99.1") && r[3].contains("0.99.1") && r[3].contains(&format!("{this} no two")), &r), "and the same command does it from the beginning");
+    if let Some(f) = &uefi {
+        let r = boot(false, Some(f), &[&e], &["os"], None);
+        check!(show(r[1].contains("running GodspeedOS 0.99.1"), &r), "by UEFI the newer one starts too");
+    }
+    for p in [a, b, c, d, e] { let _ = std::fs::remove_file(p); }
+    let _ = std::fs::remove_file(files);
     println!("\nos: {pass} passed, {fail} failed");
     if fail > 0 { std::process::exit(1); }
 }
